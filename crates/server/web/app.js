@@ -2726,6 +2726,95 @@ export function joinPath(path, name) {
   return `${base}${sep}${name}`;
 }
 
+// One spelling of a folder, to tell two apart: `/` for `\`, no trailing
+// separator but a root's, and on a Windows path (`C:…`) one letter case.
+export function folderKey(path) {
+  const slashed = String(path || '').replace(/\\/g, '/');
+  const trimmed = slashed.replace(/\/+$/, '') || (slashed ? '/' : '');
+  if (!/^[A-Za-z]:/.test(trimmed)) return trimmed;
+  return (/^[A-Za-z]:$/.test(trimmed) ? `${trimmed}/` : trimmed).toLowerCase();
+}
+
+// The folders to start a session in: the machine's sessions' folders and
+// those opened from this phone before (`{ path, at }`), the most recent
+// first, each once.
+export function projectFolders(sessions, opened) {
+  const seen = new Set();
+  return [
+    ...(Array.isArray(sessions) ? sessions : []).map((s) => ({ path: s?.cwd, at: validTime(s?.since) ? s.since : 0 })),
+    ...(Array.isArray(opened) ? opened : []),
+  ]
+    .filter((f) => typeof f?.path === 'string' && f.path)
+    .sort((a, b) => b.at - a.at)
+    .filter((f) => !seen.has(folderKey(f.path)) && seen.add(folderKey(f.path)))
+    .map((f) => f.path);
+}
+
+// `text` as a part that may be cut and its last `keep` characters, kept
+// whole: drawn side by side, a long text loses its middle, not its end.
+export function middleSplit(text, keep) {
+  const s = String(text ?? '');
+  return s.length <= keep ? ['', s] : [s.slice(0, -keep), s.slice(-keep)];
+}
+
+// The folders this phone keeps for a machine: those pinned as favourites
+// and the latest it opened sessions in. Stored as `folderMemoryText` writes
+// them; anything else reads as none.
+const OPENED_KEPT = 20;
+export function folderMemory(text) {
+  let data = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    // Not stored, or not ours.
+  }
+  const isPath = (p) => typeof p === 'string' && p !== '';
+  if (data?.v !== 1) return { favourites: [], opened: [] };
+  return {
+    favourites: (Array.isArray(data.favourites) ? data.favourites : []).filter(isPath),
+    opened: (Array.isArray(data.opened) ? data.opened : [])
+      .filter((o) => isPath(o?.path) && validTime(o.at))
+      .map((o) => ({ path: o.path, at: o.at })),
+  };
+}
+export function folderMemoryText(memory) {
+  return JSON.stringify({ v: 1, favourites: memory.favourites, opened: memory.opened });
+}
+const samePlace = (a, b) => folderKey(a) === folderKey(b);
+export function pinFolder(memory, path) {
+  return memory.favourites.some((f) => samePlace(f, path)) ? memory : { ...memory, favourites: [...memory.favourites, path] };
+}
+export function unpinFolder(memory, path) {
+  return { ...memory, favourites: memory.favourites.filter((f) => !samePlace(f, path)) };
+}
+export function rememberFolder(memory, path, at) {
+  return { ...memory, opened: [{ path, at }, ...memory.opened.filter((o) => !samePlace(o.path, path))].slice(0, OPENED_KEPT) };
+}
+
+// The drives a `folder` answer names to browse from (Windows hosts); none
+// from other systems and from servers before it.
+export function driveRoots(answer) {
+  return Array.isArray(answer?.roots) ? answer.roots.filter((r) => typeof r === 'string' && r) : [];
+}
+
+// The phone's storage for a machine's folders. Private mode, a blocked or
+// full storage: nothing is read, and what changes lasts for this visit.
+const FOLDERS_KEY = 'gentle-shell.folders:';
+function loadFolders(machine) {
+  try {
+    return folderMemory(globalThis.localStorage?.getItem(FOLDERS_KEY + machine));
+  } catch {
+    return folderMemory(null);
+  }
+}
+function saveFolders(machine, memory) {
+  try {
+    globalThis.localStorage?.setItem(FOLDERS_KEY + machine, folderMemoryText(memory));
+  } catch {
+    // Kept for this visit only.
+  }
+}
+
 function machineStatus(machine) {
   if (machine.status === 'connected') return { text: 'Online', tone: 'on', icon: 'check' };
   if (machine.status === 'connecting') return { text: 'Connecting…', tone: 'wait', icon: 'spin' };
@@ -2744,8 +2833,20 @@ function sessionCounts(machine) {
 }
 
 function machinesScreen() {
-  const pick = { machine: null, path: null, entries: null, loading: false, error: '', opening: false, openError: '', seq: 0 };
+  // `roots`: the machine's drives, as its server names them; `drives`: the
+  // browser shows them, above every drive's root.
+  const pick = { machine: null, path: null, entries: null, roots: [], drives: false, loading: false, error: '', opening: false, openError: '', seq: 0 };
   let left = false; // the screen was left: ignore what still comes back
+  // The folders this phone keeps for the chosen machine.
+  let kept = { machine: null, memory: null };
+  const memory = () => {
+    if (kept.machine !== pick.machine) kept = { machine: pick.machine, memory: loadFolders(pick.machine) };
+    return kept.memory;
+  };
+  const keep = (next) => {
+    kept.memory = next;
+    saveFolders(pick.machine, next);
+  };
   const machineList = h('div', {});
   const folders = h('div', {});
   const startButton = h('button', { class: 'btn primary', type: 'button', onclick: start });
@@ -2762,6 +2863,8 @@ function machinesScreen() {
     pick.machine = machine.id;
     pick.path = null;
     pick.entries = null;
+    pick.roots = [];
+    pick.drives = false;
     browse('');
     draw();
   }
@@ -2777,6 +2880,8 @@ function machinesScreen() {
       if (seq !== pick.seq) return;
       pick.path = data.path;
       pick.entries = Array.isArray(data.entries) ? data.entries : [];
+      pick.roots = driveRoots(data);
+      pick.drives = false;
     } catch (error) {
       if (seq !== pick.seq) return;
       pick.error = error.message;
@@ -2786,16 +2891,35 @@ function machinesScreen() {
     drawFoot();
   }
 
-  async function start() {
+  // The drives, above every drive's root (Up from one).
+  function showDrives() {
+    pick.seq++;
+    pick.drives = true;
+    pick.path = null;
+    pick.entries = null;
+    pick.loading = false;
+    pick.error = '';
+    drawFolders();
+    drawFoot();
+  }
+
+  function start() {
+    if (!pick.path || pick.loading) return;
+    openIn(pick.path);
+  }
+
+  // A session in `path`, remembered under Projects once it started.
+  async function openIn(path) {
     const machine = selected();
-    if (!machine || !pick.path || pick.loading || pick.opening) return;
+    if (!machine || !path || pick.opening) return;
     pick.opening = true;
     openError.textContent = '';
     drawFoot();
     try {
-      const data = await request('api/open', { machine: machine.id, cwd: pick.path });
+      const data = await request('api/open', { machine: machine.id, cwd: path });
       if (left) return;
       if (!data?.session) throw new Error(`${machine.name} didn't say which session it started.`);
+      keep(rememberFolder(memory(), path, Date.now()));
       location.hash = sessionHref(machine.id, data.session);
       return;
     } catch (error) {
@@ -2829,6 +2953,8 @@ function machinesScreen() {
         pick.machine = first.id;
         pick.path = null;
         pick.entries = null;
+        pick.roots = [];
+        pick.drives = false;
         browse('');
       }
     }
@@ -2866,19 +2992,60 @@ function machinesScreen() {
       return;
     }
     const parent = parentPath(pick.path);
-    const recent = [...new Set((machine.sessions || []).map((s) => s.cwd).filter(Boolean))].slice(0, 5);
-    const children = [
+    // Up from a drive's root shows the drives.
+    const toDrives = !parent && Boolean(pick.path) && pick.roots.some((root) => samePlace(root, pick.path));
+    const favourites = memory().favourites;
+    const pinned = (path) => favourites.some((f) => samePlace(f, path));
+    const star = (path, rowKey) => h('button', {
+      class: 'star', type: 'button', 'aria-pressed': String(pinned(path)), 'aria-label': `Favourite: ${basename(path)}`, 'data-key': `${rowKey}*`,
+      onclick: () => {
+        const was = memory().favourites.some((f) => samePlace(f, path));
+        keep(was ? unpinFolder(memory(), path) : pinFolder(memory(), path));
+        drawFolders();
+      },
+    }, icon('star'));
+    // A text that loses its middle, not its end, when it is too long.
+    const middle = (cls, text, end) => {
+      const [head, tail] = middleSplit(text, end);
+      return h('span', { class: `${cls} mid` }, h('span', { class: 'mh' }, head), h('span', { class: 'mt' }, tail));
+    };
+    // A folder's row: its name, its path when asked, and its star.
+    const place = (path, rowKey, onclick, { name = basename(path), shown = path, tag = null, icon: look = 'folder', pin = true, go = false } = {}) => h('li', { class: 'place' },
+      h('button', { class: 'opt compact', type: 'button', 'data-key': rowKey, onclick },
+        h('span', { class: 'oi' }, icon(look)),
+        h('span', { class: 'ol' },
+          h('b', {}, middle('nm', name, 6), tag),
+          shown ? middle('path', shown, Math.min(16, basename(shown).length + 1)) : null),
+        go ? icon('chev', 'go') : null),
+      pin ? star(path, rowKey) : null);
+    const projects = projectFolders(machine.sessions, memory().opened);
+    const children = [];
+    if (projects.length) {
+      children.push(h('h2', { class: 'label eyebrow', id: 'projects' }, 'Projects'),
+        h('ul', { class: 'opts', 'aria-labelledby': 'projects' }, projects.map((path) => place(path, `p-${path}`, () => openIn(path)))));
+    }
+    if (favourites.length) {
+      children.push(h('h2', { class: 'label eyebrow', id: 'favourites' }, 'Favourites'),
+        h('ul', { class: 'opts', 'aria-labelledby': 'favourites' }, favourites.map((path) => place(path, `v-${path}`, () => openIn(path)))));
+    }
+    if (pick.roots.length) {
+      children.push(h('h2', { class: 'label eyebrow', id: 'drives' }, 'This computer'),
+        h('div', { class: 'drives', role: 'group', 'aria-labelledby': 'drives' }, pick.roots.map((root) => h('button', {
+          class: 'drive', type: 'button', 'data-key': `d-${root}`, 'aria-label': `Drive ${basename(root)}`, onclick: () => browse(root),
+        }, icon('drive'), h('span', { class: 'letter' }, basename(root))))));
+    }
+    if (projects.length || favourites.length) children.push(h('p', { class: 'hint' }, 'Tap a project or favourite to start a session there.'));
+    children.push(
       h('h2', { class: 'label eyebrow', id: 'folder-on' }, `Folder on ${machine.name}`),
       h('div', { class: 'where-row' },
-        h('span', { class: 'path' }, pick.path || '~'),
-        h('button', { class: 'btn sec small', type: 'button', disabled: !parent || pick.loading, 'data-key': 'up', onclick: () => browse(parent) }, icon('up'), 'Up')),
-    ];
-    if (recent.length) {
-      children.push(h('ul', { class: 'opts', 'aria-label': 'Recent folders' }, recent.map((cwd) => h('li', {}, h('button', {
-        class: 'opt compact', type: 'button', 'data-key': `r-${cwd}`, onclick: () => browse(cwd),
-      }, h('span', { class: 'oi' }, icon('folder')), h('span', { class: 'ol' }, h('b', {}, basename(cwd)), h('span', { class: 'path' }, `Recent · ${cwd}`)), icon('chev', 'go'))))));
-    }
-    if (pick.loading) {
+        h('span', { class: 'path' }, pick.drives ? 'This computer' : pick.path || '~'),
+        pick.path && !pick.drives ? star(pick.path, 'here') : null,
+        h('button', { class: 'btn sec small', type: 'button', disabled: !(parent || toDrives) || pick.loading, 'data-key': 'up', onclick: () => (parent ? browse(parent) : showDrives()) }, icon('up'), 'Up')),
+    );
+    if (pick.drives && !pick.loading && !pick.error) {
+      children.push(h('ul', { class: 'opts', 'aria-label': 'Drives', 'data-list': 'browse' }, pick.roots.map((root) =>
+        place(root, `r-${root}`, () => browse(root), { name: root, shown: '', icon: 'drive', pin: false, go: true }))));
+    } else if (pick.loading) {
       children.push(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Reading the folder…'));
     } else if (pick.error) {
       children.push(h('p', { class: 'err', role: 'alert' }, `Couldn't read the folder: ${pick.error}`),
@@ -2888,9 +3055,10 @@ function machinesScreen() {
         .filter((e) => e?.dir && e.name && !e.name.startsWith('.'))
         .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
       children.push(dirs.length
-        ? h('ul', { class: 'opts', 'aria-label': `Folders in ${basename(pick.path)}` }, dirs.map((entry) => h('li', {}, h('button', {
-          class: 'opt compact', type: 'button', 'data-key': `f-${entry.name}`, onclick: () => browse(joinPath(pick.path, entry.name)),
-        }, h('span', { class: 'oi' }, icon('folder')), h('span', { class: 'ol' }, h('b', {}, entry.name, entry.repo ? h('span', { class: 'tag' }, 'Repo') : null)), icon('chev', 'go')))))
+        ? h('ul', { class: 'opts', 'aria-label': `Folders in ${basename(pick.path)}`, 'data-list': 'browse' }, dirs.map((entry) => {
+          const path = joinPath(pick.path, entry.name);
+          return place(path, `f-${entry.name}`, () => browse(path), { shown: '', tag: entry.repo ? h('span', { class: 'tag' }, 'Repo') : null, go: true });
+        }))
         : h('p', { class: 'hint' }, 'No folders inside this one.'));
     }
     refill(folders, children);

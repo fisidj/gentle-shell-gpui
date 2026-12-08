@@ -1,0 +1,239 @@
+// The open-a-session screen (Machines), driven through the same fake page as
+// conversation.test.mjs, with a fake host that lists a machine's folders and
+// opens sessions: `node --test crates/server/web/tests/*.mjs`.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { page } from './conversation.test.mjs';
+
+// A Windows machine: each folder and the folders inside it. Its home is
+// C:/Users/x, and it has a second drive, D:.
+const WINDOWS = {
+  'C:/': ['Users'],
+  'C:/Users': ['x'],
+  'C:/Users/x': ['docs', 'proj'],
+  'C:/Users/x/docs': [],
+  'C:/Users/x/proj': [],
+  'D:/': ['work'],
+  'D:/work': [],
+};
+const KEY = 'gentle-shell.folders:m';
+
+// The phone's storage, as `localStorage` reads it, kept in `items`.
+function memory(items = {}) {
+  return {
+    items,
+    getItem: (key) => (key in items ? items[key] : null),
+    setItem: (key, value) => { items[key] = String(value); },
+    removeItem: (key) => { delete items[key]; },
+  };
+}
+
+// The Machines screen for machine `m` (named `pc`), whose server lists
+// `tree`, starting at `home`, and names `roots` as its drives (none: an older
+// server, or another system). `storage` is the page's `localStorage` (none:
+// the page has none); `missing` are folders the machine no longer has.
+async function machines({ tree = WINDOWS, home = 'C:/Users/x', roots = ['C:/', 'D:/'], sessions = [], storage, missing = [] } = {}) {
+  const p = page({});
+  await p.settle();
+  p.view.leave();
+  p.state.machines = [{ id: 'm', name: 'pc', os: 'windows', host: true, status: 'connected', sessions }];
+  if (storage !== undefined) Object.defineProperty(p.context, 'localStorage', { configurable: true, get: () => (storage instanceof Error ? (() => { throw storage; })() : storage) });
+  const browsed = []; // each folder listed, as the server answered it
+  const opened = []; // the body of each `api/open`
+  const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, statusText: '', json: async () => body });
+  const base = p.context.fetch;
+  p.context.fetch = async (url, init) => {
+    if (url.startsWith('api/browse?')) {
+      const query = new URLSearchParams(url.slice(url.indexOf('?') + 1));
+      assert.equal(query.get('machine'), 'm');
+      const path = query.get('path') || home;
+      if (!(path in tree) || missing.includes(path)) return reply(200, { error: `${path}: The system cannot find the path specified. (os error 3)` });
+      browsed.push(path);
+      const answer = { type: 'folder', id: 'b', path, entries: tree[path].map((name) => ({ name, dir: true, repo: false })) };
+      if (roots) answer.roots = roots;
+      return reply(200, answer);
+    }
+    if (url === 'api/open') {
+      const body = JSON.parse(init.body);
+      opened.push(body);
+      if (missing.includes(body.cwd)) return reply(200, { error: `${body.cwd}: The system cannot find the path specified. (os error 3)` });
+      return reply(200, { session: 'new' });
+    }
+    return base(url, init);
+  };
+  p.context.machinesScreen();
+  await p.settle();
+  return Object.assign(p, { browsed, opened });
+}
+
+const isButton = (e) => e.tag === 'button';
+// The folder area under the machines: everything a tap can browse or open.
+const folderArea = (p) => p.screen.find((e) => e.className === 'scroll').children[1];
+// What a button is, for finding it again on another page.
+const identity = (b) => `${b.attrs['data-key'] || ''}|${b.attrs['aria-label'] || ''}|${b.textContent}`;
+const buttons = (el) => {
+  const found = [];
+  el.find((e) => { if (isButton(e)) found.push(e); return false; });
+  return found;
+};
+// The section headed `title`: its heading and what follows it.
+const section = (p, title) => {
+  const heading = p.screen.find((e) => e.tag === 'h2' && e.textContent === title);
+  if (!heading) return null;
+  return heading.parent.children[heading.parent.children.indexOf(heading) + 1];
+};
+// The folder rows of the section headed `title`, as `name · path`.
+const rows = (p, title) => section(p, title)?.children.map((li) => {
+  const go = li.children[0];
+  return `${go.find((e) => e.tag === 'b').textContent} · ${go.find((e) => e.classList.contains('path')).textContent}`;
+}) ?? null;
+const rowOf = (p, title, path) => section(p, title).children.find((li) => li.children[0].find((e) => e.classList.contains('path')).textContent === path);
+const star = (li) => li.children.find((e) => e.className === 'star');
+// Where the browser stands, and the folders it lists.
+const where = (p) => folderArea(p).find((e) => e.className === 'where-row').find((e) => e.classList.contains('path')).textContent;
+const listed = (p) => {
+  const list = folderArea(p).find((e) => e.attrs['data-list'] === 'browse');
+  return list ? list.children.map((li) => li.children[0].find((e) => e.tag === 'b').textContent) : [];
+};
+const named = (el, text) => buttons(el).find((b) => b.textContent === text);
+const up = (p) => buttons(folderArea(p)).find((b) => b.attrs['data-key'] === 'up');
+const startButton = (p) => p.screen.find((e) => e.className === 'btn primary');
+const errors = (p) => {
+  const found = [];
+  p.screen.find((e) => { if (e.classList.contains('err') && e.textContent) found.push(e.textContent); return false; });
+  return found;
+};
+
+test('reproduction: on Windows every drive can be reached by taps from the picker, starting at the home folder', async () => {
+  // Every state taps can reach (no star, nothing that opens a session),
+  // breadth first: each replayed on a new page from the start.
+  const reached = new Set();
+  const seen = new Set();
+  let frontier = [[]];
+  for (let depth = 0; depth < 5 && frontier.length; depth++) {
+    const next = [];
+    for (const taps of frontier) {
+      const p = await machines();
+      for (const tap of taps) await p.tap(buttons(folderArea(p)).find((b) => identity(b) === tap));
+      for (const path of p.browsed) reached.add(path);
+      const shown = folderArea(p).textContent;
+      if (p.opened.length || seen.has(shown)) continue;
+      seen.add(shown);
+      for (const b of buttons(folderArea(p))) {
+        if (!('disabled' in b.attrs) && !('aria-pressed' in b.attrs)) next.push([...taps, identity(b)]);
+      }
+    }
+    frontier = next;
+  }
+  assert.ok(reached.has('D:/'), `taps reach only ${[...reached].join(', ')}`);
+});
+
+test('the screen shows Projects, Favourites and This computer with their rows', async () => {
+  const p = await machines({
+    sessions: [
+      { id: 'a', title: 'A', cwd: 'C:/Users/x/proj', state: 'idle', since: 3000 },
+      { id: 'b', title: 'B', cwd: 'c:\\users\\x\\PROJ\\', state: 'idle', since: 1000 },
+      { id: 'c', title: 'C', cwd: 'D:/work', state: 'working', since: 2000 },
+    ],
+    storage: memory({ [KEY]: JSON.stringify({ v: 1, favourites: ['C:/Users/x/docs'], opened: [{ path: 'C:/Users/x/docs', at: 2500 }] }) }),
+  });
+  assert.deepEqual(rows(p, 'Projects'), ['proj · C:/Users/x/proj', 'docs · C:/Users/x/docs', 'work · D:/work']);
+  assert.deepEqual(rows(p, 'Favourites'), ['docs · C:/Users/x/docs']);
+  assert.deepEqual(section(p, 'This computer').children.map((b) => [b.textContent, b.attrs['aria-label']]), [['C:', 'Drive C:'], ['D:', 'Drive D:']]);
+  assert.deepEqual(['C:/Users/x/proj', 'C:/Users/x/docs'].map((path) => star(rowOf(p, 'Projects', path)).attrs['aria-pressed']), ['false', 'true']);
+  // One tap opens a session there, with the same request as Start.
+  await p.tap(rowOf(p, 'Projects', 'D:/work').children[0]);
+  assert.deepEqual(p.opened, [{ machine: 'm', cwd: 'D:/work' }]);
+  assert.equal(p.location.hash, '#/s/m/new');
+});
+
+test('a drive tile browses that drive, and Up from a drive root shows the drives', async () => {
+  const p = await machines();
+  assert.equal(where(p), 'C:/Users/x');
+  await p.tap(named(section(p, 'This computer'), 'D:'));
+  assert.equal(where(p), 'D:/');
+  assert.deepEqual(listed(p), ['work']);
+  assert.equal(startButton(p).textContent, 'Start in D:');
+  await p.tap(up(p));
+  assert.equal(where(p), 'This computer');
+  assert.deepEqual(listed(p), ['C:/', 'D:/']);
+  assert.equal('disabled' in up(p).attrs, true);
+  assert.equal(startButton(p).disabled, true);
+  await p.tap(folderArea(p).find((e) => e.attrs['data-list'] === 'browse').children[0].children[0]);
+  assert.equal(where(p), 'C:/');
+  assert.deepEqual(listed(p), ['Users']);
+});
+
+test('a pinned folder shows under Favourites, stays on a new page with the same storage, and unpinning removes it', async () => {
+  const storage = memory();
+  const p = await machines({ storage });
+  assert.equal(section(p, 'Favourites'), null);
+  const here = folderArea(p).find((e) => e.className === 'where-row').find((e) => e.className === 'star');
+  assert.equal(here.attrs['aria-label'], 'Favourite: x');
+  await p.tap(here);
+  assert.deepEqual(rows(p, 'Favourites'), ['x · C:/Users/x']);
+  assert.equal(folderArea(p).find((e) => e.className === 'where-row').find((e) => e.className === 'star').attrs['aria-pressed'], 'true');
+  // A child folder's row has its own star.
+  await p.tap(star(folderArea(p).find((e) => e.attrs['data-list'] === 'browse').children[1]));
+  assert.deepEqual(rows(p, 'Favourites'), ['x · C:/Users/x', 'proj · C:/Users/x/proj']);
+  assert.deepEqual(JSON.parse(storage.items[KEY]), { v: 1, favourites: ['C:/Users/x', 'C:/Users/x/proj'], opened: [] });
+
+  const again = await machines({ storage });
+  assert.deepEqual(rows(again, 'Favourites'), ['x · C:/Users/x', 'proj · C:/Users/x/proj']);
+  await again.tap(star(rowOf(again, 'Favourites', 'C:/Users/x')));
+  assert.deepEqual(rows(again, 'Favourites'), ['proj · C:/Users/x/proj']);
+  await again.tap(star(rowOf(again, 'Favourites', 'C:/Users/x/proj')));
+  assert.equal(section(again, 'Favourites'), null);
+  assert.deepEqual(JSON.parse(storage.items[KEY]).favourites, []);
+});
+
+test('a favourite the machine no longer has shows the error when tapped and stays until it is unpinned', async () => {
+  const storage = memory({ [KEY]: JSON.stringify({ v: 1, favourites: ['D:/gone'], opened: [] }) });
+  const p = await machines({ storage, missing: ['D:/gone'] });
+  await p.tap(rowOf(p, 'Favourites', 'D:/gone').children[0]);
+  assert.deepEqual(errors(p), ["Couldn't start a session: D:/gone: The system cannot find the path specified. (os error 3)"]);
+  assert.equal(p.location.hash, '#/s/m/s');
+  assert.deepEqual(rows(p, 'Favourites'), ['gone · D:/gone']);
+  assert.equal(section(p, 'Projects'), null, 'a folder that did not open is not remembered');
+  await p.tap(star(rowOf(p, 'Favourites', 'D:/gone')));
+  assert.equal(section(p, 'Favourites'), null);
+});
+
+test('opening a folder sends the same request as before and remembers it under Projects', async () => {
+  const storage = memory();
+  const p = await machines({ storage });
+  await p.tap(named(folderArea(p), 'docs'));
+  assert.equal(startButton(p).textContent, 'Start in docs');
+  await p.tap(startButton(p));
+  assert.deepEqual(p.opened, [{ machine: 'm', cwd: 'C:/Users/x/docs' }]);
+  assert.equal(p.location.hash, '#/s/m/new');
+  assert.deepEqual(JSON.parse(storage.items[KEY]).opened.map((o) => o.path), ['C:/Users/x/docs']);
+  const again = await machines({ storage });
+  assert.deepEqual(rows(again, 'Projects'), ['docs · C:/Users/x/docs']);
+});
+
+test('storage that throws leaves the screen working, with nothing remembered and no error', async () => {
+  const quota = Object.assign(new Error('The quota has been exceeded.'), { name: 'QuotaExceededError' });
+  const broken = { getItem() { throw quota; }, setItem() { throw quota; }, removeItem() { throw quota; } };
+  for (const storage of [broken, new Error('The operation is insecure.')]) {
+    const p = await machines({ storage, sessions: [{ id: 'a', title: 'A', cwd: 'D:/work', state: 'idle', since: 1 }] });
+    assert.deepEqual(rows(p, 'Projects'), ['work · D:/work']);
+    await p.tap(folderArea(p).find((e) => e.className === 'where-row').find((e) => e.className === 'star'));
+    await p.tap(named(section(p, 'This computer'), 'D:'));
+    assert.deepEqual(listed(p), ['work']);
+    await p.tap(startButton(p));
+    assert.deepEqual(p.opened, [{ machine: 'm', cwd: 'D:/' }]);
+    assert.deepEqual(errors(p), []);
+  }
+});
+
+test('a server answer without roots shows no drives, and Up stops at the drive root as before', async () => {
+  const p = await machines({ roots: null });
+  assert.equal(section(p, 'This computer'), null);
+  await p.tap(up(p));
+  await p.tap(up(p));
+  assert.equal(where(p), 'C:/');
+  assert.equal('disabled' in up(p).attrs, true);
+  const posix = await machines({ roots: [], home: '/home/x', tree: { '/': ['home'], '/home': ['x'], '/home/x': [] } });
+  assert.equal(section(posix, 'This computer'), null);
+});

@@ -222,6 +222,28 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .where-row { display: flex; align-items: center; gap: var(--gap); padding: 0 0 var(--gutter) var(--gutter) }
 .where-row .path { flex: 1; min-width: 0; font: var(--meta-size)/1.5 var(--mono); color: var(--muted); overflow-wrap: anywhere }
 .hint { margin: var(--gutter) var(--gutter) 0; font-size: var(--tab-size); color: var(--muted) }
+/* Open a session (03 Cajones, state 3): folders and drives to tap, never a
+   typed path. A row's name and path lose their middle, not their end, and
+   leave the star its room. */
+.place { display: flex; align-items: center; gap: 4px }
+.place > .opt { flex: 1; min-width: 0 }
+.place .ol { grid-template-columns: minmax(0, 1fr) }
+.place .ol b { overflow-wrap: normal }
+.mid { display: flex; min-width: 0; white-space: nowrap }
+.mid .mh { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis }
+.mid .mt { flex: none }
+.opt .ol .nm { font-size: inherit; color: inherit; overflow-wrap: normal }
+.opt .ol .mid span { font: inherit; color: inherit; overflow-wrap: normal }
+.star { flex: none; width: 44px; height: 44px; display: grid; place-items: center; border-radius: var(--row-radius); color: var(--muted) }
+.star:hover { background: var(--hover); color: var(--fg) }
+.star[aria-pressed=true] { color: var(--warning) }
+.star[aria-pressed=true] svg { fill: currentColor }
+.where-row .btn.small { min-height: 44px }
+.drives { display: grid; grid-template-columns: repeat(auto-fill, minmax(5.5rem, 1fr)); gap: var(--gap) }
+.drive { display: grid; gap: var(--gutter); justify-items: start; align-content: start; min-height: 72px; padding: var(--inset); border-radius: var(--panel-radius); background: var(--surface) }
+.drive:hover { background: var(--hover) }
+.drive svg { width: 1.25rem; height: 1.25rem; color: var(--muted) }
+.drive .letter { font-size: var(--title-size); font-weight: 650 }
 .st { display: inline-flex; align-items: center; gap: 4px; font-size: var(--tab-size); white-space: nowrap; font-weight: 550 }
 .st svg { width: .9rem; height: .9rem }
 .st.on { color: var(--success) }

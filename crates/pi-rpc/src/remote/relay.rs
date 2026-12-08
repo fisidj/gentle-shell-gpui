@@ -95,10 +95,12 @@
 //!   and `closed` while one closed with `undo` waits to stop.
 //! - `{"type":"opened","id":"…","session":"…"}`: the session `open` `id`
 //!   started, listed before this.
-//! - `{"type":"folder","id":"…","path":"…","entries":[{"name":"…","dir":true,"repo":false}]}`:
+//! - `{"type":"folder","id":"…","path":"…","entries":[{"name":"…","dir":true,"repo":false}],"roots":["C:/","D:/"]}`:
 //!   what `browse` `id` found: the folder's absolute path (with `/`
 //!   between its parts, on any system) and its entries, at most
-//!   [`FOLDER_LIMIT`].
+//!   [`FOLDER_LIMIT`]. On Windows, `roots` names the host's drives that are
+//!   ready, in the same form, to browse from; elsewhere, and from hosts
+//!   before it, there is none. Readers ignore what they don't know.
 //! - `{"type":"snapshot","session":"…","messages":[…],"state":{…},"questions":[…]}`:
 //!   the backend's `get_messages` and `get_state` data and the open
 //!   questions (`extension_ui_request` records).
@@ -1324,14 +1326,125 @@ pub struct FolderEntry {
     pub repo: bool,
 }
 
-/// `folder`: what `browse` `id` found in `path`.
+/// `folder`: what `browse` `id` found in `path`, with this machine's drive
+/// roots (`drive_roots`) when it has any.
 pub fn folder(id: &str, path: &str, entries: &[FolderEntry]) -> Value {
     let entries: Vec<Value> = entries
         .iter()
         .take(FOLDER_LIMIT)
         .map(|e| json!({"name": e.name, "dir": e.dir, "repo": e.repo}))
         .collect();
-    json!({"type": "folder", "id": id, "path": path, "entries": entries})
+    let mut message = json!({"type": "folder", "id": id, "path": path, "entries": entries});
+    let roots = drive_roots();
+    if !roots.is_empty() {
+        message["roots"] = json!(roots);
+    }
+    message
+}
+
+/// The roots of the drives a mask of letters names (bit 0 is `A:`, bits
+/// past `Z:` name none), as `read_folder` shows them (`C:/`), in order,
+/// keeping those `ready` accepts.
+#[cfg(any(windows, test))]
+fn drive_roots_in(mask: u32, mut ready: impl FnMut(&str) -> bool) -> Vec<String> {
+    (0..26u8)
+        .filter(|bit| mask & (1 << bit) != 0)
+        .map(|bit| format!("{}:/", char::from(b'A' + bit)))
+        .filter(|root| ready(root))
+        .collect()
+}
+
+/// This machine's drives that can be browsed now: its fixed disks and RAM
+/// disks; removable and optical drives holding a medium; network drives
+/// that are connected. Nothing here waits on a device or the network:
+/// `GetLogicalDrives` and `GetDriveTypeW` read the drive letters and their
+/// types this process sees, without opening a drive; `WNetGetConnectionW`
+/// asks the local redirector whether a network drive is connected (a
+/// remembered, disconnected one answers `ERROR_CONNECTION_UNAVAIL`), not
+/// the server; and only a removable or optical drive is asked for its
+/// volume, which an empty reader refuses at once (`ERROR_NOT_READY`), with
+/// Windows' "insert a disk" box, which would wait for a person, switched
+/// off for that call.
+#[cfg(windows)]
+fn drive_roots() -> Vec<String> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLogicalDrives() -> u32;
+        fn GetDriveTypeW(root: *const u16) -> u32;
+        fn SetThreadErrorMode(mode: u32, old: *mut u32) -> i32;
+        fn GetVolumeInformationW(
+            root: *const u16,
+            name: *mut u16,
+            name_size: u32,
+            serial: *mut u32,
+            longest: *mut u32,
+            flags: *mut u32,
+            system: *mut u16,
+            system_size: u32,
+        ) -> i32;
+    }
+    #[link(name = "mpr")]
+    unsafe extern "system" {
+        fn WNetGetConnectionW(local: *const u16, remote: *mut u16, size: *mut u32) -> u32;
+    }
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+    const DRIVE_REMOTE: u32 = 4;
+    const DRIVE_CDROM: u32 = 5;
+    const DRIVE_RAMDISK: u32 = 6;
+    const NO_ERROR: u32 = 0;
+    const ERROR_MORE_DATA: u32 = 234;
+    const SEM_FAILCRITICALERRORS: u32 = 0x0001;
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    // SAFETY: takes no arguments and only reads this process's drive map.
+    let mask = unsafe { GetLogicalDrives() };
+    drive_roots_in(mask, |root| {
+        let root_w = wide(&root.replace('/', "\\"));
+        // SAFETY: `root_w` is a live, NUL-terminated `X:\`.
+        match unsafe { GetDriveTypeW(root_w.as_ptr()) } {
+            DRIVE_FIXED | DRIVE_RAMDISK => true,
+            DRIVE_REMOTE => {
+                let letter = wide(root.trim_end_matches('/'));
+                let mut size = 0u32;
+                // SAFETY: `letter` is a live, NUL-terminated `X:`; a zero
+                // size with a null buffer only asks whether it is connected
+                // (`ERROR_MORE_DATA` when it is), and nothing is written.
+                let answer =
+                    unsafe { WNetGetConnectionW(letter.as_ptr(), std::ptr::null_mut(), &mut size) };
+                matches!(answer, NO_ERROR | ERROR_MORE_DATA)
+            }
+            DRIVE_REMOVABLE | DRIVE_CDROM => {
+                let mut old = 0u32;
+                // SAFETY: the pointers are live locals or null with a zero
+                // size, which the calls accept; this thread's error mode is
+                // put back as it was.
+                unsafe {
+                    SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mut old);
+                    let ready = GetVolumeInformationW(
+                        root_w.as_ptr(),
+                        std::ptr::null_mut(),
+                        0,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        0,
+                    ) != 0;
+                    SetThreadErrorMode(old, std::ptr::null_mut());
+                    ready
+                }
+            }
+            // No root (a letter gone since it was read) or an unknown kind.
+            _ => false,
+        }
+    })
+}
+
+/// This machine's drives to browse from: none, on a system whose folders
+/// all hang from `/`.
+#[cfg(not(windows))]
+fn drive_roots() -> Vec<String> {
+    Vec::new()
 }
 
 /// `cwd` as typed, with `~` as `home`, when it is a folder: its absolute
@@ -1805,6 +1918,39 @@ mod tests {
             parse_folder(&sent),
             Some(("/home/me".to_string(), entries.to_vec()))
         );
+    }
+
+    #[test]
+    fn drive_letters_become_roots_in_slash_form_keeping_the_ready_ones() {
+        // A:, C:, D: and Z:, and two bits past Z: that name no drive.
+        let mask = 1 | (1 << 2) | (1 << 3) | (1 << 25) | (1 << 26) | (1 << 31);
+        assert_eq!(drive_roots_in(mask, |_| true), ["A:/", "C:/", "D:/", "Z:/"]);
+        assert_eq!(
+            drive_roots_in(mask, |root| root != "D:/"),
+            ["A:/", "C:/", "Z:/"]
+        );
+        assert!(drive_roots_in(0, |_| true).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_answer_on_windows_names_the_ready_drives_as_read_folder_shows_them() {
+        let roots = drive_roots();
+        assert!(roots.iter().any(|root| root == "C:/"), "{roots:?}");
+        assert_eq!(
+            read_folder("C:/", None).map(|(path, _)| path),
+            Ok("C:/".to_string())
+        );
+        let sent = folder("b", "C:/", &[]);
+        assert_eq!(sent["roots"], json!(roots));
+        assert_eq!(parse_folder(&sent), Some(("C:/".to_string(), Vec::new())));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_folder_answer_elsewhere_names_no_drives() {
+        assert!(drive_roots().is_empty());
+        assert!(folder("b", "/", &[]).get("roots").is_none());
     }
 
     #[test]

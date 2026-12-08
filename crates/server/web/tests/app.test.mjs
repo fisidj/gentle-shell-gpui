@@ -13,15 +13,23 @@ import {
   diffRows,
   drawerStep,
   drawerTools,
+  driveRoots,
   edgeSwipe,
+  folderKey,
+  folderMemory,
+  folderMemoryText,
   groupOf,
   isSlash,
   joinPath,
+  middleSplit,
   parentPath,
   pendingGrace,
   permissionMode,
   projectGroups,
+  pinFolder,
+  projectFolders,
   PROMPT_GRACE_MS,
+  rememberFolder,
   renderItem,
   reviewMode,
   routeParts,
@@ -35,6 +43,7 @@ import {
   toolLook,
   toolResult,
   transcriptModel,
+  unpinFolder,
 } from '../app.js';
 
 test('appBox follows the visible area, fills a layout shrunk for the keyboard, and gives up while pinch-zoomed', () => {
@@ -274,6 +283,76 @@ test('parentPath and joinPath handle POSIX and Windows paths', () => {
   assert.equal(joinPath('/home', 'me'), '/home/me');
   assert.equal(joinPath('C:\\', 'Users'), 'C:\\Users');
   assert.equal(joinPath('C:\\Users', 'me'), 'C:\\Users\\me');
+});
+
+test('folderKey treats / and \\ and letter case alike on Windows paths only', () => {
+  assert.equal(folderKey('C:\\Users\\Me\\'), 'c:/users/me');
+  assert.equal(folderKey('c:/users/me'), 'c:/users/me');
+  assert.equal(folderKey('D:\\'), 'd:/');
+  assert.equal(folderKey('D:/'), 'd:/');
+  assert.equal(folderKey('/home/Me/'), '/home/Me');
+  assert.notEqual(folderKey('/home/Me'), folderKey('/home/me'));
+  assert.equal(folderKey('/'), '/');
+});
+
+test('projectFolders joins the sessions’ folders and the folders opened before, most recent first, each once', () => {
+  const sessions = [
+    { cwd: 'C:/Users/x/proj', since: 3000 },
+    { cwd: 'c:\\users\\x\\PROJ\\', since: 1000 },
+    { cwd: 'D:/work', since: 2000 },
+    { cwd: '', since: 9000 },
+    { cwd: 'E:/old' },
+  ];
+  const opened = [{ path: 'C:/Users/x/docs', at: 2500 }, { path: 'd:\\WORK', at: 1500 }];
+  assert.deepEqual(projectFolders(sessions, opened), ['C:/Users/x/proj', 'C:/Users/x/docs', 'D:/work', 'E:/old']);
+  // No limit of five.
+  const many = Array.from({ length: 7 }, (_, i) => ({ cwd: `/p${i}`, since: i }));
+  assert.equal(projectFolders(many, []).length, 7);
+  assert.deepEqual(projectFolders(undefined, undefined), []);
+});
+
+test('middleSplit keeps the end of a long text whole, so only the middle is cut', () => {
+  assert.deepEqual(middleSplit('C:/Users/x/projects/gentle-shell', 13), ['C:/Users/x/projects', '/gentle-shell']);
+  assert.deepEqual(middleSplit('short', 8), ['', 'short']);
+  assert.deepEqual(middleSplit('a-very-long-folder-name', 6), ['a-very-long-folde', 'r-name']);
+  assert.deepEqual(middleSplit('', 6), ['', '']);
+});
+
+test('the folders a phone remembers: pin, unpin, remember, and their stored text with its version', () => {
+  const empty = { favourites: [], opened: [] };
+  for (const text of [null, '', 'not json', '[]', '{"v":2,"favourites":["/a"]}', '{"favourites":["/a"]}']) {
+    assert.deepEqual(folderMemory(text), empty, String(text));
+  }
+  let memory = pinFolder(folderMemory(null), 'C:/Users/x');
+  memory = pinFolder(memory, 'c:\\users\\X');
+  memory = pinFolder(memory, '/srv');
+  assert.deepEqual(memory.favourites, ['C:/Users/x', '/srv']);
+  memory = unpinFolder(memory, 'C:\\USERS\\x\\');
+  assert.deepEqual(memory.favourites, ['/srv']);
+  memory = rememberFolder(memory, 'D:/work', 10);
+  memory = rememberFolder(memory, '/srv', 20);
+  memory = rememberFolder(memory, 'd:\\work', 30);
+  assert.deepEqual(memory.opened, [{ path: 'd:\\work', at: 30 }, { path: '/srv', at: 20 }]);
+  const text = folderMemoryText(memory);
+  assert.deepEqual(JSON.parse(text), { v: 1, favourites: ['/srv'], opened: [{ path: 'd:\\work', at: 30 }, { path: '/srv', at: 20 }] });
+  assert.deepEqual(folderMemory(text), memory);
+  // What can't be a folder or a time is dropped when read.
+  assert.deepEqual(folderMemory('{"v":1,"favourites":["/a",3,"",null],"opened":[{"path":"/b","at":1},{"path":"/c"},{"at":2},"x"]}'),
+    { favourites: ['/a'], opened: [{ path: '/b', at: 1 }] });
+  // The folders opened before are bounded, the latest kept.
+  let many = folderMemory(null);
+  for (let i = 0; i < 30; i++) many = rememberFolder(many, `/p${i}`, i);
+  assert.equal(many.opened.length, 20);
+  assert.equal(many.opened[0].path, '/p29');
+});
+
+test('driveRoots keeps the folder answer’s roots that are text, and none without them', () => {
+  assert.deepEqual(driveRoots({ roots: ['C:/', 'D:/'] }), ['C:/', 'D:/']);
+  assert.deepEqual(driveRoots({ roots: ['C:/', 3, '', null] }), ['C:/']);
+  assert.deepEqual(driveRoots({ roots: [] }), []);
+  assert.deepEqual(driveRoots({ path: '/home/x', entries: [] }), []);
+  assert.deepEqual(driveRoots({ roots: 'C:/' }), []);
+  assert.deepEqual(driveRoots(null), []);
 });
 
 test('a malformed hash routes to the inbox and an invalid time reads as unknown', () => {

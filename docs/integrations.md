@@ -786,7 +786,7 @@ This machine's server as a host other devices reach, also while the app is close
 | --- | --- | --- |
 | `sessions` | `{"type":"sessions","sessions":[{"id":"19a3f2c4e1b-4294967297","title":"agent"}]}`; a server's entries add `"cwd"`, `"state"` (`working`, `idle`, `waiting`, `error`), `"since"` (Unix ms), for `error`, `"error"`, and `"closed": true` while one closed with `undo` waits to stop | On `list`, and to every device when a session opens, closes, is renamed or (on a server) its activity changes |
 | `opened` | `{"type":"opened","id":"o1","session":"…"}` | The session `open` started |
-| `folder` | `{"type":"folder","id":"b1","path":"/home/me","entries":[{"name":"app","dir":true,"repo":true}]}` | What `browse` found, at most 5000 entries |
+| `folder` | `{"type":"folder","id":"b1","path":"/home/me","entries":[{"name":"app","dir":true,"repo":true}]}`; a Windows machine adds `"roots":["C:/","D:/"]`, its ready drives in the same `/` form, absent elsewhere and from older servers | What `browse` found, at most 5000 entries |
 | `snapshot` | `{"type":"snapshot","session":"…","messages":[…],"state":{…},"questions":[…]}` | First, on `attach`: the backend's `get_messages` and `get_state` data and the open questions (`extension_ui_request` records) |
 | `event` | `{"type":"event","session":"…","record":{"type":"tick","n":1}}` | Each event or UI request the backend writes after the snapshot, in order |
 | `response` | `{"type":"response","session":"…","id":"1","record":{…,"id":"1"}}` | The backend's response to this device's request |
