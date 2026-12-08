@@ -11,12 +11,16 @@ import {
   currentModel,
   diffRows,
   groupOf,
+  isSlash,
   joinPath,
   parentPath,
+  pendingGrace,
   permissionMode,
+  PROMPT_GRACE_MS,
   renderItem,
   reviewMode,
   routeParts,
+  SLASH_GRACE_MS,
   stepDuration,
   subagentThread,
   testSummary,
@@ -159,6 +163,96 @@ test('a new snapshot keeps each still-asked question\u2019s answer state and dra
   assert.equal(c.questions.get('a').done, true);
   assert.equal(c.questions.get('b').busy, true);
   assert.equal(c.questions.get('b').draft, 'half typed');
+});
+
+// S9: what the reader sends from this phone, until the session shows it.
+const user = (text) => ({ type: 'message_start', message: { role: 'user', content: [{ type: 'text', text }] } });
+const said = (c) => c.items.filter((i) => i.kind === 'user').map((i) => i.text);
+
+test('pendingGrace gives a command that starts no turn the desktop\u2019s grace: 1.5 s for slash text, 8 s for anything else', () => {
+  assert.equal(SLASH_GRACE_MS, 1500);
+  assert.equal(PROMPT_GRACE_MS, 8000);
+  assert.equal(pendingGrace('/handoff now'), 1500);
+  assert.equal(pendingGrace('Fix the bug'), 8000);
+  assert.equal(pendingGrace('use /tmp'), 8000);
+  assert.equal(isSlash('/x'), true);
+  assert.equal(isSlash(' x/'), false);
+});
+
+test('a prompt on its way gives its place to the real message, and its turn is timed from the tap', () => {
+  const { c, loadSnapshot, applyRecord, outgoing } = transcriptModel();
+  loadSnapshot({ messages: [{ role: 'user', content: 'Hello' }], state: { isStreaming: false } });
+  const entry = outgoing({ text: 'Fix the bug', images: [{ data: 'a' }], at: 1234 });
+  assert.deepEqual(c.outbox, [{ id: entry.id, text: 'Fix the bug', images: [{ data: 'a' }], steer: false, at: 1234, users: 1, acked: false, started: false, failed: '' }]);
+  // A wake-up the agent got is no reader's message: the prompt stays on its way.
+  applyRecord(user('[System-generated Gentle Agents notification, not written by the user] done'));
+  assert.equal(c.outbox.length, 1);
+  applyRecord({ type: 'agent_start' });
+  assert.equal(entry.started, true);
+  assert.equal(c.startedAt, 1234);
+  applyRecord(user('Fix the bug'));
+  assert.deepEqual(c.outbox, []);
+  assert.deepEqual(said(c), ['Hello', 'Fix the bug']);
+});
+
+test('a prompt on its way ends when the agent answers it or its turn settles, and a failed one stays until the reader acts on it', () => {
+  const answered = transcriptModel();
+  answered.loadSnapshot({ messages: [] });
+  answered.outgoing({ text: '/review' });
+  answered.applyRecord({ type: 'message_start', message: { role: 'assistant', content: [] } });
+  assert.deepEqual(answered.c.outbox, []);
+
+  const settled = transcriptModel();
+  settled.loadSnapshot({ messages: [] });
+  const failed = settled.outgoing({ text: 'first' });
+  failed.failed = 'pc is not reachable';
+  settled.outgoing({ text: '/skill:plan' });
+  settled.applyRecord({ type: 'agent_start' });
+  settled.applyRecord({ type: 'agent_settled' });
+  assert.deepEqual(settled.c.outbox, [failed]);
+  // A real message never takes a failed one's place.
+  settled.applyRecord(user('first'));
+  settled.applyRecord({ type: 'message_start', message: { role: 'assistant', content: [] } });
+  assert.deepEqual(settled.c.outbox, [failed]);
+});
+
+test('a snapshot ends the prompt on its way once it holds the message, and otherwise keeps it', () => {
+  const { c, loadSnapshot, outgoing } = transcriptModel();
+  const before = [{ role: 'user', content: 'Hello' }];
+  loadSnapshot({ messages: before });
+  const entry = outgoing({ text: 'Fix the bug' });
+  loadSnapshot({ messages: before, state: { isStreaming: false } });
+  assert.deepEqual(c.outbox, [entry]);
+  assert.equal(entry.started, false);
+  // Its turn started while the phone was away.
+  loadSnapshot({ messages: before, state: { isStreaming: true } });
+  assert.equal(entry.started, true);
+  loadSnapshot({ messages: [...before, { role: 'user', content: 'Fix the bug' }], state: { isStreaming: true } });
+  assert.deepEqual(c.outbox, []);
+  assert.deepEqual(said(c), ['Hello', 'Fix the bug']);
+});
+
+test('a steer on its way ends when the queue lists it or once the host took it, and never enters the transcript', () => {
+  const { c, loadSnapshot, applyRecord, outgoing } = transcriptModel();
+  loadSnapshot({ messages: [], state: { isStreaming: true } });
+  const first = outgoing({ text: 'Use rg', steer: true });
+  const second = outgoing({ text: 'And skip docs', steer: true });
+  // An earlier change to the queue lists neither: both stay.
+  applyRecord({ type: 'queue_update', steering: ['older'], followUp: [] });
+  assert.deepEqual(c.outbox, [first, second]);
+  applyRecord({ type: 'queue_update', steering: ['older', 'Use rg'], followUp: [] });
+  assert.deepEqual(c.outbox, [second]);
+  // Taken, and already delivered by the time the queue changes.
+  second.acked = true;
+  applyRecord({ type: 'queue_update', steering: [], followUp: [] });
+  assert.deepEqual(c.outbox, []);
+  // A turn's records leave a steer alone: only the queue ends it.
+  const third = outgoing({ text: 'Later', steer: true });
+  applyRecord({ type: 'agent_start' });
+  applyRecord({ type: 'message_start', message: { role: 'assistant', content: [] } });
+  applyRecord({ type: 'agent_settled' });
+  assert.deepEqual(c.outbox, [third]);
+  assert.deepEqual(c.items.filter((i) => i.kind === 'user'), []);
 });
 
 test('parentPath and joinPath handle POSIX and Windows paths', () => {
@@ -407,6 +501,29 @@ const fakeDom = () => {
   globalThis.Node = FakeNode;
   globalThis.document = { createElement: (t) => new FakeElement(t), createElementNS: (_, t) => new FakeElement(t) };
 };
+
+test('a message on its way draws as the real one with a spinner and its image count; one not sent says why, with Retry and Edit', (t) => {
+  fakeDom();
+  t.after(() => { delete globalThis.document; delete globalThis.Node; });
+  const real = renderItem({ kind: 'user', text: 'Fix the bug' });
+  assert.equal(real.className, 'prompt');
+  assert.equal(real.textContent, 'Fix the bug');
+  const pending = renderItem({ kind: 'user', id: 1, text: 'Fix the bug', images: 2, pending: true, failed: '' });
+  assert.equal(pending.className, 'prompt pending');
+  assert.deepEqual(pending.childNodes.map((n) => [n.className, n.textContent]), [['', 'Fix the bug'], ['imgs', '2 images'], ['pmark', ''], ['sr', 'Sending\u2026']]);
+  const calls = [];
+  const ctx = { busy: () => false, retry: (id) => calls.push(['retry', id]), edit: (id) => calls.push(['edit', id]) };
+  const failed = renderItem({ kind: 'user', id: 7, text: 'Fix the bug', images: 0, pending: false, failed: 'pc is not reachable' }, new Set(), ctx);
+  assert.equal(failed.className, 'unsent');
+  assert.deepEqual(failed.childNodes.map((n) => [n.className, n.textContent]), [['prompt failed', 'Fix the bug'], ['fail', 'Not sent: pc is not reachable'], ['acts', 'RetryEdit']]);
+  const [retry, edit] = byTag(failed, 'BUTTON');
+  retry.click();
+  edit.click();
+  assert.deepEqual(calls, [['retry', 7], ['edit', 7]]);
+  // While another message is on its way, Retry waits; Edit does not.
+  const busy = renderItem({ kind: 'user', id: 7, text: 'x', failed: 'no' }, new Set(), { ...ctx, busy: () => true });
+  assert.deepEqual(byTag(busy, 'BUTTON').map((b) => b.hasAttribute('disabled')), [true, false]);
+});
 
 test('a tool call renders collapsed as one button, and a tap expands it until tapped again', (t) => {
   fakeDom();

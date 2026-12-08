@@ -18,9 +18,11 @@ class FakeText {
 }
 class FakeElement {
   constructor(tag) {
-    Object.assign(this, { tag, children: [], parent: null, attrs: {}, className: '' });
+    Object.assign(this, { tag, children: [], parent: null, attrs: {}, className: '', style: {} });
+    if (tag === 'textarea' || tag === 'input') this.value = '';
     this.classList = { toggle() {} };
   }
+  get lastElementChild() { return this.children.findLast((c) => c instanceof FakeElement) || null; }
   get isConnected() { let n = this; while (n.parent) n = n.parent; return n.tag === 'html'; }
   append(...nodes) { for (const c of nodes) { const n = typeof c === 'string' ? new FakeText(c) : c; n.parent?._rm(n); n.parent = this; this.children.push(n); } }
   _rm(n) { this.children.splice(this.children.indexOf(n), 1); n.parent = null; }
@@ -90,6 +92,12 @@ function page(host) {
     return el;
   };
   const frames = [];
+  // The waits the screen set, by id, and the time `Date.now()` reads while
+  // `clock.now` is set.
+  const timers = new Map();
+  let timerId = 0;
+  const clock = { now: null };
+  class FakeDate extends Date { static now() { return clock.now ?? super.now(); } }
   // Stand-ins for app.js's imports (stripped above), then what the screen
   // asks of the page.
   const context = {
@@ -98,10 +106,15 @@ function page(host) {
     eventMessage: () => '', kindName: () => '', diffBlock: () => new FakeElement('div'),
     document, requestAnimationFrame: (f) => frames.push(f), cancelAnimationFrame() {}, ResizeObserver: class { observe() {} disconnect() {} },
     setInterval: () => 1, clearInterval() {},
+    setTimeout: (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; },
+    clearTimeout: (id) => { timers.delete(id); },
+    Date: FakeDate,
   };
   context.globalThis = context;
   vm.runInContext(`${js}\n;globalThis.__t = { conversation, state, setStream: (f) => { stream = f; } };`, vm.createContext(context));
   const t = context.__t;
+  // A picked image, as the page reads it (named by its file).
+  context.readImage = async (file) => ({ type: 'image', mimeType: 'image/png', data: file.name, url: `data:image/png;base64,${file.name}` });
   t.state.machines = [{ id: 'm', name: 'pc', status: 'connected', sessions: [{ id: 's', title: 'T', cwd: '/w', state: 'idle' }] }];
   let handlers;
   const asked = [];
@@ -109,8 +122,20 @@ function page(host) {
   t.setStream((url, hs) => { handlers = hs; return { close() {}, revive() {} }; });
   // An HTTP answer with a JSON body.
   const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, statusText: status === 200 ? 'OK' : '', json: async () => body });
+  // Each prompt or steer sent, waiting until the test accepts it or fails it
+  // with the host's message.
+  const commands = [];
+  const ran = []; // the type of each command sent
   context.fetch = async (url, init) => {
     const body = JSON.parse(init.body);
+    if (url === 'api/command') ran.push(body.command.type);
+    if (url === 'api/command' && (body.command.type === 'prompt' || body.command.type === 'steer')) {
+      return new Promise((resolve) => commands.push({
+        command: body.command,
+        accept: () => resolve(reply(200, { type: 'response', command: body.command.type, success: true, data: { disposition: 'started' } })),
+        fail: (message) => resolve(reply(502, { error: message })),
+      }));
+    }
     if (url === 'api/command') {
       if (body.command.type === 'get_state') {
         await host.hold;
@@ -166,8 +191,59 @@ function page(host) {
   const tap = async (el) => { el.click(); await settle(); };
   // The Subagents sheet's section of the agents defined for the session.
   const defined = () => app.find((e) => e.className === 'defs');
+  // The composer: its field, typing into it, picking images and tapping Send.
+  const field = () => screen.find((e) => e.tag === 'textarea');
+  const type = (text) => { field().value = text; };
+  const pick = async (...names) => {
+    const picker = screen.find((e) => e.tag === 'input' && e.attrs.type === 'file');
+    for (const fn of picker.listeners.change) fn({ target: { files: names.map((name) => ({ name, type: 'image/png' })), value: '' } });
+    await settle();
+  };
+  const send = async () => {
+    const form = screen.find((e) => e.tag === 'form' && e.className === 'composer');
+    for (const fn of form.listeners.submit) fn({ preventDefault() {} });
+    await settle();
+  };
+  // What the reader sees of the conversation: the field, the transcript (each
+  // message as `you` or `agent`, a message on its way or not sent marked so),
+  // the queued list, the working line, the images waiting, and whether Send
+  // and Stop can be tapped.
+  const said = (el) => {
+    if (!(el instanceof FakeElement) || el.hidden) return [];
+    if (el.className === 'outbox') return el.children.flatMap(said);
+    const images = (bubble) => bubble.find((e) => e.className === 'imgs')?.textContent;
+    const text = (bubble) => [bubble.children[0].textContent, images(bubble) && `[${images(bubble)}]`].filter(Boolean).join(' ');
+    if (el.className === 'prompt') return [`you: ${text(el)}`];
+    if (el.className === 'prompt pending') return [`you (sending): ${text(el)}`];
+    if (el.className === 'unsent') {
+      const bubble = el.find((e) => e.className === 'prompt failed');
+      const buttons = el.find((e) => e.className === 'acts').children.map((b) => b.textContent);
+      return [`you (${el.find((e) => e.className === 'fail').textContent}): ${text(bubble)} [${buttons.join(', ')}]`];
+    }
+    if (el.className === 'say') return [`agent: ${el.textContent}`];
+    return [el.className];
+  };
+  const seen = () => {
+    const thinking = screen.find((e) => e.className === 'thinking');
+    const phase = thinking.find((e) => e.className === 'phase');
+    return {
+      field: field().value,
+      transcript: screen.find((e) => e.className === 'tx').children.flatMap(said),
+      queued: screen.find((e) => e.className === 'queued').children.map((li) => li.textContent),
+      working: thinking.hidden ? '' : [thinking.children[0].textContent, phase.children[1].textContent].filter(Boolean).join(' '),
+      images: screen.find((e) => e.className === 'thumbs').children.length,
+      send: screen.find((e) => e.className === 'round send').disabled ? 'blocked' : 'open',
+      stop: thinking.hidden ? '' : thinking.find((e) => e.attrs['aria-label'] === 'Stop the agent').disabled ? 'blocked' : 'open',
+    };
+  };
+  // Run the waits of `ms` the screen set.
+  const wait = async (ms) => {
+    for (const [id, timer] of [...timers]) if (timer.ms === ms) { timers.delete(id); timer.fn(); }
+    await settle();
+  };
   return {
     document, view, screen, settle, chip, open, sheet, row, errors, asked, sent, run, button, tap, defined,
+    context, commands, ran, timers, clock, field, type, pick, send, seen, wait,
     snapshot: (snap) => handlers.snapshot(snap),
     record: (r) => handlers.record(r),
     where: () => screen.find((e) => e.className === 'where').textContent,
@@ -614,4 +690,201 @@ test('without output tokens in the session’s stats the composer shows no outpu
   assert.ok(p.screen.find((e) => e.className === 'ring bad'));
   // Idle: no status line.
   assert.equal(p.screen.find((e) => e.className === 'thinking').hidden, true);
+});
+
+// S9: what the reader sends shows the moment Send is tapped.
+const HISTORY = [{ role: 'user', content: 'Hello' }, { role: 'assistant', content: [{ type: 'text', text: 'Hi' }] }];
+const SAID = ['you: Hello', 'agent: Hi'];
+const IDLE = { field: '', transcript: SAID, queued: [], working: '', images: 0, send: 'open', stop: '' };
+const userRecord = (text) => ({ type: 'message_start', message: { role: 'user', content: [{ type: 'text', text }] } });
+const image = (name) => ({ type: 'image', mimeType: 'image/png', data: name });
+
+// A conversation with one exchange, idle unless `streaming`, its clock stopped.
+async function conversationWith({ streaming = false } = {}) {
+  const p = page({ model: MODELS.mythos, binding: INHERITED });
+  p.clock.now = 1_000_000;
+  p.snapshot({ state: { model: MODELS.opus, isStreaming: streaming }, messages: HISTORY });
+  await p.settle();
+  return p;
+}
+
+test('a prompt shows at once: the message marked as sending, an empty field and the working line counted from the tap, before the host answers', async () => {
+  const p = await conversationWith();
+  const trace = [];
+  p.type('Fix the bug');
+  await p.send();
+  trace.push(['tap', p.seen()]);
+  p.clock.now += 1000;
+  p.commands[0].accept();
+  await p.settle();
+  trace.push(['accepted', p.seen()]);
+  p.clock.now += 2000;
+  p.record({ type: 'agent_start' });
+  await p.settle();
+  trace.push(['agent_start', p.seen()]);
+  p.record(userRecord('Fix the bug'));
+  await p.settle();
+  trace.push(['user record', p.seen()]);
+  const onItsWay = [...SAID, 'you (sending): Fix the bug'];
+  assert.deepEqual(trace, [
+    ['tap', { ...IDLE, transcript: onItsWay, working: '0s Thinking…', send: 'blocked', stop: 'blocked' }],
+    ['accepted', { ...IDLE, transcript: onItsWay, working: '1s Thinking…', send: 'blocked', stop: 'blocked' }],
+    ['agent_start', { ...IDLE, transcript: onItsWay, working: '3s Thinking…', send: 'open', stop: 'open' }],
+    ['user record', { ...IDLE, transcript: [...SAID, 'you: Fix the bug'], working: '3s Thinking…', send: 'open', stop: 'open' }],
+  ]);
+  assert.deepEqual(p.commands.map((x) => x.command), [{ type: 'prompt', message: 'Fix the bug' }]);
+});
+
+test('a snapshot reloaded while the message is on its way, or just after it arrived, still shows it once', async () => {
+  const p = await conversationWith();
+  p.type('Fix the bug');
+  await p.send();
+  p.commands[0].accept();
+  await p.settle();
+  // Reconnected before Gentle Shell echoed it.
+  p.snapshot({ state: { model: MODELS.opus }, messages: HISTORY });
+  await p.settle();
+  assert.deepEqual(p.seen(), { ...IDLE, transcript: [...SAID, 'you (sending): Fix the bug'], working: '0s Thinking…', send: 'blocked', stop: 'blocked' });
+  p.record({ type: 'agent_start' });
+  p.record(userRecord('Fix the bug'));
+  await p.settle();
+  assert.deepEqual(p.seen().transcript, [...SAID, 'you: Fix the bug']);
+  // Reconnected just after.
+  p.snapshot({ state: { model: MODELS.opus, isStreaming: true }, messages: [...HISTORY, { role: 'user', content: 'Fix the bug' }] });
+  await p.settle();
+  assert.deepEqual(p.seen().transcript, [...SAID, 'you: Fix the bug']);
+
+  // The echo came while this phone was cut off: the snapshot holds it.
+  const q = await conversationWith();
+  q.type('Fix the bug');
+  await q.send();
+  q.snapshot({ state: { model: MODELS.opus, isStreaming: true }, messages: [...HISTORY, { role: 'user', content: 'Fix the bug' }] });
+  await q.settle();
+  assert.deepEqual(q.seen().transcript, [...SAID, 'you: Fix the bug']);
+  q.commands[0].accept();
+  await q.settle();
+  assert.deepEqual(q.seen().transcript, [...SAID, 'you: Fix the bug']);
+});
+
+test('a message the host does not take stays as not sent, with the error, Retry and Edit; Edit gives its text and images back', async () => {
+  const p = await conversationWith();
+  await p.pick('a.png', 'b.png');
+  p.type('Fix the bug');
+  await p.send();
+  assert.deepEqual(p.seen(), { ...IDLE, transcript: [...SAID, 'you (sending): Fix the bug [2 images]'], working: '0s Thinking…', send: 'blocked', stop: 'blocked' });
+  p.commands[0].fail('pc is not reachable');
+  await p.settle();
+  assert.deepEqual(p.seen(), { ...IDLE, transcript: [...SAID, 'you (Not sent: pc is not reachable): Fix the bug [2 images] [Retry, Edit]'] });
+  // What was typed meanwhile stays, after the text given back.
+  p.type('and the test');
+  await p.tap(p.button(p.screen, 'Edit'));
+  assert.deepEqual(p.seen(), { ...IDLE, field: 'Fix the bug\nand the test', images: 2 });
+  await p.send();
+  assert.deepEqual(p.commands[1].command, { type: 'prompt', message: 'Fix the bug\nand the test', images: [image('a.png'), image('b.png')] });
+});
+
+test('Retry sends the same text and images again, marked as sending, and the real message takes its place', async () => {
+  const p = await conversationWith();
+  await p.pick('a.png');
+  p.type('Fix the bug');
+  await p.send();
+  p.commands[0].fail('pc is not reachable');
+  await p.settle();
+  await p.tap(p.button(p.screen, 'Retry'));
+  assert.equal(p.commands.length, 2);
+  assert.deepEqual(p.commands[1].command, { type: 'prompt', message: 'Fix the bug', images: [image('a.png')] });
+  assert.deepEqual(p.commands[1].command, p.commands[0].command);
+  assert.deepEqual(p.seen(), { ...IDLE, transcript: [...SAID, 'you (sending): Fix the bug [1 image]'], working: '0s Thinking…', send: 'blocked', stop: 'blocked' });
+  p.commands[1].accept();
+  p.record({ type: 'agent_start' });
+  p.record(userRecord('Fix the bug'));
+  await p.settle();
+  assert.deepEqual(p.seen().transcript, [...SAID, 'you: Fix the bug']);
+});
+
+test('a command the host takes that starts no turn ends the wait after the desktop’s grace: 1.5 s for slash text, which draws no message, 8 s otherwise', async () => {
+  const p = await conversationWith();
+  p.type('/handoff');
+  await p.send();
+  assert.deepEqual(p.seen(), { ...IDLE, working: '0s Thinking…', send: 'blocked', stop: 'blocked' });
+  p.commands[0].accept();
+  await p.settle();
+  assert.deepEqual([...p.timers.values()].map((x) => x.ms), [1500]);
+  assert.deepEqual(p.seen(), { ...IDLE, working: '0s Thinking…', send: 'blocked', stop: 'blocked' });
+  await p.wait(1500);
+  assert.deepEqual(p.seen(), IDLE);
+
+  p.type('Fix the bug');
+  await p.send();
+  p.commands[1].accept();
+  await p.settle();
+  assert.deepEqual([...p.timers.values()].map((x) => x.ms), [8000]);
+  assert.deepEqual(p.seen().transcript, [...SAID, 'you (sending): Fix the bug']);
+  await p.wait(8000);
+  assert.deepEqual(p.seen(), IDLE);
+});
+
+test('the wait for a message on its way ends when the screen is left', async () => {
+  const p = await conversationWith();
+  p.type('Fix the bug');
+  await p.send();
+  p.commands[0].accept();
+  await p.settle();
+  assert.equal(p.timers.size, 1);
+  p.view.leave();
+  assert.equal(p.timers.size, 0);
+});
+
+test('a message sent while the agent works shows at once in the queued list as sending, never in the transcript, until the queue lists it', async () => {
+  const p = await conversationWith({ streaming: true });
+  const working = { ...IDLE, working: '0s Thinking…', stop: 'open' };
+  p.type('Use rg instead');
+  await p.send();
+  assert.deepEqual(p.seen(), { ...working, queued: ['Sending · Use rg instead'], send: 'blocked' });
+  p.record({ type: 'queue_update', steering: ['Use rg instead'], followUp: [] });
+  await p.settle();
+  assert.deepEqual(p.seen(), { ...working, queued: ['Queued · Use rg instead'], send: 'blocked' });
+  p.commands[0].accept();
+  await p.settle();
+  assert.deepEqual(p.seen(), { ...working, queued: ['Queued · Use rg instead'] });
+  assert.deepEqual(p.commands.map((x) => x.command), [{ type: 'steer', message: 'Use rg instead' }]);
+  // One the host refuses: its text back in the field, and the error.
+  p.type('Stop editing');
+  await p.send();
+  p.commands[1].fail('pc is not reachable');
+  await p.settle();
+  assert.deepEqual(p.seen(), { ...working, field: 'Stop editing', queued: ['Queued · Use rg instead'] });
+  assert.deepEqual(p.errors(), ['pc is not reachable']);
+});
+
+test('a second Send while a message is on its way is blocked and keeps what was typed', async () => {
+  const p = await conversationWith();
+  p.type('Fix the bug');
+  await p.send();
+  p.type('And the docs');
+  await p.send();
+  assert.equal(p.commands.length, 1);
+  assert.equal(p.field().value, 'And the docs');
+  assert.equal(p.field().placeholder, 'Message the agent…');
+  p.commands[0].accept();
+  await p.settle();
+  await p.send();
+  assert.equal(p.commands.length, 1);
+  assert.equal(p.seen().send, 'blocked');
+  // The turn started: Send steers it.
+  p.record({ type: 'agent_start' });
+  await p.settle();
+  await p.send();
+  assert.deepEqual(p.commands.map((x) => x.command), [{ type: 'prompt', message: 'Fix the bug' }, { type: 'steer', message: 'And the docs' }]);
+});
+
+test('while the agent works, Stop stays open and stops it, and the composer still steers, as before', async () => {
+  const p = await conversationWith({ streaming: true });
+  const stop = p.screen.find((e) => e.attrs['aria-label'] === 'Stop the agent');
+  assert.equal(Boolean(stop.disabled), false);
+  await p.tap(stop);
+  assert.deepEqual(p.ran.filter((type) => type === 'abort'), ['abort']);
+  assert.equal(Boolean(stop.disabled), false);
+  assert.equal(p.field().placeholder, 'Steer the agent…');
+  assert.equal(p.screen.find((e) => e.className === 'round send').attrs['aria-label'], 'Send to the running agent');
 });

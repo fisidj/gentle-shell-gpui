@@ -987,12 +987,42 @@ function thinkingRow(look) {
     look.time ? h('span', { class: 'dur' }, look.time) : null);
 }
 
+// How long a command the host took may start no turn before its wait ends,
+// as on the desktop: an extension command (slash text) answers at once,
+// anything else gets longer.
+export const SLASH_GRACE_MS = 1500;
+export const PROMPT_GRACE_MS = 8000;
+export const isSlash = (text) => String(text).startsWith('/');
+export function pendingGrace(text) {
+  return isSlash(text) ? SLASH_GRACE_MS : PROMPT_GRACE_MS;
+}
+
+// The reader's message. One sent from this phone that the session hasn't
+// shown yet (`pending`) has a spinner beside it; one the host did not take
+// (`failed`) says why, with Retry and Edit (`ctx.retry(id)`, `ctx.edit(id)`,
+// blocked while `ctx.busy()`). Both count the images they carry, which the
+// real message does not draw.
+function userBubble(item, ctx) {
+  const images = item.images ? h('span', { class: 'imgs' }, plural(item.images, 'image')) : null;
+  if (!item.failed) {
+    return h('div', { class: item.pending ? 'prompt pending' : 'prompt' }, h('span', {}, item.text), images,
+      item.pending ? [h('span', { class: 'pmark', 'aria-hidden': 'true' }, icon('spin', 'spin')), h('span', { class: 'sr', role: 'status' }, 'Sending…')] : null);
+  }
+  const busy = Boolean(ctx.busy?.());
+  return h('div', { class: 'unsent' },
+    h('div', { class: 'prompt failed' }, h('span', {}, item.text), images),
+    h('p', { class: 'fail', role: 'alert' }, `Not sent: ${item.failed}`),
+    h('div', { class: 'acts' },
+      h('button', { class: 'btn sec small', type: 'button', disabled: busy, 'data-key': `unsent-${item.id}-retry`, onclick: () => ctx.retry?.(item.id) }, 'Retry'),
+      h('button', { class: 'btn sec small', type: 'button', 'data-key': `unsent-${item.id}-edit`, onclick: () => ctx.edit?.(item.id) }, 'Edit')));
+}
+
 // `ctx.surfaces` holds the surfaces by id, the latest version of each, and
 // `ctx.surfaceCtx(snap)` what a surface sends the reader's edits with.
 export function renderItem(item, expanded = new Set(), ctx = {}) {
   switch (item.kind) {
     case 'user':
-      return h('div', { class: 'prompt' }, h('span', {}, item.text));
+      return item.pending || item.failed ? userBubble(item, ctx) : h('div', { class: 'prompt' }, h('span', {}, item.text));
     case 'assistant': {
       const text = item.blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n\n').trim();
       const thoughts = item.blocks.filter((b) => b.type === 'thinking').map((b) => thinkingRow(thinkingLook(b, item.streaming)));
@@ -1041,7 +1071,13 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     surfaces: new Map(), // id -> {snap, owner}: the latest of each surface, drawn at its first call
     todo: null, // the agent's plan, its latest `todo` call
     state: null, // what the snapshot said of the agent: model, thinking level
+    // What the reader sent from this phone and the session hasn't shown yet,
+    // in order: {id, text, images, steer, at (the tap), users (the user
+    // messages shown then), acked (the host took it), started (its turn
+    // did), failed (why the host didn't take it)}.
+    outbox: [],
   };
+  let outboxSeq = 0;
 
   function push(item) {
     c.items.push(item);
@@ -1109,6 +1145,20 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
   function userText(message) {
     const text = textOf(message.content);
     return text.startsWith(AGENT_WAKE) ? null : text;
+  }
+
+  const userCount = () => c.items.filter((item) => item.kind === 'user').length;
+  // The prompt on its way: sent, not failed, not shown yet. One at a time.
+  const sendingPrompt = () => c.outbox.find((e) => !e.steer && !e.failed) || null;
+  function unsend(gone) {
+    c.outbox = c.outbox.filter((e) => !gone(e));
+  }
+
+  // A message the reader just sent: waiting for the session to show it.
+  function outgoing({ text, images = [], steer = false, at = Date.now() }) {
+    const entry = { id: ++outboxSeq, text, images, steer, at, users: userCount(), acked: false, started: false, failed: '' };
+    c.outbox.push(entry);
+    return entry;
   }
 
   function assistantError(message) {
@@ -1182,6 +1232,12 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     for (const q of Array.isArray(snap?.questions) ? snap.questions : []) addQuestion(q, kept);
     c.loaded = true;
     c.ended = null;
+    // The prompt on its way is in this snapshot once it holds more of the
+    // reader's messages than were shown when it was sent; its turn started
+    // when the agent streams.
+    const prompt = sendingPrompt();
+    if (prompt && userCount() > prompt.users) unsend((e) => e === prompt);
+    else if (prompt && streaming) prompt.started = true;
     // The latest action, for the inbox card.
     for (let i = c.items.length - 1; i >= 0; i--) {
       const item = c.items[i];
@@ -1203,10 +1259,14 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
 
   function applyRecord(r) {
     switch (r?.type) {
-      case 'agent_start':
+      case 'agent_start': {
         c.working = true;
-        if (c.startedAt == null) c.startedAt = Date.now();
+        // The turn of the prompt on its way, timed from the tap.
+        const prompt = sendingPrompt();
+        if (prompt) prompt.started = true;
+        if (c.startedAt == null) c.startedAt = prompt?.at ?? Date.now();
         break;
+      }
       case 'agent_end':
         c.working = false;
         break;
@@ -1216,13 +1276,21 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
         settleTools();
         if (c.startedAt != null) push({ kind: 'worked', ms: Date.now() - c.startedAt });
         c.startedAt = null;
+        unsend((e) => !e.steer && !e.failed && e.started);
         break;
       case 'message_start': {
         const m = r.message || {};
         if (m.role === 'user') {
           const text = userText(m);
-          if (text != null) push({ kind: 'user', text });
+          if (text != null) {
+            // The real message takes the place of the one on its way.
+            const prompt = sendingPrompt();
+            if (prompt) unsend((e) => e === prompt);
+            push({ kind: 'user', text });
+          }
         } else if (m.role === 'assistant') {
+          // The agent answers: the prompt it answers is no longer on its way.
+          unsend((e) => !e.steer && !e.failed);
           closeStream();
           push({ kind: 'assistant', blocks: blocksOf(m.content), streaming: true, error: null });
           c.streamIx = c.items.length - 1;
@@ -1326,6 +1394,8 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
         break;
       case 'queue_update':
         c.queue = [...(r.steering || []), ...(r.followUp || [])].map(String);
+        // A steer sent from here shows as queued now, or was already taken.
+        unsend((e) => e.steer && (e.acked || c.queue.includes(e.text)));
         break;
       case 'auto_retry_start':
         push({ kind: 'notice', tone: 'warn', text: `Retrying (${r.attempt || 0}/${r.maxAttempts || 0}): ${r.errorMessage || 'provider error'}` });
@@ -1344,12 +1414,12 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     }
   }
 
-  return { c, loadSnapshot, applyRecord };
+  return { c, loadSnapshot, applyRecord, outgoing };
 }
 
 function conversation(machineId, sessionId) {
   const meta = () => findSession(machineId, sessionId);
-  const { c, loadSnapshot, applyRecord } = transcriptModel({
+  const { c, loadSnapshot, applyRecord, outgoing } = transcriptModel({
     session: () => meta().session,
     onLatest: (latest) => state.latest.set(key(machineId, sessionId), latest),
   });
@@ -1376,6 +1446,9 @@ function conversation(machineId, sessionId) {
       send: (changes, summary, spec) => command({ type: 'prompt', message: eventMessage(snap, changes, summary, spec) }),
       expand: (title, build) => openSheet(title, build(), { full: true }),
     }),
+    busy: () => blockedSend(),
+    retry: (id) => retry(id),
+    edit: (id) => edit(id),
   };
   const command = (cmd) => request('api/command', { machine: machineId, session: sessionId, command: cmd });
   const ask = (method, params) => desktop(machineId, sessionId, method, params);
@@ -1450,6 +1523,10 @@ function conversation(machineId, sessionId) {
   // -- model
 
   const isWorking = () => (c.loaded ? c.working : meta().session?.state === 'working');
+  // A prompt sent from here whose turn hasn't started: the working line
+  // shows for it, and nothing else is sent meanwhile.
+  const waitingTurn = () => c.outbox.find((e) => !e.steer && !e.failed && !e.started) || null;
+  const blockedSend = () => c.sending || Boolean(waitingTurn());
 
   // -- view
 
@@ -1458,13 +1535,27 @@ function conversation(machineId, sessionId) {
     if (!frame) frame = requestAnimationFrame(flush);
   }
 
+  // The reader's messages not shown by the session yet, after the transcript,
+  // in the place the real ones take; redrawn when one comes, goes or fails.
+  const outboxEl = h('div', { class: 'outbox' });
+  let outboxDrawn = '';
+  function drawOutbox() {
+    const shown = c.outbox.filter((e) => !e.steer && (e.failed || !isSlash(e.text)));
+    const drawn = JSON.stringify([shown.map((e) => [e.id, e.failed]), blockedSend()]);
+    if (drawn !== outboxDrawn) {
+      outboxDrawn = drawn;
+      refill(outboxEl, shown.map((e) => renderItem({ kind: 'user', id: e.id, text: e.text, images: e.images.length, pending: !e.failed, failed: e.failed }, expanded, rctx)));
+    }
+    if (tx.lastElementChild !== outboxEl) tx.append(outboxEl);
+  }
+
   function flush() {
     frame = 0;
     if (c.reset) {
       c.stick = true;
       tx.replaceChildren();
       for (const item of c.items) tx.append((item.el = renderItem(item, expanded, rctx)));
-      if (c.loaded && !c.items.length) tx.append(h('p', { class: 'line first' }, 'No messages yet. Write the first one below.'));
+      if (c.loaded && !c.items.length && !c.outbox.length) tx.append(h('p', { class: 'line first' }, 'No messages yet. Write the first one below.'));
       c.reset = false;
     } else {
       tx.querySelector(':scope > .line.first')?.remove();
@@ -1479,6 +1570,7 @@ function conversation(machineId, sessionId) {
       }
     }
     c.dirty.clear();
+    if (c.loaded) drawOutbox();
     drawChrome();
   }
 
@@ -1497,12 +1589,17 @@ function conversation(machineId, sessionId) {
     const { machine } = meta();
     const off = machine?.status === 'unreachable';
     const working = isWorking() && !c.ended && !c.gone;
+    // A prompt on its way shows the working line before its turn starts.
+    const busy = (working || Boolean(waitingTurn())) && !c.ended && !c.gone;
     const waits = [...c.questions.values()].some((q) => !q.done);
-    thinking.hidden = !working;
+    // Stopping before the turn starts would reach an agent with nothing to
+    // stop, and the prompt would run anyway.
+    stopButton.disabled = stopping || !isWorking();
+    thinking.hidden = !busy;
     thinking.classList.toggle('waits', waits);
     thinkingLabel.textContent = waits ? 'Waiting for you' : 'Thinking…';
     tick();
-    tx.setAttribute('aria-busy', String(working));
+    tx.setAttribute('aria-busy', String(busy));
 
     ended.hidden = !c.ended && !off;
     ended.textContent = c.ended
@@ -1516,14 +1613,17 @@ function conversation(machineId, sessionId) {
       c.asked = asked;
       refill(asks, [...c.questions.values()].map(askCard));
     }
-    refill(queued, c.queue.map((text) => h('li', {}, `Queued · ${firstLine(text, 120)}`)));
+    refill(queued, [
+      ...c.queue.map((text) => h('li', {}, `Queued · ${firstLine(text, 120)}`)),
+      ...c.outbox.filter((e) => e.steer).map((e) => h('li', { class: 'sending' }, `Sending · ${firstLine(e.text, 120)}`)),
+    ]);
     drawTodo();
     drawBar();
 
     const blocked = Boolean(c.ended) || c.gone || off;
     input.disabled = blocked;
     closeButton.hidden = Boolean(c.ended) || c.gone;
-    sendButton.disabled = blocked || c.sending;
+    sendButton.disabled = blocked || blockedSend();
     attachButton.disabled = blocked;
     input.placeholder = working ? 'Steer the agent…' : 'Message the agent…';
     sendButton.setAttribute('aria-label', working ? 'Send to the running agent' : 'Send');
@@ -1531,7 +1631,9 @@ function conversation(machineId, sessionId) {
   }
 
   function tick() {
-    elapsedText.textContent = isWorking() && c.startedAt ? elapsed(Date.now() - c.startedAt) : '';
+    // A prompt on its way counts from the tap until its turn has a start.
+    const from = (isWorking() && c.startedAt) || c.outbox.find((e) => !e.steer && !e.failed)?.at;
+    elapsedText.textContent = from ? elapsed(Date.now() - from) : '';
   }
 
   function askCard(q) {
@@ -1596,30 +1698,93 @@ function conversation(machineId, sessionId) {
     drawChrome();
   }
 
-  async function send() {
+  // The message shows the moment Send is tapped: the field and the images
+  // clear and the text goes on its way. The field keeps the focus.
+  function send() {
     const text = input.value.trim();
-    if ((!text && !images.length) || c.sending || input.disabled) return;
+    if ((!text && !images.length) || blockedSend() || input.disabled) return;
+    const sent = images.splice(0, images.length);
+    input.value = '';
+    drawThumbs();
+    grow();
+    dispatch(text, sent);
+  }
+
+  // Send `text` and `sent` (the images): a prompt is drawn in the transcript
+  // as on its way, with the working line; a steer, in the queued list. A
+  // prompt the host doesn't take stays as not sent; a steer's text and
+  // images go back in the field.
+  const graceWaits = new Set(); // the grace waits pending, cleared when the screen is left
+  async function dispatch(text, sent) {
     const steer = isWorking();
+    const entry = outgoing({ text, images: sent, steer });
     c.sending = true;
     sendError.textContent = '';
-    drawChrome();
-    const sent = images.slice();
+    if (c.loaded) {
+      cancelAnimationFrame(frame);
+      flush();
+    } else {
+      drawChrome();
+    }
     const cmd = { type: steer ? 'steer' : 'prompt', message: text };
     if (sent.length) cmd.images = sent.map(({ type, mimeType, data }) => ({ type, mimeType, data }));
     try {
       await command(cmd);
-      if (input.value.trim() === text) input.value = '';
-      images.splice(0, images.length, ...images.filter((x) => !sent.includes(x)));
-      drawThumbs();
-      grow();
+      entry.acked = true;
+      // Taken, it may start no turn (an extension command): the wait ends
+      // after the grace unless the turn started.
+      const wait = setTimeout(() => {
+        graceWaits.delete(wait);
+        if (entry.started || !c.outbox.includes(entry)) return;
+        c.outbox = c.outbox.filter((e) => e !== entry);
+        schedule();
+      }, pendingGrace(text));
+      graceWaits.add(wait);
     } catch (error) {
-      sendError.textContent = error.message;
+      if (steer) {
+        c.outbox = c.outbox.filter((e) => e !== entry);
+        restore(text, sent);
+        sendError.textContent = error.message;
+      } else {
+        entry.failed = error.message;
+      }
     }
     c.sending = false;
-    drawChrome();
+    if (title.isConnected) schedule();
   }
 
+  // Put `text` and `sent` back in the composer, before what is there now.
+  function restore(text, sent) {
+    input.value = [text, input.value].filter(Boolean).join('\n');
+    images.unshift(...sent);
+    drawThumbs();
+    grow();
+  }
+
+  // The message not sent with `id`, taken off the transcript.
+  function takeFailed(id) {
+    const entry = c.outbox.find((e) => e.id === id && e.failed);
+    if (entry) c.outbox = c.outbox.filter((e) => e !== entry);
+    return entry;
+  }
+
+  function retry(id) {
+    if (blockedSend() || input.disabled) return;
+    const entry = takeFailed(id);
+    if (entry) dispatch(entry.text, entry.images);
+  }
+
+  function edit(id) {
+    const entry = takeFailed(id);
+    if (!entry) return;
+    restore(entry.text, entry.images);
+    input.focus();
+    schedule();
+  }
+
+  let stopping = false;
   async function stop() {
+    stopping = true;
     stopButton.disabled = true;
     stopError.textContent = '';
     try {
@@ -1627,7 +1792,8 @@ function conversation(machineId, sessionId) {
     } catch (error) {
       stopError.textContent = `Couldn't stop it: ${error.message}`;
     }
-    stopButton.disabled = false;
+    stopping = false;
+    stopButton.disabled = !isWorking();
   }
 
   // -- closing
@@ -2174,6 +2340,8 @@ function conversation(machineId, sessionId) {
       live.close();
       stopTick();
       stopPoll();
+      for (const wait of graceWaits) clearTimeout(wait);
+      graceWaits.clear();
       sheetOpen?.();
       resized.disconnect();
       cancelAnimationFrame(frame);
