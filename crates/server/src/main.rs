@@ -41,6 +41,7 @@ mod saved;
 mod service;
 mod tailnet;
 mod web;
+mod workspaces;
 
 use std::process::ExitCode;
 

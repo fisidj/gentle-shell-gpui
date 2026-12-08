@@ -17,6 +17,9 @@
 //!   `{ok:true}`, or `{error}`.
 //! - `GET /api/browse?machine=<id>&path=<path>`: the server's `folder`.
 //! - `POST /api/open` `{machine,cwd}`: `{session}`.
+//! - `GET /api/workspaces`: `{machine, workspaces: [{name, root, icon?,
+//!   color}]}`, this computer's desktop workspaces (`workspaces.rs`) for
+//!   the sessions of `machine`, this one ([`crate::hub::THIS`]).
 //!
 //! Who gets in ([`admit`]): only connections from this machine, naming it
 //! (`127.0.0.1`, `localhost`, `::1`) or its own MagicDNS name as the host,
@@ -249,6 +252,7 @@ impl Bound {
             prefix: self.prefix.clone(),
             machine: Mutex::default(),
             push,
+            workspaces: crate::workspaces::file(),
         });
         let open = Arc::new(AtomicUsize::new(0));
         let mut running = Running {
@@ -328,6 +332,8 @@ struct Auth {
     machine: Mutex<Option<(Instant, Machine)>>,
     /// Web Push, when its key could be read or made.
     push: Option<Arc<crate::push::Sender>>,
+    /// This computer's desktop `workspaces.json` (`workspaces.rs`).
+    workspaces: Option<std::path::PathBuf>,
 }
 
 /// This machine as Tailscale says it.
@@ -757,6 +763,7 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         ("POST", "/api/command") => command(hub, &request),
         ("POST", "/api/answer") => answer(hub, &request),
         ("GET", "/api/browse") => browse(hub, &request),
+        ("GET", "/api/workspaces") => Ok(workspaces(auth)),
         ("POST", "/api/open") => open(hub, &request),
         ("POST", "/api/desktop") => desktop(hub, &request),
         ("POST", "/api/approve") => approve(hub, &request),
@@ -765,7 +772,7 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         ("POST", "/api/close") => close(hub, &request),
         (_, "/api/events" | "/api/session" | "/api/browse")
         | (_, "/api/command" | "/api/answer" | "/api/open" | "/api/desktop")
-        | (_, "/api/approve" | "/api/push" | "/api/close") => {
+        | (_, "/api/approve" | "/api/push" | "/api/close" | "/api/workspaces") => {
             Err((405, "that method is not served there".into()))
         }
         (_, path) if path.starts_with("/api/") => Err((404, "no such API".into())),
@@ -986,6 +993,17 @@ fn browse(hub: &Hub, request: &Request) -> Answer {
         .ok_or((400, "machine is missing".to_string()))?;
     hub.browse(machine, request.query("path").unwrap_or_default())
         .or_else(failed)
+}
+
+/// `GET /api/workspaces`: this computer's desktop workspaces, read again
+/// now, for the sessions of this machine.
+fn workspaces(auth: &Auth) -> Value {
+    let workspaces = auth
+        .workspaces
+        .as_deref()
+        .map(crate::workspaces::read)
+        .unwrap_or_default();
+    json!({"machine": crate::hub::THIS, "workspaces": workspaces})
 }
 
 fn open(hub: &Hub, request: &Request) -> Answer {
@@ -1240,6 +1258,7 @@ mod tests {
             prefix: String::new(),
             machine: Mutex::default(),
             push: None,
+            workspaces: None,
         };
         let start = Instant::now();
         let reads = std::cell::Cell::new(0);
@@ -1359,6 +1378,95 @@ mod tests {
                 "{module}"
             );
         }
+    }
+
+    /// `request` as phone access serves it: the answer's status and JSON
+    /// body.
+    fn served(hub: &Hub, auth: &Auth, request: &str) -> (u16, Value) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut phone = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        phone.write_all(request.as_bytes()).unwrap();
+        let (socket, peer) = listener.accept().unwrap();
+        serve(socket, peer, hub, auth, &AtomicBool::new(false));
+        let mut answer = String::new();
+        phone.read_to_string(&mut answer).unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        assert!(head.contains("Cache-Control: no-store"), "{head}");
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, serde_json::from_str(body).unwrap())
+    }
+
+    #[test]
+    fn the_desktop_workspaces_answer_this_machines_owner_only() {
+        let dir = std::env::temp_dir().join(format!("gss-web-workspaces-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("workspaces.json");
+        let saved = json!({"workspaces": [
+            {"name": "gentle-shell-gpui", "root": "/dev/gs", "badge": {"icon": "rocket"}},
+            {"name": "web", "root": "/dev/web", "badge": {"color": "purple"}, "tabs": []},
+        ], "recent_folders": ["/private"]});
+        std::fs::write(&file, saved.to_string()).unwrap();
+        let hub = Hub::start(
+            crate::paths::Paths::in_dir(&dir.join("state")),
+            "test".into(),
+            &[],
+        );
+        let auth = Auth {
+            local: false,
+            prefix: "secret".into(),
+            machine: Mutex::new(Some((Instant::now(), machine("me@example.com").unwrap()))),
+            push: None,
+            workspaces: Some(file.clone()),
+        };
+        let get = |target: &str, login: Option<&str>| {
+            let login = login
+                .map(|login| format!("Tailscale-User-Login: {login}\r\n"))
+                .unwrap_or_default();
+            served(
+                &hub,
+                &auth,
+                &format!("GET /secret{target} HTTP/1.1\r\nHost: box.tail1.ts.net\r\n{login}\r\n"),
+            )
+        };
+
+        // Refused as every other route refuses it: without tailscale serve's
+        // owner, or as someone else.
+        for login in [None, Some("you@example.com")] {
+            let refused = get("/api/workspaces", login);
+            assert_eq!(refused.0, 403, "{login:?}");
+            assert_eq!(refused, get("/api/browse?machine=this", login), "{login:?}");
+        }
+        // The owner: this machine's workspaces, for the sessions of the
+        // machine the phone knows as `this`.
+        let owner = Some("me@example.com");
+        assert_eq!(
+            get("/api/workspaces", owner),
+            (
+                200,
+                json!({"machine": "this", "workspaces": [
+                    {"name": "gentle-shell-gpui", "root": "/dev/gs", "icon": "rocket", "color": "info"},
+                    {"name": "web", "root": "/dev/web", "color": "purple"},
+                ]})
+            )
+        );
+        // Read again on each request: a change on the desktop shows next time.
+        std::fs::write(&file, r#"{"workspaces": []}"#).unwrap();
+        assert_eq!(
+            get("/api/workspaces", owner),
+            (200, json!({"machine": "this", "workspaces": []}))
+        );
+        // Only read: any other method is not served there.
+        let posted = served(
+            &hub,
+            &auth,
+            "POST /secret/api/workspaces HTTP/1.1\r\nHost: box.tail1.ts.net\r\n\
+             Tailscale-User-Login: me@example.com\r\nContent-Type: application/json\r\n\
+             Content-Length: 0\r\n\r\n",
+        );
+        assert_eq!(posted.0, 405);
+        hub.stop();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
