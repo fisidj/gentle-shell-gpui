@@ -2401,8 +2401,110 @@ async function pushTest() {
 }
 
 // ---------------------------------------------------------------------------
+// Keyboard on iOS
+
+// The keyboard on iOS. Older versions keep the layout at full height when it
+// opens and pan the visible area instead: the app follows the visible area,
+// its offset and its height. Newer ones shrink the layout for the keyboard,
+// but then report a visible area shorter than what the screen shows and pan
+// the page by the difference, past the end of the layout, where nothing is
+// drawn: the app fills the layout from its top (`pinned`) and the page is
+// slid back, as a finger would.
+// `layout`: its height now and the tallest it has been at this width.
+// `follow`: sliding back did not hold, so the visible area after all.
+// While pinch-zoomed the visible area is not the screen, so null.
+const KEYBOARD_MIN = 120;
+const SLIDE_GAP = 250;
+const SLIDE_LIMIT = 12;
+const SETTLE = [300, 600, 1000];
+
+export function appBox(viewport, layout, follow = false) {
+  if (!viewport || Math.abs(viewport.scale - 1) > 0.01) return null;
+  const pinned = !follow && !!layout && layout.height < layout.full - KEYBOARD_MIN;
+  if (pinned) return { top: 0, height: layout.height, pinned };
+  return { top: Math.max(0, Math.round(viewport.offsetTop)), height: Math.floor(viewport.height), pinned };
+}
+
+function fitViewport() {
+  const viewport = window.visualViewport;
+  if (!viewport) return;
+  const root = document.documentElement;
+  let width = 0;
+  let full = 0;
+  let follow = false;
+  let slides = 0;
+  let slidAt = -Infinity;
+  let retry = false;
+  const typing = () => {
+    const focused = document.activeElement;
+    return !!focused && (['TEXTAREA', 'INPUT', 'SELECT', 'IFRAME'].includes(focused.tagName) || focused.isContentEditable);
+  };
+  const fit = () => {
+    const height = root.clientHeight;
+    // A rotation starts over: the tallest layout belongs to one width.
+    if (root.clientWidth !== width) {
+      width = root.clientWidth;
+      full = 0;
+    }
+    full = Math.max(full, height);
+    const box = appBox(viewport, { height, full }, follow);
+    if (!box) return;
+    // With the keyboard up, the bottom of the screen is the keyboard's: no
+    // room kept for the home indicator.
+    root.classList.toggle('keyboard', Math.min(height, Math.floor(viewport.height)) < full - KEYBOARD_MIN);
+    root.style.setProperty('--app-top', `${box.top}px`);
+    root.style.setProperty('--app-height', `${box.height}px`);
+    if (box.pinned && typing() && (viewport.offsetTop > 0.5 || window.scrollY > 0.5)) slideBack();
+  };
+  // One slide is enough where this was measured. Should a system pan again
+  // each time, a few spaced tries, then the visible area is followed instead.
+  const slideBack = () => {
+    const wait = slidAt + SLIDE_GAP - Date.now();
+    if (wait > 0) {
+      if (retry) return;
+      retry = true;
+      setTimeout(() => {
+        retry = false;
+        fit();
+      }, wait);
+      return;
+    }
+    if (slides >= SLIDE_LIMIT) {
+      follow = true;
+      fit();
+      return;
+    }
+    slides += 1;
+    slidAt = Date.now();
+    window.scrollTo(0, 0);
+  };
+  viewport.addEventListener('resize', fit);
+  viewport.addEventListener('scroll', fit);
+  // The layout can settle after the visible area's last event.
+  window.addEventListener('resize', fit);
+  // Each field starts over. The keyboard can settle with no event at all, so
+  // a few more looks while it opens.
+  document.addEventListener('focusin', () => {
+    slides = 0;
+    follow = false;
+    fit();
+    for (const wait of SETTLE) setTimeout(fit, wait);
+  });
+  // The keyboard gone, put the page back where it started; never while typing.
+  document.addEventListener('focusout', () => {
+    setTimeout(() => {
+      if (typing()) return;
+      window.scrollTo(0, 0);
+      fit();
+    }, 150);
+  });
+  fit();
+}
+
+// ---------------------------------------------------------------------------
 
 function boot() {
+  fitViewport();
   events = openEvents();
   for (const name of ['online', 'focus']) window.addEventListener(name, reviveAll);
   document.addEventListener('visibilitychange', () => {

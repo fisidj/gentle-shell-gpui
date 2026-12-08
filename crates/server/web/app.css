@@ -38,8 +38,17 @@
 
 * { box-sizing: border-box }
 /* The page never scrolls, bounces or pulls to refresh: only the lists inside do,
-   so the bars and the composer stay put. The keyboard resizes the layout. */
+   so the bars and the composer stay put. The keyboard resizes the layout
+   (on iOS through --app-top and --app-height, which app.js keeps at the
+   visible area: the shell is fixed there, so the body never clips it). */
 html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none }
+/* An installed app on iOS starts one status bar short of the screen, and
+   nothing is drawn in the strip left below it (WebKit 313800). A root taller
+   than that viewport makes iOS give the page the whole screen. The cap: where
+   the viewport is already whole, the page must not grow past it and scroll. */
+@media (display-mode: standalone) {
+  html { min-height: min(100lvh, calc(100% + env(safe-area-inset-top))) }
+}
 body {
   background: var(--panel);
   color: var(--fg);
@@ -63,13 +72,19 @@ code, pre, .mono { font-family: var(--mono) }
 
 /* Shell: one screen at a time, full height, inside the safe area. */
 .app {
-  height: 100dvh;
+  position: fixed;
+  top: var(--app-top, 0px);
+  left: 0;
+  right: 0;
+  height: var(--app-height, 100dvh);
   display: flex;
   flex-direction: column;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   max-width: 40rem;
   margin: 0 auto;
 }
+/* The keyboard up: its top is the bottom of the screen. */
+html.keyboard .app { padding-bottom: 0 }
 .screen { flex: 1; min-height: 0; display: flex; flex-direction: column }
 .screen > main { flex: 1; min-height: 0; display: flex; flex-direction: column }
 .scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 0 var(--inset) var(--section) }
@@ -409,7 +424,7 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .kb-desc { font-size: var(--tab-size); color: var(--muted); overflow-wrap: anywhere }
 .kb-meta { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: var(--meta-size) }
 .kb-meta .who { color: var(--muted); margin-left: auto }
-.kb-move select, .gform select, .gform input, .gform textarea { width: 100%; min-height: 40px; padding: 6px var(--gap); border-radius: var(--row-radius); border: 1px solid var(--edge); background: var(--well); color: var(--fg); font: inherit }
+.kb-move select, .gform select, .gform input, .gform textarea { width: 100%; min-height: 40px; padding: 6px var(--gap); border-radius: var(--row-radius); border: 1px solid var(--edge); background: var(--well); color: var(--fg); font: inherit; font-size: var(--title-size) }
 .gform { display: grid; gap: var(--inset) }
 .gform .field { display: grid; gap: 4px }
 .gform .flabel { font-weight: 600; font-size: var(--tab-size) }

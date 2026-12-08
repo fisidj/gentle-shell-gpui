@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   ago,
+  appBox,
   diffRows,
   groupOf,
   joinPath,
@@ -15,6 +16,30 @@ import {
   toolResult,
   transcriptModel,
 } from '../app.js';
+
+test('appBox follows the visible area, fills a layout shrunk for the keyboard, and gives up while pinch-zoomed', () => {
+  assert.deepEqual(appBox({ offsetTop: 0, height: 844, scale: 1 }), { top: 0, height: 844, pinned: false });
+  // The keyboard open, the layout left at full height and the page panned:
+  // the part above the keyboard, never past it.
+  assert.deepEqual(appBox({ offsetTop: 211.4, height: 497.6, scale: 1 }, { height: 844, full: 844 }), { top: 211, height: 497, pinned: false });
+  // The keyboard open and the layout shrunk for it (newer iOS reports a shorter
+  // visible area and pans by the difference): the whole layout, from its top.
+  assert.deepEqual(appBox({ offsetTop: 98, height: 349, scale: 1 }, { height: 447, full: 796 }), { top: 0, height: 447, pinned: true });
+  // Sliding the page back did not hold: the visible area after all.
+  assert.deepEqual(appBox({ offsetTop: 98, height: 349, scale: 1 }, { height: 447, full: 796 }, true), { top: 98, height: 349, pinned: false });
+  // Android resizes the layout too, and both heights agree.
+  assert.deepEqual(appBox({ offsetTop: 0, height: 500, scale: 1 }, { height: 500, full: 850 }), { top: 0, height: 500, pinned: true });
+  // A layout a little shorter than its tallest (a browser bar) is not a
+  // keyboard, and neither is one shorter by exactly the threshold.
+  assert.deepEqual(appBox({ offsetTop: 0, height: 796, scale: 1 }, { height: 796, full: 836 }), { top: 0, height: 796, pinned: false });
+  assert.deepEqual(appBox({ offsetTop: 0, height: 676, scale: 1 }, { height: 676, full: 796 }), { top: 0, height: 676, pinned: false });
+  // Loaded or rotated with the keyboard open: no taller layout known yet.
+  assert.deepEqual(appBox({ offsetTop: 98, height: 349, scale: 1 }, { height: 447, full: 447 }), { top: 98, height: 349, pinned: false });
+  assert.deepEqual(appBox({ offsetTop: 0, height: 600, scale: 1 }, { height: NaN, full: 796 }), { top: 0, height: 600, pinned: false });
+  assert.deepEqual(appBox({ offsetTop: -3, height: 600, scale: 1 }), { top: 0, height: 600, pinned: false });
+  assert.equal(appBox({ offsetTop: 0, height: 300, scale: 2 }), null);
+  assert.equal(appBox(undefined), null);
+});
 
 test('testSummary sums cargo crates and reads node and plain summaries', () => {
   const cargo = 'test result: ok. 3 passed; 0 failed; 0 ignored\n…\ntest result: FAILED. 4 passed; 2 failed; 0 ignored';
