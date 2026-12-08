@@ -690,6 +690,12 @@ export function profileList(answer) {
   return { names, active, summary };
 }
 
+// The profile this session uses: the one bound to it (`get_profile_binding`),
+// else the default one of the profiles (`active`), else none.
+export function boundProfile(binding, list) {
+  return binding?.profile || list?.active || null;
+}
+
 function diffList(rows, label) {
   return h('ul', { class: 'diff', 'aria-label': label },
     rows.map((r) => h('li', { class: r.kind }, h('span', { class: 'ln' }, r.num), h('span', { class: 'sg' }, r.sign), h('span', {}, r.text))));
@@ -1571,8 +1577,12 @@ function conversation(machineId, sessionId) {
 
   // A read that fails keeps what was last read: the chip stays, and its
   // sheet says why when opened.
+  // A refresh asked for while one runs is not lost: one more pass follows it,
+  // so the last pass starts after what changed meanwhile (an applied profile).
   let desktopBusy = false;
+  let desktopAgain = false;
   async function refreshDesktop() {
+    if (desktopBusy) desktopAgain = true;
     if (desktopBusy || c.ended || c.gone) return;
     desktopBusy = true;
     const read = (method, params) => ask(method, params).catch(() => undefined);
@@ -1583,12 +1593,16 @@ function conversation(machineId, sessionId) {
     const changes = await read('get_changes');
     if (changes !== undefined) bar.changes = changes || { files: [], roots: [] };
     const profiles = await read('get_config', { store: 'profiles' });
-    if (profiles !== undefined) {
-      bar.profiles = profileList(profiles);
-      bar.profile = bar.profiles.active || bar.profile;
-    }
+    if (profiles !== undefined) bar.profiles = profileList(profiles);
+    // A failed read keeps the profile last shown, the default one if none.
+    const binding = await read('get_profile_binding');
+    if (binding !== undefined || !bar.profile) bar.profile = boundProfile(binding, bar.profiles);
     desktopBusy = false;
     drawBar();
+    if (desktopAgain) {
+      desktopAgain = false;
+      refreshDesktop();
+    }
   }
 
   function refreshAll() {
@@ -1706,13 +1720,14 @@ function conversation(machineId, sessionId) {
           notes.map((n) => h('p', { class: `line ${n.level === 'warning' ? 'warn' : ''}` }, n.text)),
         ]);
         refreshAgent();
+        refreshDesktop();
         drawBar();
       };
       refill(sheet.body, list.names.length
         ? h('ul', { class: 'opts' }, list.names.map((name) => h('li', {}, h('button', {
-          class: `opt compact${name === list.active ? ' on' : ''}`, type: 'button',
+          class: `opt compact${name === bar.profile ? ' on' : ''}`, type: 'button',
           onclick: () => apply(name).catch((error) => sheet.body.append(h('p', { class: 'err' }, error.message))),
-        }, h('span', { class: 'ol' }, h('b', {}, name), h('span', { class: 'd' }, list.summary(name))), name === list.active ? icon('check', 'go') : null))))
+        }, h('span', { class: 'ol' }, h('b', {}, name), h('span', { class: 'd' }, list.summary(name))), name === bar.profile ? icon('check', 'go') : null))))
         : h('p', { class: 'hint' }, 'No profiles yet. Make them in Gentle Shell on a computer.'));
     } catch (error) {
       refill(sheet.body, h('p', { class: 'err' }, error.message));

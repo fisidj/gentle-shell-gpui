@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import {
   ago,
   appBox,
+  boundProfile,
   diffRows,
   groupOf,
   joinPath,
@@ -176,6 +177,19 @@ test('a malformed hash routes to the inbox and an invalid time reads as unknown'
 
 test('groupOf maps states to inbox groups, unknown ones to done', () => {
   assert.deepEqual(['waiting', 'error', 'working', 'idle', 'odd'].map(groupOf), ['need', 'error', 'working', 'open', 'open']);
+});
+
+test('boundProfile names the profile bound to the session, else the default one, else none', () => {
+  const list = { names: ['deep', 'fast'], active: 'fast' };
+  // A session bound to another profile shows that one, not the default.
+  assert.equal(boundProfile({ kind: 'explicit', profile: 'deep', origin: 'session' }, list), 'deep');
+  // No binding read, or a routing without a profile: the default.
+  assert.equal(boundProfile(undefined, list), 'fast');
+  assert.equal(boundProfile(null, list), 'fast');
+  assert.equal(boundProfile({ kind: 'follow', profile: null, origin: null }, list), 'fast');
+  // Neither: no profile.
+  assert.equal(boundProfile({ kind: 'live', profile: null, origin: null }, { names: [], active: null }), null);
+  assert.equal(boundProfile(undefined, undefined), null);
 });
 
 // The declarations of the stylesheet's rule for exactly `selector`.

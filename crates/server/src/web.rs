@@ -74,7 +74,7 @@ static LARGE_READING: AtomicUsize = AtomicUsize::new(0);
 /// the few changes the composer offers (cancel a subagent or a job, refresh
 /// the subscription usage, apply a profile). Settings, telemetry, sessions
 /// and credentials stay with the computer.
-const DESKTOP_METHODS: [&str; 13] = [
+const DESKTOP_METHODS: [&str; 14] = [
     "get_subscription_usage",
     "refresh_subscription_usage",
     "get_usage_stats",
@@ -87,6 +87,7 @@ const DESKTOP_METHODS: [&str; 13] = [
     "get_change_diff",
     "get_config",
     "apply_profile",
+    "get_profile_binding",
     "get_status",
 ];
 
@@ -1338,6 +1339,7 @@ mod tests {
             "get_change_diff",
             "cancel_job",
             "get_subscription_usage",
+            "get_profile_binding",
         ] {
             assert_eq!(desktop_allowed(method, &json!({})), Ok(()), "{method}");
         }
@@ -1354,6 +1356,7 @@ mod tests {
             ("set_telemetry", json!({})),
             ("reload_credentials", json!({})),
             ("switch_session", json!({})),
+            ("clear_profile_binding", json!({})),
             ("get_config", json!({"store": "settings"})),
             ("get_config", json!({})),
             (
