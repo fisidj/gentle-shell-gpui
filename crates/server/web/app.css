@@ -1,28 +1,46 @@
-/* Gentle Shell on the phone. Tokens: design/system.md (Gentleman-Cute).
-   --error is the theme's own `error` color (crates/app/themes/Gentleman-Cute.json),
-   which system.md doesn't list; it marks a session that stopped with an error. */
+/* Gentle Shell on the phone, in the desktop app's look. Tokens: design/system.md,
+   the desktop theme the user runs (EGDEV Pulso) as `ui::Palette` resolves it.
+   Text uses only the roles that reach 4.5:1 on the glass (fg, muted, petal,
+   petal-active, champagne, success, warning, teal, error); faint, info and
+   purple color icons, marks, borders and fills only. --error is the
+   desktop's `danger`. */
 :root {
-  --bg: #060407;
-  --fg: #F6EFF3;
-  --muted: #A78E9B;
-  --petal: #F095C8;
-  --raised: #2A1523;
-  --warning: #F2B86D;
-  --success: #B4E7C7;
-  --info: #A9C7EE;
-  --error: #FF718F;
-  --tint: color-mix(in srgb, var(--fg) 40%, var(--petal));
-  --window: color-mix(in srgb, var(--bg) 97%, var(--fg));
-  --panel: color-mix(in srgb, var(--bg) 95.5%, var(--tint));
-  --surface: color-mix(in srgb, var(--bg) 91%, var(--tint));
-  --hover: color-mix(in srgb, var(--bg) 85%, var(--tint));
-  --well: color-mix(in srgb, var(--bg) 98%, var(--tint));
+  --bg: #141518;
+  --fg: #ffffff;
+  --muted: #adadae;
+  --faint: #818183;
+  --petal: #ff7390;
+  --petal-active: #ff4d72;
+  --on-accent: #27131a;
+  --raised: rgb(53 18 28 / 0.804);
+  --warning: #e5c07b;
+  --success: #8ccf7e;
+  --info: #ff0f42;
+  --error: #e06c75;
+  --champagne: #e5c07b;
+  --purple: #9b0fff;
+  --teal: #0fffdf;
+  --window: #21191e;
+  --popover: #231a1f;
+  --panel: rgb(31 25 29 / 0.468);
+  --surface: rgb(41 28 34 / 0.616);
+  --hover: rgb(55 33 41 / 0.714);
+  --well: rgb(25 23 26 / 0.638);
+  --border: rgb(67 37 46 / 0.69);
+  --border-strong: #4f5052;
   --edge: rgb(255 255 255 / 14%);
+  --selection: rgb(144 10 40 / 0.6);
+  --sky-1: #060103;
+  --sky-2: #0a0204;
+  --sky-3: #13070a;
   --ui: system-ui, sans-serif;
   --mono: ui-monospace, monospace;
   --group-size: 0.625rem;
   --meta-size: 0.65625rem;
+  --duration: 0.6875rem;
+  --text-xs: 0.75rem;
   --tab-size: 0.78125rem;
+  --row-title: 0.8125rem;
   --body-size: 0.875rem;
   --title-size: 1rem;
   --gutter: 0.375rem;
@@ -32,7 +50,10 @@
   --small-radius: 0.375rem;
   --row-radius: 0.5rem;
   --panel-radius: 0.75rem;
+  --card-radius: 1rem;
   --panel-shadow: none;
+  --island-shadow: 0 10px 30px 2px rgb(0 0 0 / 0.34);
+  --ease-quint: cubic-bezier(.22, 1, .36, 1);
   color-scheme: dark;
 }
 
@@ -50,7 +71,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: non
   html { min-height: min(100lvh, calc(100% + env(safe-area-inset-top))) }
 }
 body {
-  background: var(--panel);
+  background: var(--sky-1);
   color: var(--fg);
   font: var(--body-size)/1.5 var(--ui);
   -webkit-text-size-adjust: 100%;
@@ -59,6 +80,7 @@ button, input, textarea { font: inherit; color: inherit }
 button { border: 0; background: none; cursor: pointer; padding: 0; text-align: left }
 button:disabled { cursor: not-allowed }
 a { color: inherit; text-decoration: none }
+::selection { background: var(--selection) }
 :focus-visible { outline: 2px solid var(--petal); outline-offset: 2px }
 [hidden] { display: none !important }
 h1, h2, h3, p, ul, ol { margin: 0 }
@@ -69,6 +91,11 @@ svg.i.fill { fill: currentColor; stroke: none }
 code, pre, .mono { font-family: var(--mono) }
 .muted { color: var(--muted) }
 .eyebrow { font-size: var(--group-size); font-weight: 650; letter-spacing: .09em; text-transform: uppercase; color: var(--muted) }
+
+/* The desktop theme's scene behind every screen (index.html), one still frame:
+   painted once on its own layer, so lists scrolling over it don't repaint it. */
+.backdrop { position: fixed; inset: 0; pointer-events: none; background: linear-gradient(var(--sky-1), var(--sky-2) 55%, var(--sky-3)); contain: strict; transform: translateZ(0) }
+.backdrop svg { display: block; width: 100%; height: 100% }
 
 /* Shell: one screen at a time, full height, inside the safe area. */
 .app {
@@ -107,6 +134,7 @@ html.keyboard .app { padding-bottom: 0 }
 /* Bars */
 .iconbtn { width: 44px; height: 44px; display: grid; place-items: center; border-radius: var(--row-radius); color: var(--muted); flex: none; position: relative }
 .iconbtn:hover, .back:hover { background: var(--hover) }
+.iconbtn:hover { color: var(--fg) }
 .iconbtn[aria-current=page] { color: var(--petal); background: var(--raised) }
 .iconbtn svg { width: 1.25rem; height: 1.25rem }
 .back { display: inline-flex; align-items: center; gap: 2px; min-height: 44px; padding: 0 var(--gap) 0 4px; color: var(--petal); border-radius: var(--row-radius); font-weight: 550; flex: none }
@@ -122,7 +150,7 @@ h1:focus { outline: none }
 
 /* Buttons */
 .btn { min-height: 46px; border-radius: var(--row-radius); display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-weight: 650; padding: 0 var(--section); width: 100%; text-align: center }
-.btn.primary { background: var(--petal); color: var(--bg) }
+.btn.primary { background: var(--petal); color: var(--on-accent) }
 .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--petal) 86%, var(--fg)) }
 .btn.sec { background: var(--well); color: var(--fg) }
 .btn.sec:hover:not(:disabled) { background: var(--hover) }
@@ -187,7 +215,7 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .opt .ol .path { font: var(--meta-size) var(--mono) }
 .opt.compact { min-height: 52px }
 .opt .go { color: var(--muted) }
-.tag { font-size: var(--group-size); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--info); border: 1px solid color-mix(in srgb, var(--info) 45%, transparent); border-radius: var(--small-radius); padding: 0 5px; line-height: 1.6; flex: none }
+.tag { font-size: var(--group-size); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--petal-active); border: 1px solid color-mix(in srgb, var(--info) 45%, transparent); border-radius: var(--small-radius); padding: 0 5px; line-height: 1.6; flex: none }
 .radio { width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--muted); flex: none; display: grid; place-items: center }
 [aria-checked=true] > .radio { border-color: var(--petal) }
 [aria-checked=true] > .radio::after { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--petal) }
@@ -210,28 +238,43 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .srow:disabled { cursor: not-allowed; color: var(--muted) }
 .srow:disabled b { color: var(--muted) }
 
-/* Conversation, in Gentle Shell's transcript style */
-.convhead { flex: none; display: flex; align-items: center; gap: var(--gutter); padding: var(--gutter) var(--gap) var(--gap) }
-.convhead .tw { flex: 1; min-width: 0; padding-right: var(--gap) }
-.convhead h1 { font-size: var(--title-size); font-weight: 650; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.convhead .where { font: var(--meta-size)/1.5 var(--mono); color: var(--muted); overflow-wrap: anywhere }
-.tx { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: var(--gutter) var(--section) var(--inset); display: flex; flex-direction: column; gap: var(--inset); font-size: var(--body-size) }
+/* Conversation, in the desktop app's look: its title bar over the backdrop,
+   then one glass panel with the transcript, the status line and the composer. */
+.convhead { flex: none; display: flex; align-items: center; gap: 2px; min-height: 52px; padding: 0 var(--gutter) }
+.wschip { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--gap); min-height: 44px; padding: 2px var(--gap); border-radius: var(--row-radius) }
+.wschip:hover { background: var(--hover) }
+.avatar { flex: none; width: 1.125rem; height: 1.125rem; border-radius: 5px; display: grid; place-items: center; background: rgb(255 15 66 / .4); color: var(--fg); font: 700 var(--meta-size)/1 var(--ui) }
+.wschip .tw { flex: 0 1 auto; min-width: 0; display: grid }
+.convhead h1 { font-size: var(--body-size); font-weight: 600; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.convhead .where { font: var(--meta-size)/1.45 var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.wschip .cd { width: .875rem; height: .875rem; color: var(--faint) }
+.panel { position: relative; margin: 0 var(--gutter) var(--gutter); background: var(--panel); border: 1px solid var(--edge); border-radius: var(--panel-radius); overflow: hidden }
+.tx { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: var(--inset) 10px; display: flex; flex-direction: column; gap: var(--inset); font-size: var(--body-size) }
+.has-todo .tx { padding-top: calc(44px + 2 * var(--gap)) }
 .tx > :first-child { margin-top: auto }
-.prompt { display: flex; gap: var(--gap); background: var(--raised); border-radius: var(--row-radius); padding: var(--gap) var(--inset); line-height: 1.5 }
-.prompt::before { content: ">"; font-family: var(--mono); color: var(--petal); font-weight: 700 }
-.prompt span { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere }
-.say { line-height: 1.55; display: grid; grid-template-columns: 1em minmax(0, 1fr); column-gap: var(--gap) }
-.say::before { content: "●"; color: var(--fg); font: var(--tab-size)/1.85 var(--mono) }
-.say.aside::before { color: var(--muted) }
+/* The reader's message: a bubble at the right, as on the desktop. */
+.prompt { align-self: flex-end; max-width: min(88%, 35rem); background: var(--raised); border-radius: var(--card-radius); padding: 10px var(--section); line-height: 1.45 }
+.prompt span { display: block; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere }
+.say { line-height: 1.55; padding: 0 var(--inset) }
 .say > div { display: grid; gap: var(--gap); min-width: 0 }
 .say p { white-space: pre-wrap; overflow-wrap: anywhere }
-.say code { background: var(--well); border-radius: var(--small-radius); padding: 0 4px; font-size: .9em; overflow-wrap: anywhere }
+.say code { background: var(--popover); color: var(--teal); border-radius: 4px; padding: 0 4px; font-size: .875em; overflow-wrap: anywhere }
 .say pre { margin: 0; padding: var(--gap); border-radius: var(--small-radius); background: var(--well); font: var(--meta-size)/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere }
 .say .fail { color: var(--error); font-size: var(--tab-size) }
-/* A tool call: one quiet line; a tap opens its arguments and output. */
+/* A tool call: one line as the desktop's step row (its kind's icon, name,
+   agent, subject, result and time); a tap opens its arguments and output.
+   Only the icon, the time and the chevron never shrink. */
 .tool { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0 }
-.tool-line { display: flex; align-items: center; gap: var(--gap); width: 100%; min-width: 0; min-height: 36px; padding: 0 var(--gutter) 0 0; border-radius: var(--row-radius); font: var(--tab-size)/1.4 var(--ui); color: var(--muted); white-space: nowrap; overflow: hidden }
+.tool-line { display: flex; align-items: center; gap: var(--gap); width: 100%; min-width: 0; min-height: 44px; padding: 0 var(--gap) 0 var(--inset); border-radius: var(--row-radius); font: var(--row-title)/1.4 var(--ui); color: var(--muted); white-space: nowrap; overflow: hidden }
 .tool-line:hover { background: var(--hover) }
+.tool-line .k { flex: none; display: grid; color: var(--muted) }
+.tool-line .k.cmd { color: var(--champagne) }
+.tool-line .k.read { color: var(--info) }
+.tool-line .k.edit { color: var(--teal) }
+.tool-line .k.help { color: var(--purple) }
+.tool-line .k.web { color: var(--petal) }
+.tool-line .k.bad { color: var(--error) }
+.tool.running .k { color: var(--petal); animation: breathe 1.8s ease-in-out infinite }
 .tool-line .b { width: 1em; flex: none; text-align: center; font-size: .7em; color: var(--success) }
 .tool.running .b { color: var(--petal); animation: breathe 1.8s ease-in-out infinite }
 .tool.failed .b { color: var(--error) }
@@ -240,16 +283,18 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .tool-line .b.info { color: var(--info) }
 .tool-line .b.warn, .tool-line .res.warn { color: var(--warning) }
 .tool.custom .b:not(.ok):not(.bad):not(.info):not(.warn) { color: var(--muted) }
-.tool-line .name { flex: none; color: var(--fg); font-weight: 600 }
+.tool-line .name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted) }
+.tool-line .tag { flex: 0 1 auto; min-width: 0; max-width: 11rem; overflow: hidden; text-overflow: ellipsis; padding: 1px 6px; border-radius: var(--small-radius); border: 1px solid rgb(255 15 66 / .22); background: rgb(255 15 66 / .12); color: var(--petal-active); font: 400 var(--meta-size)/1.5 var(--ui); letter-spacing: normal; text-transform: none }
 .tool-line .arg, .tool-line .res { min-width: 0; overflow: hidden; text-overflow: ellipsis }
-.tool-line .arg { flex: 0 1 auto }
-.tool-line .res { flex: none; margin-left: auto; max-width: 40%; font-size: var(--meta-size) }
+.tool-line .arg { flex: 1 1 4rem; font: var(--text-xs)/1.4 var(--mono) }
+.tool-line .res { flex: 0 1 auto; margin-left: auto; max-width: 40%; font-size: var(--meta-size) }
+.tool-line .dur { flex: none; font: var(--duration)/1.4 var(--mono); color: var(--muted) }
 .tool-line .res.ok { color: var(--success) }
 .tool-line .res.bad { color: var(--error) }
 .tool.running .res { font-style: italic }
-.tool-line .tw { flex: none; width: .8rem; height: .8rem; transition: transform .15s ease-out }
+.tool-line .tw { flex: none; width: .8rem; height: .8rem; color: var(--faint); transition: transform .15s ease-out }
 .tool-line[aria-expanded=true] .tw { transform: rotate(90deg) }
-.tool-detail { display: grid; gap: var(--gutter); margin: var(--gutter) 0 0 calc(1em + var(--gap)); max-height: 50dvh; overflow-y: auto; overscroll-behavior: contain; border-radius: var(--small-radius) }
+.tool-detail { display: grid; gap: var(--gutter); margin: var(--gutter) 0 0 var(--inset); max-height: 50dvh; overflow-y: auto; overscroll-behavior: contain; border-radius: var(--small-radius) }
 .tool-detail pre { margin: 0; padding: var(--gap); border-radius: var(--small-radius); background: var(--well); font: var(--meta-size)/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere }
 .tool-detail pre.in { color: var(--muted) }
 .diff { margin: 4px 0 0; padding: 4px 0; border-radius: var(--small-radius); background: var(--well); font: var(--meta-size)/1.6 var(--mono) }
@@ -261,6 +306,14 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .diff .del .sg { color: var(--error) }
 .diff .gap { color: var(--muted) }
 .worked { font: var(--meta-size) var(--mono); color: var(--muted) }
+.tx > .line, .tx > .worked { padding: 0 var(--inset) }
+/* A thought: the desktop's compact thinking row, its badge green once done. */
+.said { display: grid; gap: var(--inset); min-width: 0 }
+.think { display: flex; align-items: center; gap: var(--gap); min-height: 2rem; padding: 0 var(--inset); font: italic var(--row-title)/1.4 var(--ui); color: var(--muted) }
+.think .tb { flex: none; width: 20px; height: 20px; border-radius: var(--small-radius); display: grid; place-items: center; background: rgb(140 207 126 / .14); color: var(--success) }
+.think .tb svg { width: .875rem; height: .875rem }
+.think.live .tb { background: rgb(255 15 66 / .14); color: var(--info); animation: breathe 1.8s ease-in-out infinite }
+.think .dur { font: normal var(--duration)/1.4 var(--mono); color: var(--muted) }
 .line { font-size: var(--tab-size); color: var(--muted); overflow-wrap: anywhere }
 .line.warn { color: var(--warning) }
 .line.bad { color: var(--error) }
@@ -282,25 +335,34 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .ask .dismiss { justify-self: start; min-height: 40px; padding: 0 var(--gap); color: var(--muted); font-size: var(--tab-size); border-radius: var(--row-radius) }
 .ask .dismiss:hover { background: var(--hover); color: var(--fg) }
 
-/* Working strip with Stop, then the composer */
-.thinking { flex: none; display: flex; align-items: center; gap: var(--gap); font: var(--tab-size) var(--mono); min-height: 44px; padding: 0 var(--inset) 0 var(--section) }
-.thinking .el { color: var(--muted); font-variant-numeric: tabular-nums }
-.thinking .stop { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; min-height: 40px; padding: 0 var(--inset); border-radius: var(--row-radius); background: var(--surface); font: 600 var(--tab-size) var(--ui) }
+/* The status line, as the desktop's activity line: the turn's clock, a
+   hairline, what the agent does in the petal color; Stop at its end. */
+.thinking { flex: none; display: flex; align-items: center; gap: var(--gap); min-height: 44px; padding: 0 var(--gutter) 0 var(--inset); font-size: var(--text-xs); color: var(--muted) }
+.thinking .el { flex: none; font-family: var(--mono); color: var(--muted); font-variant-numeric: tabular-nums }
+.thinking .el:empty, .thinking .el:empty + .vsep { display: none }
+.vsep { flex: none; width: 1px; height: 10px; background: var(--border-strong) }
+.thinking .phase { flex: 1; min-width: 0; color: var(--petal); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.thinking.waits .phase { color: var(--warning) }
+.thinking .stop { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 4px; min-height: 44px; padding: 0 var(--inset); border-radius: 999px; color: var(--error); font: 600 var(--text-xs) var(--ui) }
 .thinking .stop:hover:not(:disabled) { background: var(--hover) }
 .flower { display: inline-block; color: var(--petal); animation: breathe 1.8s ease-in-out infinite }
 .thinking.waits .flower { color: var(--warning); animation: none }
 @keyframes breathe { 50% { opacity: .45 } }
 .queued { flex: none; padding: 0 var(--section) var(--gutter); display: grid; gap: 2px }
 .queued li { font-size: var(--tab-size); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.composer { flex: none; padding: var(--gutter) var(--inset) var(--gap) }
-.box { display: flex; align-items: flex-end; gap: var(--gap); background: var(--surface); border: 1px solid var(--edge); border-radius: var(--panel-radius); padding: 5px 5px 5px var(--inset) }
-.box textarea { flex: 1; min-width: 0; background: none; border: 0; resize: none; min-height: 42px; max-height: 9.5rem; padding: 9px 0; color: var(--fg); font-size: var(--title-size); line-height: 1.5; outline: 0 }
-.box:focus-within { outline: 2px solid var(--petal); outline-offset: -1px }
-.box textarea::placeholder { color: var(--muted) }
-.box textarea:disabled { cursor: not-allowed }
-.round { width: 42px; height: 42px; border-radius: 999px; display: grid; place-items: center; flex: none }
-.round.send { background: var(--petal); color: var(--bg) }
-.round.send:disabled { background: var(--well); color: var(--muted) }
+/* The composer as the desktop's card: the text on top, its controls in one
+   row under it. It stays in the shell's flow, so the keyboard lifts it. */
+.composer { flex: none; margin: 0 var(--gutter) var(--gutter); padding: var(--inset) var(--inset) 2px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--card-radius); box-shadow: var(--island-shadow) }
+.composer:focus-within { border-color: color-mix(in srgb, var(--petal) 45%, transparent) }
+.composer:has(textarea:focus-visible) { outline: 2px solid var(--petal); outline-offset: -1px }
+.composer textarea { display: block; width: 100%; min-height: 1.5em; max-height: 9.5rem; margin: 0; padding: 2px; resize: none; border: 0; outline: 0; background: none; color: var(--fg); font-size: var(--title-size); line-height: 1.5; caret-color: var(--petal) }
+.composer textarea::placeholder { color: var(--muted) }
+.composer textarea:disabled { cursor: not-allowed }
+.ctrls { display: flex; align-items: center; gap: 2px; margin: 2px calc(var(--gutter) * -1) 0 }
+.round { width: 44px; height: 44px; border-radius: 999px; display: grid; place-items: center; flex: none }
+/* A 34 px disc in a 44 px target. */
+.round.send { background: var(--petal); background-clip: padding-box; border: 5px solid transparent; color: var(--on-accent) }
+.round.send:disabled { background-color: var(--well); color: var(--muted) }
 .composer .err { padding: var(--gutter) var(--gutter) 0 }
 
 /* Markdown as the desktop shows it */
@@ -328,7 +390,7 @@ ol.md-list { list-style: decimal }
 .md .code { position: relative; min-width: 0 }
 .md .code .lang { position: absolute; top: 4px; right: 8px; font: var(--meta-size) var(--mono); color: var(--muted) }
 .md .code pre { white-space: pre; overflow-x: auto; overscroll-behavior-x: contain; overflow-wrap: normal }
-.md .code code, .md pre code { background: none; padding: 0; font-size: inherit }
+.md .code code, .md pre code { background: none; color: inherit; padding: 0; font-size: inherit }
 .tbl { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; border-radius: var(--row-radius); border: 1px solid var(--edge) }
 .tbl table { border-collapse: collapse; min-width: 100%; font-size: var(--tab-size) }
 .tbl th, .tbl td { padding: 6px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--edge); overflow-wrap: normal; min-width: 4.5em; max-width: 22em }
@@ -371,13 +433,13 @@ svg.graph .glabel { font-size: 11px; font-weight: 650 }
 svg.graph .lifeline { stroke: var(--edge); stroke-dasharray: 3 4 }
 svg.graph .fragment { fill: none; stroke: var(--info); stroke-width: 1 }
 svg.graph .fragment-else { stroke: var(--info); stroke-dasharray: 4 3 }
-.sequence svg.graph .glabel { fill: var(--info) }
+.sequence svg.graph .glabel { fill: var(--petal-active) }
 .erd-tables { display: grid; gap: var(--gap) }
 .erd-table { border: 1px solid var(--edge); border-radius: var(--row-radius); overflow: hidden }
 .erd-table h4 { margin: 0; padding: 6px 10px; background: var(--well); font-size: var(--tab-size) }
 .erd-table li { display: flex; flex-wrap: wrap; gap: 2px 8px; padding: 4px 10px; border-top: 1px solid var(--edge); font-size: var(--tab-size) }
 .erd-table .type { color: var(--muted); font-family: var(--mono); font-size: var(--meta-size) }
-.erd-table .fk { color: var(--info); font-family: var(--mono); font-size: var(--meta-size); margin-left: auto }
+.erd-table .fk { color: var(--petal-active); font-family: var(--mono); font-size: var(--meta-size); margin-left: auto }
 .erd-table .note, .note { font-size: var(--meta-size); color: var(--muted); padding: 4px 10px }
 .erd-rel { margin-top: var(--gap); display: grid; gap: 2px; font: var(--meta-size) var(--mono); color: var(--muted) }
 .timeline { display: grid; gap: 4px; min-width: 0 }
@@ -446,12 +508,24 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .diff.u .gap { padding-left: var(--gap) }
 .html-surface { width: 100%; border: 0; border-radius: var(--row-radius); background: #fff }
 
-/* The plan, above the composer */
-.todo-pill { flex: none; display: flex; align-items: center; gap: var(--gap); margin: 0 var(--inset) var(--gutter); padding: 0 var(--inset); min-height: 38px; border-radius: 999px; background: var(--surface); font-size: var(--tab-size); min-width: 0 }
-.todo-pill:hover { background: var(--hover) }
-.todo-pill .n { flex: none; font-weight: 700; color: var(--petal); font-variant-numeric: tabular-nums }
-.todo-pill .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.todo-pill .go { margin-left: auto; color: var(--muted) }
+/* The plan as the desktop's task pill, floating at the top of the panel. */
+.todo-pill { position: absolute; z-index: 2; top: var(--gap); left: 50%; transform: translateX(-50%); width: max-content; min-width: min(200px, calc(100% - 24px)); max-width: calc(100% - 24px); display: flex; align-items: center; gap: var(--gap); min-height: 44px; padding: 0 var(--inset) 0 10px; border-radius: 22px; background: var(--popover); border: 1px solid color-mix(in srgb, var(--border-strong) 80%, transparent); box-shadow: var(--island-shadow), 0 0 40px 2px color-mix(in srgb, var(--petal) 8%, transparent); font-size: var(--text-xs) }
+.todo-pill:hover { background: color-mix(in srgb, var(--popover) 92%, var(--fg)) }
+.todo-pill .tb { flex: none; width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center; background: color-mix(in srgb, var(--petal) 14%, transparent); color: var(--petal) }
+.todo-pill .tb svg { width: .875rem; height: .875rem }
+.todo-pill .n { flex: none; font: 500 var(--meta-size) var(--mono); color: var(--fg); font-variant-numeric: tabular-nums }
+.todo-pill .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted) }
+.todo-pill .go { flex: none; margin-left: auto; color: var(--faint) }
+.bars { flex: none; display: flex; align-items: center; gap: 2px; height: 14px }
+.bars i { width: 3px; height: 8px; border-radius: 2px; background: var(--faint) }
+.bars i:nth-child(2) { height: 12px }
+.bars i:nth-child(3) { height: 9px }
+.bars i:nth-child(4) { height: 14px }
+.bars i:nth-child(5) { height: 11px }
+.bars i:nth-child(6) { height: 6px }
+.bars i.done { background: var(--success) }
+.bars i.in_progress { background: var(--petal) }
+.bars i.blocked { background: var(--warning) }
 .plan { display: grid; gap: 2px }
 .plan li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--gap); align-items: start; padding: 6px 0; border-bottom: 1px solid var(--edge) }
 .plan .pt { overflow-wrap: anywhere; display: grid }
@@ -464,22 +538,34 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .plan li.blocked .ck { border-color: var(--warning); color: var(--warning) }
 
 /* The composer's images and bar */
-.round.attach { color: var(--muted); width: 36px; height: 42px }
-.round.attach:hover:not(:disabled) { color: var(--fg) }
-.box { padding-left: 4px }
+.round.attach { color: var(--muted) }
+.round.attach:hover:not(:disabled) { color: var(--fg); background: var(--hover) }
 .thumbs { display: flex; gap: var(--gap); overflow-x: auto; padding: 0 0 var(--gap) }
 .thumbs li { position: relative; flex: none }
 .thumbs img { width: 64px; height: 64px; object-fit: cover; border-radius: var(--row-radius); display: block; border: 1px solid var(--edge) }
 .thumbs .x { position: absolute; top: -6px; right: -6px; width: 24px; height: 24px; border-radius: 999px; background: var(--raised); display: grid; place-items: center; border: 1px solid var(--edge) }
 .thumbs .x svg { width: .7rem; height: .7rem }
-.cbar { display: flex; gap: 4px; overflow-x: auto; overscroll-behavior-x: contain; padding: var(--gutter) 2px 0; scrollbar-width: none }
+/* The session's chips between attach and Send: model, effort, context,
+   output tokens, then profile, subagents, processes and changes. A short row
+   scrolls them sideways; attach and Send stay put. */
+.cbar { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none }
 .cbar::-webkit-scrollbar { display: none }
-.chip-btn { flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 32px; max-width: 14rem; padding: 0 10px; border-radius: 999px; color: var(--muted); font-size: var(--tab-size) }
+.chip-btn { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 44px; max-width: 14rem; padding: 0 var(--gap); border-radius: var(--row-radius); color: var(--muted); font-size: var(--text-xs) }
 .chip-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .chip-btn:hover { background: var(--hover); color: var(--fg) }
 .chip-btn.warn { color: var(--warning) }
 .chip-btn.live { color: var(--petal) }
-.chip-btn svg { width: .9rem; height: .9rem }
+.chip-btn svg { flex: none; width: .9rem; height: .9rem }
+.chip-btn:focus-visible { outline-offset: -2px }
+.chip-btn.model { max-width: min(12rem, 100%); color: var(--petal-active) }
+.chip-btn.model svg { width: .75rem; height: .75rem; color: var(--faint) }
+.chip-btn .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--warning) }
+/* The context ring: its share of the context filled clockwise from the top. */
+.ring { flex: none; width: .875rem; height: .875rem; border-radius: 50%; background: conic-gradient(var(--ring, var(--faint)) calc(var(--p, 0) * 1%), var(--border-strong) 0); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), black calc(100% - 2px)); mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), black calc(100% - 2px)) }
+.ring.ok { --ring: var(--success) }
+.ring.warn { --ring: var(--warning) }
+.ring.bad { --ring: var(--error) }
+.cbar .usage { flex: none; display: inline-flex; align-items: center; padding: 0 var(--gutter); font-size: var(--duration); color: var(--muted); white-space: nowrap }
 
 /* Sheets */
 .sheet-back { position: fixed; inset: 0; z-index: 20; background: rgb(0 0 0 / 55%); display: flex; align-items: flex-end; justify-content: center; overscroll-behavior: contain }
@@ -518,6 +604,7 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .st.on { color: var(--success) }
 .st.off { color: var(--error) }
 .changes { display: grid; gap: 2px }
+.changes .tool-line .name { color: var(--fg) }
 .changes .tool-line .ok { color: var(--success) }
 .changes .tool-line .bad { color: var(--error) }
 .cst { width: 1.2em; text-align: center }

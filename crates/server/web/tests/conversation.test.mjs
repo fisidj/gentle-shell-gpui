@@ -57,7 +57,7 @@ class ServerRefusal {
 
 // A conversation on session `s` of machine `m`, through the client's own
 // `request` and a fake `fetch` that answers as the host server does. The host
-// runs `host.model`, answers `host.binding` for the session's profile, and
+// answers `host.stats` for the session's stats when set, runs `host.model`, answers `host.binding` for the session's profile, and
 // `host.permission` and `host.review` for its modes (refused as
 // `unsupported_method`, as by a Gentle Shell too old for them, while either
 // is not set). Its subagents are `host.agents`, their threads `host.threads`
@@ -115,6 +115,9 @@ function page(host) {
       if (body.command.type === 'get_state') {
         await host.hold;
         return reply(200, { type: 'response', command: 'get_state', success: true, data: { model: host.model, thinkingLevel: 'high' } });
+      }
+      if (body.command.type === 'get_session_stats' && host.stats) {
+        return reply(200, { type: 'response', command: 'get_session_stats', success: true, data: host.stats });
       }
       return reply(200, { type: 'response', command: body.command.type, success: true, data: {} });
     }
@@ -561,4 +564,54 @@ test('a Gentle Shell too old for threads and definitions leaves the Subagents sh
   assert.equal(p.button(p.sheet('Subagents'), 'Thread'), null);
   assert.deepEqual(p.defined().children, []);
   assert.equal(p.asked.filter((m) => m === 'get_subagent_thread').length, 1);
+});
+
+test('the conversation has the desktop’s layout: the header back to the Inbox, the status line with Stop, and the composer card with every chip, the output tokens and Send', async () => {
+  const host = { model: MODELS.mythos, binding: INHERITED, stats: { contextUsage: { percent: 15 }, tokens: { output: 3300 } } };
+  const p = page(host);
+  p.snapshot({ state: { model: MODELS.opus, isStreaming: true }, messages: [] });
+  await p.settle();
+  const find = (el, pred) => el.find(pred);
+  const labelled = (el, label) => find(el, (e) => e.attrs['aria-label'] === label);
+  // The header: the session's name links back to the Inbox; Close beside it.
+  const head = find(p.screen, (e) => e.className === 'convhead');
+  const back = labelled(head, 'Back to Inbox');
+  assert.equal(back.attrs.href, '#/');
+  assert.equal(find(back, (e) => e.tag === 'h1').textContent, 'T');
+  assert.ok(find(back, (e) => e.className === 'where'));
+  assert.ok(labelled(head, 'Close this session'));
+  // The status line above the composer, with Stop, while the agent works.
+  const status = find(p.screen, (e) => e.className === 'thinking');
+  assert.equal(status.hidden, false);
+  assert.ok(labelled(status, 'Stop the agent'));
+  // The composer card: the text, then attach, the chips and Send in one row.
+  const card = find(p.screen, (e) => e.tag === 'form' && e.className === 'composer');
+  assert.ok(find(card, (e) => e.tag === 'textarea'));
+  const row = find(card, (e) => e.className === 'ctrls');
+  assert.equal(row.children[0].attrs['aria-label'], 'Attach images');
+  assert.equal(row.children.at(-1).attrs['aria-label'], 'Send to the running agent');
+  const chips = labelled(row, 'Session').children.filter((e) => e.tag === 'button').map((e) => e.attrs['aria-label'].split(':')[0]);
+  assert.deepEqual(chips, ['Model', 'Effort', 'Context used', 'Profiles', 'Subagents', 'Background processes', 'Changes']);
+  const model = find(row, (e) => String(e.attrs['aria-label']).startsWith('Model'));
+  assert.ok(find(model, (e) => e.className === 'dot'), 'the provider dot');
+  assert.equal(p.chip('Model'), 'Claude Mythos 5.2');
+  const context = find(row, (e) => String(e.attrs['aria-label']).startsWith('Context used'));
+  assert.ok(find(context, (e) => e.className === 'ring ok'), 'the context ring');
+  assert.equal(p.chip('Context used'), '15%');
+  assert.equal(find(row, (e) => e.className === 'usage').textContent, 'out 3.3k');
+  // Every chip still opens the sheet it opened.
+  for (const [chip, title] of [['Model', 'Model'], ['Effort', 'Effort'], ['Context used', 'Session'], ['Profiles', 'Profiles'], ['Subagents', 'Subagents'], ['Background processes', 'Background processes'], ['Changes', 'Changes']]) {
+    await p.open(chip);
+    assert.ok(p.sheet(title), chip);
+  }
+});
+
+test('without output tokens in the session’s stats the composer shows no output figure', async () => {
+  const p = page({ model: MODELS.mythos, binding: INHERITED, stats: { contextUsage: { percent: 92 } } });
+  p.snapshot({ state: { model: MODELS.opus }, messages: [] });
+  await p.settle();
+  assert.equal(p.screen.find((e) => e.className === 'usage'), null);
+  assert.ok(p.screen.find((e) => e.className === 'ring bad'));
+  // Idle: no status line.
+  assert.equal(p.screen.find((e) => e.className === 'thinking').hidden, true);
 });

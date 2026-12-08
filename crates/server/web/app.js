@@ -569,6 +569,58 @@ export function toolLine(item) {
   return { name: toolTitle(item.name), subject, result };
 }
 
+// A step's time as the desktop app writes it (`ui::format_duration`): tenths
+// of a second under a minute, then minutes and seconds; none for no time.
+export function stepDuration(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${Math.floor(ms / 60000)}m${Math.floor((ms % 60000) / 1000)}s`;
+}
+
+// A token count as the desktop app writes it (`format_tokens`): as is under
+// a thousand, then k and M with one decimal.
+export function tokenCount(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return '';
+  if (n < 1000) return String(Math.round(n));
+  if (n < 1e6) return `${(n / 1e3).toFixed(1)}k`.replace('.0k', 'k');
+  return `${(n / 1e6).toFixed(1)}M`.replace('.0M', 'M');
+}
+
+// The context ring's color, as the desktop app's: success below 70 %,
+// warning from 70, danger from 90; none while the use is unknown.
+export function contextTone(percent) {
+  if (typeof percent !== 'number' || !Number.isFinite(percent)) return '';
+  return percent >= 90 ? 'bad' : percent >= 70 ? 'warn' : 'ok';
+}
+
+// How the desktop app marks a tool call's row (`tool_icon`, `step_tone`):
+// its icon and tone by kind (commands, reading and searching, edits, helpers,
+// the web, anything else), danger when it failed; a subagent run's agent as
+// a tag; and its time, as its end record carried it, from 50 ms.
+export function toolLook(item) {
+  const name = item.kind === 'shell' ? 'bash' : String(item.name || '');
+  let [icon, tone] = ['tool', ''];
+  if (['bash', 'bash_background', 'monitor', 'codemode'].includes(name)) [icon, tone] = ['code', 'cmd'];
+  else if (name === 'read') [icon, tone] = ['doc', 'read'];
+  else if (name === 'edit' || name === 'write') [icon, tone] = ['pen', 'edit'];
+  else if (name === 'grep' || name === 'find') [icon, tone] = ['search', 'read'];
+  else if (name === 'ls') [icon, tone] = ['folder', 'read'];
+  else if (name === 'todo') icon = 'list';
+  else if (name.startsWith('subagent')) [icon, tone] = ['agents', 'help'];
+  else if (name.startsWith('web') || /fetch|browser|search/.test(name)) [icon, tone] = ['globe', 'web'];
+  if (item.status === 'failed') tone = 'bad';
+  const agent = name.startsWith('subagent') ? item.args?.agent : null;
+  return { icon, tone, tag: typeof agent === 'string' ? agent : '', time: item.ms >= 50 ? stepDuration(item.ms) : '' };
+}
+
+// A thought of the agent's, as the desktop app's thinking row names it:
+// live while its message streams and it hasn't ended, then done with the
+// time it took when this phone saw it start and end. Its text is not shown.
+export function thinkingLook(block, streaming) {
+  const live = Boolean(streaming) && block.startedAt != null && block.ms == null;
+  return { live, label: live ? 'Thinking…' : 'Thought', time: live ? '' : stepDuration(block.ms) };
+}
+
 function argsText(item) {
   if (item.kind === 'shell') return item.command;
   return Object.entries(item.args || {}).map(([k, v]) => {
@@ -810,16 +862,19 @@ function toolDetail(item) {
 // again. `expanded` holds the open calls' ids, so re-renders keep them open.
 function toolRow(item, expanded) {
   const { name, subject, result } = toolLine(item);
+  const look = toolLook(item);
   const key = item.id;
   const detail = h('div', { class: 'tool-detail', id: `tool-${key}` });
   const button = h('button', {
     class: 'tool-line', type: 'button', 'aria-expanded': 'false', 'aria-controls': `tool-${key}`,
     onclick: () => show(!expanded.has(key)),
   },
-  h('span', { class: 'b', 'aria-hidden': 'true' }, '●'),
+  h('span', { class: `k ${look.tone}`.trim(), 'aria-hidden': 'true' }, icon(look.icon)),
   h('span', { class: 'name' }, name),
+  look.tag ? h('span', { class: 'tag' }, look.tag) : null,
   subject ? h('span', { class: 'arg' }, subject) : null,
   h('span', { class: `res ${result.tone || ''}`.trim() }, result.text),
+  look.time ? h('span', { class: 'dur' }, look.time) : null,
   h('span', { class: 'sr' }, `, ${item.status}`),
   icon('chev', 'tw'));
   function show(open) {
@@ -923,6 +978,15 @@ export function todoProgress(tasks) {
   return { done, total: counted.length, current };
 }
 
+// A thought as one compact line: its badge, its name and its time. Its text
+// isn't shown on the phone, so the line opens nothing.
+function thinkingRow(look) {
+  return h('p', { class: look.live ? 'think live' : 'think' },
+    h('span', { class: 'tb', 'aria-hidden': 'true' }, icon('asterisk')),
+    h('span', { class: 'tl' }, look.label),
+    look.time ? h('span', { class: 'dur' }, look.time) : null);
+}
+
 // `ctx.surfaces` holds the surfaces by id, the latest version of each, and
 // `ctx.surfaceCtx(snap)` what a surface sends the reader's edits with.
 export function renderItem(item, expanded = new Set(), ctx = {}) {
@@ -931,10 +995,12 @@ export function renderItem(item, expanded = new Set(), ctx = {}) {
       return h('div', { class: 'prompt' }, h('span', {}, item.text));
     case 'assistant': {
       const text = item.blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n\n').trim();
-      if (!text && !item.error) return h('span', { hidden: true });
-      return h('div', { class: 'say' }, h('div', { class: 'md' },
+      const thoughts = item.blocks.filter((b) => b.type === 'thinking').map((b) => thinkingRow(thinkingLook(b, item.streaming)));
+      if (!text && !item.error && !thoughts.length) return h('span', { hidden: true });
+      const say = text || item.error ? h('div', { class: 'say' }, h('div', { class: 'md' },
         text ? markdown(text) : null,
-        item.error ? h('p', { class: 'fail' }, item.error) : null));
+        item.error ? h('p', { class: 'fail' }, item.error) : null)) : null;
+      return thoughts.length ? h('div', { class: 'said' }, thoughts, say) : say;
     }
     case 'tool':
       if (item.surface && ctx.surfaces?.get(item.surface)) {
@@ -1182,7 +1248,14 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
             else item.blocks[at] = { type: 'text', text: update.delta || '' };
             break;
           case 'text_end': item.blocks[at] = { type: 'text', text: update.content || block.text || '' }; break;
-          case 'thinking_start': case 'thinking_delta': case 'thinking_end': item.blocks[at] = { type: 'thinking', text: '' }; break;
+          // A thought's text is left out; when it starts and ends is kept.
+          case 'thinking_start': case 'thinking_delta':
+            if (block.type !== 'thinking') item.blocks[at] = { type: 'thinking', text: '', startedAt: Date.now() };
+            break;
+          case 'thinking_end':
+            if (block.type !== 'thinking') item.blocks[at] = { type: 'thinking', text: '' };
+            else if (block.startedAt != null && block.ms == null) block.ms = Date.now() - block.startedAt;
+            break;
           default: break;
         }
         touch(item);
@@ -1194,7 +1267,13 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
           if (m.display !== false && textOf(m.content).trim()) push(customItem(m));
         } else if (m.role === 'assistant' && c.streamIx != null) {
           const item = c.items[c.streamIx];
-          item.blocks = blocksOf(m.content);
+          // The final blocks keep the times of the thoughts seen streaming.
+          const before = item.blocks;
+          item.blocks = blocksOf(m.content).map((b, i) => {
+            const was = before[i];
+            if (b.type !== 'thinking' || was?.type !== 'thinking' || was.startedAt == null) return b;
+            return { ...b, startedAt: was.startedAt, ms: was.ms ?? Date.now() - was.startedAt };
+          });
           item.streaming = false;
           item.error = assistantError(m);
           touch(item);
@@ -1230,6 +1309,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
           tool.status = r.isError ? 'failed' : 'done';
           tool.output = textOf(r.result?.content);
           tool.details = r.result?.details || null;
+          if (Number.isFinite(r.durationMs)) tool.ms = r.durationMs;
           touch(tool);
           noteTool(tool);
           if (r.isError) remember({ lead: `${toolTitle(tool.name)} failed`, code: toolSubject(tool.name, tool.args) });
@@ -1302,14 +1382,18 @@ function conversation(machineId, sessionId) {
 
   const title = h('h1', { tabindex: '-1' });
   const where = h('p', { class: 'where' });
+  const avatar = h('span', { class: 'avatar', 'aria-hidden': 'true' });
   const tx = h('div', { class: 'tx', role: 'log', 'aria-label': 'Transcript' });
   const ended = h('p', { class: 'ended', role: 'status', hidden: true });
   const asks = h('section', { class: 'asks', 'aria-label': 'Questions from the agent' });
   const elapsedText = h('span', { class: 'el' });
   const thinkingLabel = h('span', {});
   const stopButton = h('button', { class: 'stop', type: 'button', 'aria-label': 'Stop the agent', onclick: stop }, icon('stop', 'fill'), 'Stop');
+  // The status line, as the desktop's activity line: the turn's clock, then
+  // what the agent does; Stop at its end.
   const thinking = h('div', { class: 'thinking', role: 'status', hidden: true },
-    h('span', { class: 'flower', 'aria-hidden': 'true' }, '✻'), thinkingLabel, elapsedText, stopButton);
+    elapsedText, h('span', { class: 'vsep', 'aria-hidden': 'true' }),
+    h('span', { class: 'phase' }, h('span', { class: 'flower', 'aria-hidden': 'true' }, '✻'), thinkingLabel), stopButton);
   const stopError = h('p', { class: 'err', role: 'alert' });
   const queued = h('ul', { class: 'queued', 'aria-label': 'Queued messages' });
   const input = h('textarea', { id: 'composer', rows: '1', placeholder: 'Message the agent…', autocomplete: 'off', oninput: grow, onpaste: paste, onkeydown: (e) => {
@@ -1328,15 +1412,24 @@ function conversation(machineId, sessionId) {
   const todoBar = h('button', { class: 'todo-pill', type: 'button', hidden: true, onclick: showTodo });
   const sendButton = h('button', { class: 'round send', type: 'submit', 'aria-label': 'Send' }, icon('up'));
   const sendError = h('p', { class: 'err', role: 'alert' });
+  // The composer card: the text on top; under it attach, the session's chips
+  // (they scroll sideways when the row is short) and Send, always in reach.
   const form = h('form', { class: 'composer', onsubmit: (e) => {
     e.preventDefault();
     send();
-  } }, thumbs, h('div', { class: 'box' }, attachButton, h('label', { class: 'sr', for: 'composer' }, 'Message to the agent'), input, sendButton), chips, sendError, picker);
+  } }, thumbs, h('label', { class: 'sr', for: 'composer' }, 'Message to the agent'), input,
+  h('div', { class: 'ctrls' }, attachButton, chips, sendButton), sendError, picker);
 
   const closeButton = h('button', { class: 'iconbtn close', type: 'button', 'aria-label': 'Close this session', onclick: askClose }, icon('x'));
+  // The desktop's title bar: the session's badge and name, back to the Inbox
+  // (the phone's list of sessions), then Close. The drawers' toggles go at
+  // either end later.
+  const panel = h('main', { class: 'panel' }, todoBar, tx, ended, asks, h('div', { class: 'thinkwrap' }, thinking, stopError), queued, form);
   screen.replaceChildren(
-    h('header', { class: 'convhead' }, backLink(), h('div', { class: 'tw' }, title, where), closeButton),
-    h('main', {}, tx, ended, asks, todoBar, h('div', { class: 'thinkwrap' }, thinking, stopError), queued, form),
+    h('header', { class: 'convhead' },
+      h('a', { class: 'wschip', href: '#/', 'aria-label': 'Back to Inbox' }, avatar, h('span', { class: 'tw' }, title, where), icon('chevd', 'cd')),
+      closeButton),
+    panel,
   );
   tx.append(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading the conversation…'));
   const follow = () => {
@@ -1394,6 +1487,7 @@ function conversation(machineId, sessionId) {
     const name = session?.title?.trim() || basename(session?.cwd) || 'Session';
     title.textContent = name;
     title.title = name;
+    avatar.textContent = (/[\p{L}\p{N}]/u.exec(name)?.[0] || '·').toUpperCase();
     document.title = `${name} · Gentle Shell`;
     where.textContent = [machine?.name, session?.cwd, currentModel(bar.model, c.state)?.id].filter(Boolean).join(' · ');
   }
@@ -1596,13 +1690,17 @@ function conversation(machineId, sessionId) {
   // -- plan
 
   function drawTodo() {
+    panel.classList.toggle('has-todo', Boolean(c.todo?.length));
     if (!c.todo?.length) {
       todoBar.hidden = true;
       return;
     }
     const { done, total, current } = todoProgress(c.todo);
     todoBar.hidden = false;
-    todoBar.replaceChildren(icon('list'), h('span', { class: 'n' }, `${done}/${total}`), h('span', { class: 't' }, current ? current.title : 'All done'), icon('chev', 'go'));
+    // The desktop's task pill: its badge, the count, one bar per task up to
+    // six (by state), and the task in hand.
+    const bars = h('span', { class: 'bars', 'aria-hidden': 'true' }, c.todo.slice(0, 6).map((x) => h('i', { class: x.status })));
+    todoBar.replaceChildren(h('span', { class: 'tb', 'aria-hidden': 'true' }, icon('list')), h('span', { class: 'n' }, `${done}/${total}`), bars, h('span', { class: 't' }, current ? current.title : 'All done'), icon('chevd', 'go'));
     todoBar.setAttribute('aria-label', `Plan: ${done} of ${total} done${current ? `, now: ${current.title}` : ''}. Show the plan`);
   }
 
@@ -1616,17 +1714,27 @@ function conversation(machineId, sessionId) {
 
   // -- the composer bar
 
-  function chip(iconName, text, label, onclick, tone = '') {
-    return h('button', { class: `chip-btn ${tone}`.trim(), type: 'button', 'aria-label': label, onclick }, icon(iconName), h('span', {}, text));
+  // A chip of the composer: `lead` before its text (an icon's name, or nodes).
+  function chip(lead, text, label, onclick, tone = '') {
+    return h('button', { class: `chip-btn ${tone}`.trim(), type: 'button', 'aria-label': label, onclick }, typeof lead === 'string' ? icon(lead) : lead, h('span', {}, text));
   }
 
   function drawBar() {
     const model = currentModel(bar.model, c.state);
     const thinking = bar.thinking ?? c.state?.thinkingLevel;
     const items = [];
-    if (model) items.push(chip('brain', model.name || model.id, `Model: ${model.name || model.id}. Change it`, showModels));
-    if (thinking) items.push(chip('gauge', thinking, `Effort: ${thinking}. Change it`, showLevels));
-    items.push(chip('gauge', percentText(bar.percent), `Context used: ${percentText(bar.percent)}. Session stats`, showStats, bar.percent >= 80 ? 'warn' : ''));
+    // As the desktop: the provider's dot and the model's name, the effort,
+    // the context ring with its percentage, and the output tokens.
+    if (model) {
+      items.push(h('button', { class: 'chip-btn model', type: 'button', 'aria-label': `Model: ${model.name || model.id}. Change it`, onclick: showModels },
+        h('span', { class: 'dot', 'aria-hidden': 'true' }), h('span', {}, model.name || model.id), icon('chevd')));
+    }
+    if (thinking) items.push(chip(null, thinking, `Effort: ${thinking}. Change it`, showLevels));
+    const used = Math.min(100, Math.max(0, Number(bar.percent) || 0));
+    const ring = h('span', { class: `ring ${contextTone(bar.percent)}`.trim(), style: `--p: ${used}`, 'aria-hidden': 'true' });
+    items.push(chip(ring, percentText(bar.percent), `Context used: ${percentText(bar.percent)}. Session stats`, showStats, bar.percent >= 80 ? 'warn' : ''));
+    const out = tokenCount(bar.stats?.tokens?.output);
+    if (out) items.push(h('span', { class: 'usage' }, `out ${out}`));
     {
       items.push(chip('profile', bar.profile || 'Profile', 'Profiles', showProfiles));
       const running = (bar.agents || []).filter(isLiveAgent).length;

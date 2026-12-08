@@ -7,6 +7,7 @@ import {
   ago,
   appBox,
   boundProfile,
+  contextTone,
   currentModel,
   diffRows,
   groupOf,
@@ -16,9 +17,13 @@ import {
   renderItem,
   reviewMode,
   routeParts,
+  stepDuration,
   subagentThread,
   testSummary,
+  thinkingLook,
+  tokenCount,
   toolLine,
+  toolLook,
   toolResult,
   transcriptModel,
 } from '../app.js';
@@ -443,4 +448,148 @@ test('an expanded tool shows its output in its own contained scroll', () => {
   assert.match(rule('.tool-detail'), /overscroll-behavior: contain/);
   assert.match(rule('.tool-line'), /font: [^;]*var\(--ui\)/);
   assert.match(rule('.tool-line'), /text-overflow: ellipsis|overflow: hidden/);
+});
+
+// The desktop look (T9a): durations, tokens, tool and thinking rows.
+
+test('stepDuration writes a step’s time as the desktop does: tenths of a second under a minute, then minutes and seconds', () => {
+  assert.equal(stepDuration(9300), '9.3s');
+  assert.equal(stepDuration(600), '0.6s');
+  assert.equal(stepDuration(0), '0.0s');
+  assert.equal(stepDuration(59_949), '59.9s');
+  assert.equal(stepDuration(60_000), '1m0s');
+  assert.equal(stepDuration(172_400), '2m52s');
+  // No time, or one that isn't a time: nothing shown.
+  for (const bad of [undefined, null, Number.NaN, -5, '9300', Infinity]) assert.equal(stepDuration(bad), '', String(bad));
+});
+
+test('tokenCount writes a token count as the desktop does: as is under a thousand, then k and M with one decimal', () => {
+  assert.equal(tokenCount(0), '0');
+  assert.equal(tokenCount(999), '999');
+  assert.equal(tokenCount(1000), '1k');
+  assert.equal(tokenCount(3300), '3.3k');
+  assert.equal(tokenCount(3340), '3.3k');
+  assert.equal(tokenCount(2_000_000), '2M');
+  assert.equal(tokenCount(1_240_000), '1.2M');
+  for (const bad of [undefined, null, Number.NaN, -1, '3300']) assert.equal(tokenCount(bad), '', String(bad));
+});
+
+test('contextTone colors the context ring as the desktop does: success below 70 %, warning from 70, danger from 90', () => {
+  assert.equal(contextTone(15), 'ok');
+  assert.equal(contextTone(69.9), 'ok');
+  assert.equal(contextTone(70), 'warn');
+  assert.equal(contextTone(89), 'warn');
+  assert.equal(contextTone(90), 'bad');
+  assert.equal(contextTone(null), '');
+  assert.equal(contextTone(undefined), '');
+});
+
+test('toolLook gives each tool call the desktop’s icon and tone by kind, the agent of a subagent run, and its time', () => {
+  const look = (item) => toolLook({ kind: 'tool', status: 'done', args: {}, ...item });
+  assert.deepEqual(look({ name: 'bash', ms: 4600 }), { icon: 'code', tone: 'cmd', tag: '', time: '4.6s' });
+  assert.deepEqual(look({ name: 'read' }), { icon: 'doc', tone: 'read', tag: '', time: '' });
+  assert.deepEqual(look({ name: 'grep' }), { icon: 'search', tone: 'read', tag: '', time: '' });
+  assert.deepEqual(look({ name: 'ls' }), { icon: 'folder', tone: 'read', tag: '', time: '' });
+  assert.deepEqual(look({ name: 'edit' }), { icon: 'pen', tone: 'edit', tag: '', time: '' });
+  assert.deepEqual(look({ name: 'write' }), { icon: 'pen', tone: 'edit', tag: '', time: '' });
+  assert.deepEqual(look({ name: 'todo' }), { icon: 'list', tone: '', tag: '', time: '' });
+  assert.deepEqual(look({ name: 'web_fetch' }), { icon: 'globe', tone: 'web', tag: '', time: '' });
+  assert.deepEqual(look({ name: 'gentle_review' }), { icon: 'tool', tone: '', tag: '', time: '' });
+  assert.deepEqual(
+    look({ name: 'subagent_run', args: { agent: 'gentle-ai-verify', prompt: 'Verify T2' }, ms: 172_000 }),
+    { icon: 'agents', tone: 'help', tag: 'gentle-ai-verify', time: '2m52s' },
+  );
+  // A shell command typed with `!`, a failed call, and a time under 50 ms.
+  assert.deepEqual(toolLook({ kind: 'shell', command: 'ls', status: 'done' }), { icon: 'code', tone: 'cmd', tag: '', time: '' });
+  assert.deepEqual(look({ name: 'bash', status: 'failed', ms: 1200 }), { icon: 'code', tone: 'bad', tag: '', time: '1.2s' });
+  assert.equal(look({ name: 'read', ms: 20 }).time, '');
+  // An agent that isn't a name is not a tag.
+  assert.equal(look({ name: 'subagent_run', args: { agent: 7 } }).tag, '');
+});
+
+test('thinkingLook names a thought live or done, with its time once it is over', () => {
+  assert.deepEqual(thinkingLook({ type: 'thinking', text: '', startedAt: 1000 }, true), { live: true, label: 'Thinking…', time: '' });
+  assert.deepEqual(thinkingLook({ type: 'thinking', text: '', startedAt: 1000, ms: 9300 }, true), { live: false, label: 'Thought', time: '9.3s' });
+  // From a snapshot: no time known.
+  assert.deepEqual(thinkingLook({ type: 'thinking', text: '' }, false), { live: false, label: 'Thought', time: '' });
+  // A message that stopped mid-thought is not live any more.
+  assert.deepEqual(thinkingLook({ type: 'thinking', text: '', startedAt: 1000 }, false), { live: false, label: 'Thought', time: '' });
+});
+
+test('a thought’s time is measured from its start to its end and kept when its message ends; a tool’s time is the one its end record carries', (t) => {
+  const now = Date.now;
+  t.after(() => { Date.now = now; });
+  let clockMs = 50_000;
+  Date.now = () => clockMs;
+  const { c, loadSnapshot, applyRecord } = transcriptModel();
+  loadSnapshot({ messages: [] });
+  applyRecord({ type: 'message_start', message: { role: 'assistant', content: [] } });
+  applyRecord({ type: 'message_update', assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 } });
+  clockMs += 4000;
+  applyRecord({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'hmm' } });
+  assert.deepEqual(c.items[0].blocks[0], { type: 'thinking', text: '', startedAt: 50_000 });
+  clockMs += 5300;
+  applyRecord({ type: 'message_update', assistantMessageEvent: { type: 'thinking_end', contentIndex: 0, content: 'hmm' } });
+  assert.deepEqual(c.items[0].blocks[0], { type: 'thinking', text: '', startedAt: 50_000, ms: 9300 });
+  applyRecord({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'hmm' }, { type: 'text', text: 'Done.' }] } });
+  assert.deepEqual(c.items[0].blocks, [{ type: 'thinking', text: '', startedAt: 50_000, ms: 9300 }, { type: 'text', text: 'Done.' }]);
+  applyRecord({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'bash', args: { command: 'ls' } });
+  applyRecord({ type: 'tool_execution_end', toolCallId: 't1', isError: false, durationMs: 4600, result: { content: [] } });
+  assert.equal(c.tools.get('t1').ms, 4600);
+  // An end record without a time leaves none.
+  applyRecord({ type: 'tool_execution_start', toolCallId: 't2', toolName: 'bash', args: { command: 'ls' } });
+  applyRecord({ type: 'tool_execution_end', toolCallId: 't2', isError: false, result: { content: [] } });
+  assert.equal(c.tools.get('t2').ms, undefined);
+});
+
+test('an agent message with a thought draws a compact thinking row before its text; one without draws as before', (t) => {
+  fakeDom();
+  t.after(() => { delete globalThis.document; delete globalThis.Node; });
+  const row = renderItem({ kind: 'assistant', streaming: false, error: null, blocks: [{ type: 'thinking', text: '', ms: 9300 }, { type: 'text', text: 'Hi' }] });
+  const think = all(row).find((n) => n.className === 'think');
+  assert.ok(think, 'a thinking row');
+  assert.match(think.textContent, /^Thought9\.3s$/);
+  // Its text is not on the phone, so the row opens nothing.
+  assert.equal(byTag(row, 'BUTTON').length, 0);
+  assert.match(row.textContent, /Hi$/);
+  const live = renderItem({ kind: 'assistant', streaming: true, error: null, blocks: [{ type: 'thinking', text: '', startedAt: 1 }] });
+  assert.equal(all(live).find((n) => n.className === 'think live')?.textContent, 'Thinking…');
+  // A thought alone still shows; no thought and no text, nothing.
+  assert.equal(renderItem({ kind: 'assistant', streaming: false, error: null, blocks: [] }).hidden, true);
+  assert.equal(renderItem({ kind: 'assistant', streaming: false, error: null, blocks: [{ type: 'text', text: 'Plain' }] }).className, 'say');
+});
+
+test('a tool row shows its kind’s icon, a subagent’s agent as a tag, and its time, and still opens in place', (t) => {
+  fakeDom();
+  t.after(() => { delete globalThis.document; delete globalThis.Node; });
+  const row = renderItem({ kind: 'tool', id: 's1', name: 'subagent_run', status: 'done', output: 'Started', ms: 172_000, args: { agent: 'gentle-ai-verify', prompt: 'Verify T2\nmore' } });
+  const [button] = byTag(row, 'BUTTON');
+  assert.equal(all(button).find((n) => n.tagName === 'USE')?.getAttribute('href'), '#i-agents');
+  assert.equal(all(button).find((n) => n.className === 'tag')?.textContent, 'gentle-ai-verify');
+  assert.equal(all(button).find((n) => n.className === 'dur')?.textContent, '2m52s');
+  assert.match(button.textContent, /Subagent run.*gentle-ai-verify.*Verify T2.*Started.*2m52s/);
+  button.click();
+  assert.equal(button.getAttribute('aria-expanded'), 'true');
+});
+
+test('the look keeps its floors: 44 px touch targets, 16 px text fields, and a shell that rides the keyboard', () => {
+  for (const target of ['.iconbtn', '.chip-btn', '.round', '.wschip', '.tool-line', '.thinking .stop', '.todo-pill']) {
+    assert.match(rule(target), /min-height: 44px|height: 44px/, target);
+  }
+  assert.match(rule('.composer textarea'), /font-size: var\(--title-size\)/);
+  // The composer card is laid out in the shell, which the keyboard sizes.
+  assert.match(rule('.app'), /top: var\(--app-top, 0px\)/);
+  assert.match(rule('.app'), /height: var\(--app-height, 100dvh\)/);
+  assert.doesNotMatch(rule('.composer'), /position: (fixed|absolute)/);
+  assert.match(rule('.composer'), /flex: none/);
+});
+
+test('the backdrop is drawn in the page, still, and reaches nothing outside it', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const backdrop = /<div class="backdrop" aria-hidden="true">([\s\S]*?)<\/div>/.exec(html)?.[1] || '';
+  assert.match(backdrop, /<svg[^>]*>[\s\S]*<\/svg>/);
+  // It refers to nothing but its own gradients.
+  assert.doesNotMatch(backdrop, /<(script|image|animate|set|use)\b|href=|url\((?!#bd-)/);
+  assert.doesNotMatch(rule('.backdrop'), /animation|transition/);
+  assert.match(rule('.backdrop'), /pointer-events: none/);
 });
