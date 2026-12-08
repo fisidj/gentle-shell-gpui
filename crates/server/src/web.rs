@@ -74,7 +74,7 @@ static LARGE_READING: AtomicUsize = AtomicUsize::new(0);
 /// the few changes the composer offers (cancel a subagent or a job, refresh
 /// the subscription usage, apply a profile). Settings, telemetry, sessions
 /// and credentials stay with the computer.
-const DESKTOP_METHODS: [&str; 14] = [
+const DESKTOP_METHODS: [&str; 16] = [
     "get_subscription_usage",
     "refresh_subscription_usage",
     "get_usage_stats",
@@ -89,6 +89,8 @@ const DESKTOP_METHODS: [&str; 14] = [
     "apply_profile",
     "get_profile_binding",
     "get_status",
+    "get_permission_mode",
+    "get_review_mode",
 ];
 
 /// The most headers a request may have.
@@ -1340,6 +1342,8 @@ mod tests {
             "cancel_job",
             "get_subscription_usage",
             "get_profile_binding",
+            "get_permission_mode",
+            "get_review_mode",
         ] {
             assert_eq!(desktop_allowed(method, &json!({})), Ok(()), "{method}");
         }
@@ -1357,6 +1361,11 @@ mod tests {
             ("reload_credentials", json!({})),
             ("switch_session", json!({})),
             ("clear_profile_binding", json!({})),
+            ("set_permission_mode", json!({"mode": "yolo"})),
+            (
+                "set_review_mode",
+                json!({"enabled": false, "scope": "clone"}),
+            ),
             ("get_config", json!({"store": "settings"})),
             ("get_config", json!({})),
             (

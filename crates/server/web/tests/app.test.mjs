@@ -11,7 +11,9 @@ import {
   groupOf,
   joinPath,
   parentPath,
+  permissionMode,
   renderItem,
+  reviewMode,
   routeParts,
   testSummary,
   toolLine,
@@ -206,6 +208,37 @@ test('currentModel takes the model the agent last reported, else the snapshot’
   assert.equal(currentModel(null, { isStreaming: false }), null);
   assert.equal(currentModel(null, null), null);
   assert.equal(currentModel(undefined, undefined), null);
+});
+
+test('permissionMode names each permission mode as the desktop app does, and nothing for an unknown mode or no answer', () => {
+  // `get_permission_mode` answers the session's mode and the default.
+  assert.equal(permissionMode({ mode: 'normal', default_mode: 'normal' }), 'Normal');
+  assert.equal(permissionMode({ mode: 'auto', default_mode: 'normal' }), 'Auto');
+  assert.equal(permissionMode({ mode: 'yolo', default_mode: 'normal' }), 'YOLO');
+  assert.equal(permissionMode({ mode: 'super-yolo', default_mode: 'auto' }), 'Super YOLO');
+  // A mode the desktop app does not name either.
+  assert.equal(permissionMode({ mode: 'turbo', default_mode: 'normal' }), null);
+  assert.equal(permissionMode({ mode: 'constructor', default_mode: 'normal' }), null);
+  assert.equal(permissionMode({ mode: 7, default_mode: 'normal' }), null);
+  // A missing answer, or none because the read failed.
+  assert.equal(permissionMode({}), null);
+  assert.equal(permissionMode(null), null);
+  assert.equal(permissionMode(undefined), null);
+});
+
+test('reviewMode names the review switch in effect as the desktop app does, and nothing for an unknown value or no answer', () => {
+  // `get_review_mode` answers what is in effect, what decided it and both settings.
+  assert.equal(reviewMode({ effective: 'enabled', source: 'default', scopes: { global: 'unset', clone: 'unset' } }), 'On');
+  assert.equal(reviewMode({ effective: 'disabled', source: 'global', scopes: { global: 'disabled', clone: 'unset' } }), 'Off');
+  // Gentle Shell could not read it: said so, nothing assumed.
+  assert.equal(reviewMode({ effective: 'unknown', source: 'unknown', scopes: { global: 'unknown', clone: 'unknown' } }), 'Unknown');
+  // A value the desktop app does not name either.
+  assert.equal(reviewMode({ effective: 'maybe', source: 'default' }), null);
+  assert.equal(reviewMode({ effective: 'constructor', source: 'default' }), null);
+  // A missing answer, or none because the read failed.
+  assert.equal(reviewMode({}), null);
+  assert.equal(reviewMode(null), null);
+  assert.equal(reviewMode(undefined), null);
 });
 
 // The declarations of the stylesheet's rule for exactly `selector`.

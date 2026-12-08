@@ -702,6 +702,25 @@ export function currentModel(barModel, state) {
   return barModel || state?.model || null;
 }
 
+// The desktop app's names for the session's permission mode
+// (`get_permission_mode` answers `{ mode, default_mode }`) and for the review
+// switch in effect (`get_review_mode` answers `{ effective, source, scopes }`;
+// `unknown` is a read Gentle Shell could not make).
+const PERMISSION_MODES = new Map([['normal', 'Normal'], ['auto', 'Auto'], ['yolo', 'YOLO'], ['super-yolo', 'Super YOLO']]);
+const REVIEW_MODES = new Map([['enabled', 'On'], ['disabled', 'Off'], ['unknown', 'Unknown']]);
+
+// The session's permission mode as the desktop app names it; none for a mode
+// it doesn't name, or no answer.
+export function permissionMode(answer) {
+  return PERMISSION_MODES.get(answer?.mode) ?? null;
+}
+
+// The review switch in effect as the desktop app names it; none for a value
+// it doesn't name, or no answer.
+export function reviewMode(answer) {
+  return REVIEW_MODES.get(answer?.effective) ?? null;
+}
+
 function diffList(rows, label) {
   return h('ul', { class: 'diff', 'aria-label': label },
     rows.map((r) => h('li', { class: r.kind }, h('span', { class: 'ln' }, r.num), h('span', { class: 'sg' }, r.sign), h('span', {}, r.text))));
@@ -1208,7 +1227,7 @@ function conversation(machineId, sessionId) {
   // The composer bar: what the agent runs with, and what the session's
   // Gentle Shell extension reports (null: not asked yet; `desktop` false:
   // the session has no extension that answers).
-  const bar = { model: null, thinking: null, levels: null, percent: null, stats: null, agents: null, jobs: null, changes: null, profiles: null, profile: null };
+  const bar = { model: null, thinking: null, levels: null, percent: null, stats: null, agents: null, jobs: null, changes: null, profiles: null, profile: null, permission: null, review: null };
   const images = []; // {type, mimeType, data, url} waiting to be sent
   const rctx = {
     get surfaces() { return c.surfaces; },
@@ -1603,6 +1622,12 @@ function conversation(machineId, sessionId) {
     // A failed read keeps the profile last shown, the default one if none.
     const binding = await read('get_profile_binding');
     if (binding !== undefined || !bar.profile) bar.profile = boundProfile(binding, bar.profiles);
+    // The modes the session sheet shows. An extension too old for them
+    // refuses both, and the sheet shows neither.
+    const permission = await read('get_permission_mode');
+    if (permission !== undefined) bar.permission = permissionMode(permission);
+    const review = await read('get_review_mode');
+    if (review !== undefined) bar.review = reviewMode(review);
     desktopBusy = false;
     drawBar();
     if (desktopAgain) {
@@ -1685,7 +1710,8 @@ function conversation(machineId, sessionId) {
         row('Cache read', count(tokens.cacheRead)), row('Cache write', count(tokens.cacheWrite)),
         row('Cost', money(st.cost)),
         row('Messages', st.totalMessages != null ? count(st.totalMessages) : ''),
-        row('Tool calls', st.toolCalls != null ? count(st.toolCalls) : '')),
+        row('Tool calls', st.toolCalls != null ? count(st.toolCalls) : ''),
+        row('Permission mode', bar.permission), row('Review mode', bar.review)),
       h('button', { class: 'btn sec', type: 'button', onclick: async (e) => {
         e.currentTarget.disabled = true;
         e.currentTarget.textContent = 'Compacting…';

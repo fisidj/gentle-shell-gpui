@@ -11,7 +11,7 @@ const js = readFileSync(new URL('../app.js', import.meta.url), 'utf8')
   .replace(/^if \(globalThis\.document\) boot\(\);\s*$/m, '');
 
 // Just enough of a DOM for the conversation screen: a tree, text, attributes,
-// and whether a node is still on the page.
+// taps, focus, and whether a node is still on the page.
 class FakeText {
   constructor(text) { this.text = text; this.parent = null; }
   get textContent() { return this.text; }
@@ -28,7 +28,9 @@ class FakeElement {
   set textContent(v) { this.replaceChildren(new FakeText(String(v))); }
   get textContent() { return this.children.map((c) => c.textContent).join(''); }
   setAttribute(k, v) { this.attrs[k] = v; }
-  addEventListener() {}
+  addEventListener(type, fn) { ((this.listeners ||= {})[type] ||= []).push(fn); }
+  click() { for (const fn of this.listeners?.click || []) fn({ type: 'click', currentTarget: this, target: this }); }
+  focus() {}
   querySelector() { return null; }
   get scrollHeight() { return 0; }
   find(pred) { for (const c of this.children) { if (!(c instanceof FakeElement)) continue; if (pred(c)) return c; const r = c.find(pred); if (r) return r; } return null; }
@@ -39,8 +41,10 @@ const MODELS = {
   mythos: { provider: 'anthropic', id: 'claude-mythos-5-2', name: 'Claude Mythos 5.2' },
 };
 
-// A conversation on session `s` of machine `m`; the host runs `host.model`
-// and answers `host.binding` for the session's profile.
+// A conversation on session `s` of machine `m`; the host runs `host.model`,
+// answers `host.binding` for the session's profile, and `host.permission` and
+// `host.review` for its modes (refused, as by a Gentle Shell too old for
+// them, while either is not set).
 function page(host) {
   const root = new FakeElement('html');
   const app = new FakeElement('div');
@@ -50,6 +54,8 @@ function page(host) {
   const document = {
     title: 'Gentle Shell', activeElement: null,
     getElementById: (id) => (id === 'screen' ? screen : id === 'banner' ? app.children[1] : null),
+    querySelector: (selector) => (selector === '.app' ? app : null),
+    addEventListener() {}, removeEventListener() {},
   };
   const append = (el, children) => { for (const c of [children].flat(Infinity)) if (c != null && c !== false) el.append(c instanceof FakeElement ? c : String(c)); };
   const h = (tag, attrs, ...children) => {
@@ -77,24 +83,40 @@ function page(host) {
   const t = context.__t;
   t.state.machines = [{ id: 'm', name: 'pc', status: 'connected', sessions: [{ id: 's', title: 'T', cwd: '/w', state: 'idle' }] }];
   let handlers;
+  const asked = [];
   t.setStream((url, hs) => { handlers = hs; return { close() {}, revive() {} }; });
   t.setRequest(async (url, body) => {
     if (url === 'api/command') {
       if (body.command.type === 'get_state') { await host.hold; return { data: { model: host.model, thinkingLevel: 'high' } }; }
       return { data: {} };
     }
+    asked.push(body.method);
     const answers = {
       list_subagents: { agents: [] }, list_jobs: { jobs: [] }, get_changes: { files: [], roots: [] },
       get_config: { value: { active: 'Clau-Normal', profiles: { 'Clau-Normal': {}, 'Clau-Experto': {} } } },
       get_profile_binding: host.binding,
+      get_permission_mode: host.permission,
+      get_review_mode: host.review,
     };
+    // The extension's answer to a method it does not offer.
+    if (body.method.endsWith('_mode') && answers[body.method] === undefined) {
+      return { ok: false, error: { code: 'unsupported_method', message: `${body.method} is not supported` } };
+    }
     return { ok: true, data: answers[body.method] ?? null };
   });
   const view = t.conversation('m', 's');
   const settle = async () => { for (let i = 0; i < 50; i++) { await new Promise((r) => setImmediate(r)); while (frames.length) frames.shift()(); } };
-  const chip = (label) => screen.find((e) => e.className.startsWith('chip-btn') && String(e.attrs['aria-label']).startsWith(label))?.textContent;
+  const chipButton = (label) => screen.find((e) => e.className.startsWith('chip-btn') && String(e.attrs['aria-label']).startsWith(label));
+  const chip = (label) => chipButton(label)?.textContent;
+  // Tap the chip labelled `label` and let its sheet open.
+  const open = async (label) => { chipButton(label).click(); await settle(); };
+  const sheet = (title) => app.find((e) => e.attrs.role === 'dialog' && e.attrs['aria-label'] === title);
+  // The value of the open sheet's row named `label`, if it has one.
+  const row = (label) => app.find((e) => e.className === 'kv' && e.children[0]?.textContent === label)?.children[1]?.textContent;
+  // Every error the page shows.
+  const errors = () => { const found = []; app.find((e) => { if (e.className === 'err' && e.textContent) found.push(e.textContent); return false; }); return found; };
   return {
-    document, view, screen, settle, chip,
+    document, view, screen, settle, chip, open, sheet, row, errors, asked,
     snapshot: (snap) => handlers.snapshot(snap),
     record: (r) => handlers.record(r),
     where: () => screen.find((e) => e.className === 'where').textContent,
@@ -125,4 +147,56 @@ test('a model read that lands after the screen is left gives the page no title b
   release();
   await p.settle();
   assert.equal(p.document.title, 'Gentle Shell');
+});
+
+test('the session sheet shows the session’s permission mode and review mode as the desktop app names them', async () => {
+  const host = {
+    model: MODELS.mythos,
+    binding: { kind: 'inherited', profile: null, origin: null },
+    permission: { mode: 'super-yolo', default_mode: 'normal' },
+    review: { effective: 'disabled', source: 'global', scopes: { global: 'disabled', clone: 'unset' } },
+  };
+  const p = page(host);
+  p.snapshot({ state: { model: MODELS.opus }, messages: [] });
+  await p.settle();
+  await p.open('Context used');
+  assert.ok(p.sheet('Session'), 'the session sheet is open');
+  assert.equal(p.row('Permission mode'), 'Super YOLO');
+  assert.equal(p.row('Review mode'), 'Off');
+});
+
+test('a Gentle Shell too old to answer the mode reads leaves the session sheet without modes and shows no error', async () => {
+  const host = { model: MODELS.mythos, binding: { kind: 'inherited', profile: null, origin: null } };
+  const p = page(host);
+  p.snapshot({ state: { model: MODELS.opus }, messages: [] });
+  await p.settle();
+  assert.deepEqual(p.asked.filter((m) => m.endsWith('_mode')), ['get_permission_mode', 'get_review_mode']);
+  await p.open('Context used');
+  assert.ok(p.sheet('Session'), 'the session sheet is open');
+  assert.equal(p.row('Permission mode'), undefined);
+  assert.equal(p.row('Review mode'), undefined);
+  assert.deepEqual(p.errors(), []);
+});
+
+test('a mode read that fails keeps the modes last shown', async () => {
+  const host = {
+    model: MODELS.mythos,
+    binding: { kind: 'inherited', profile: null, origin: null },
+    permission: { mode: 'yolo', default_mode: 'normal' },
+    review: { effective: 'enabled', source: 'default', scopes: { global: 'unset', clone: 'unset' } },
+  };
+  const p = page(host);
+  p.snapshot({ state: { model: MODELS.opus }, messages: [] });
+  await p.settle();
+  // Both reads fail from now on; the turn's end reads them again.
+  delete host.permission;
+  delete host.review;
+  p.record({ type: 'agent_settled' });
+  await p.settle();
+  assert.equal(p.asked.filter((m) => m === 'get_permission_mode').length, 2);
+  assert.equal(p.asked.filter((m) => m === 'get_review_mode').length, 2);
+  await p.open('Context used');
+  assert.equal(p.row('Permission mode'), 'YOLO');
+  assert.equal(p.row('Review mode'), 'On');
+  assert.deepEqual(p.errors(), []);
 });
