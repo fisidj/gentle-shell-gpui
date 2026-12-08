@@ -74,7 +74,7 @@ static LARGE_READING: AtomicUsize = AtomicUsize::new(0);
 /// the few changes the composer offers (cancel a subagent or a job, refresh
 /// the subscription usage, apply a profile). Settings, telemetry, sessions
 /// and credentials stay with the computer.
-const DESKTOP_METHODS: [&str; 16] = [
+const DESKTOP_METHODS: [&str; 18] = [
     "get_subscription_usage",
     "refresh_subscription_usage",
     "get_usage_stats",
@@ -91,6 +91,8 @@ const DESKTOP_METHODS: [&str; 16] = [
     "get_status",
     "get_permission_mode",
     "get_review_mode",
+    "get_subagent_thread",
+    "list_agent_definitions",
 ];
 
 /// The most headers a request may have.
@@ -911,7 +913,8 @@ fn push_change(auth: &Auth, request: &Request) -> Answer {
 }
 
 /// `POST /api/desktop`: one of [`DESKTOP_METHODS`] for a session, answered
-/// with the extension's answer. `get_config` reads the profiles only.
+/// with the extension's answer. `get_config` reads the profiles only, and
+/// `get_subagent_thread` a subagent by its id alone.
 fn desktop(hub: &Hub, request: &Request) -> Answer {
     let body = body(request)?;
     let (machine, session) = (text(&body, "machine")?, text(&body, "session")?);
@@ -942,6 +945,21 @@ fn desktop_allowed(method: &str, params: &Value) -> Result<(), (u16, String)> {
             403,
             "the phone applies a profile to its session only".into(),
         ));
+    }
+    // A thread is read by the subagent's id alone, as `list_subagents` names
+    // it: no paging, no other key, and no id shaped like a path, so the
+    // session's extension is asked for one of its subagents and nothing else.
+    if method == "get_subagent_thread" {
+        let id_only = params.as_object().is_some_and(|keys| keys.len() == 1)
+            && params["id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && !id.contains(['/', '\\']));
+        if !id_only {
+            return Err((
+                403,
+                "the phone reads a subagent's thread by its id only".into(),
+            ));
+        }
     }
     Ok(())
 }
@@ -1344,9 +1362,15 @@ mod tests {
             "get_profile_binding",
             "get_permission_mode",
             "get_review_mode",
+            "list_agent_definitions",
         ] {
             assert_eq!(desktop_allowed(method, &json!({})), Ok(()), "{method}");
         }
+        // A subagent's thread, by its id alone.
+        assert_eq!(
+            desktop_allowed("get_subagent_thread", &json!({"id": "m3a1-worker"})),
+            Ok(())
+        );
         assert_eq!(
             desktop_allowed("apply_profile", &json!({"profile": "x", "mode": "session"})),
             Ok(())
@@ -1373,6 +1397,31 @@ mod tests {
                 json!({"profile": "deep", "mode": "default"}),
             ),
             ("apply_profile", json!({"profile": "deep"})),
+            // No id, an id that is not one, paging, any other key, or an id
+            // shaped like a path.
+            ("get_subagent_thread", json!(null)),
+            ("get_subagent_thread", json!({})),
+            ("get_subagent_thread", json!({"id": ""})),
+            ("get_subagent_thread", json!({"id": 7})),
+            ("get_subagent_thread", json!({"id": null})),
+            ("get_subagent_thread", json!({"id": ["m3a1-worker"]})),
+            (
+                "get_subagent_thread",
+                json!({"id": "m3a1-worker", "sinceVersion": 41}),
+            ),
+            (
+                "get_subagent_thread",
+                json!({"id": "m3a1-worker", "session": "another"}),
+            ),
+            (
+                "get_subagent_thread",
+                json!({"id": "m3a1-worker", "path": "/home/me/.pi/agent/sessions/s.jsonl"}),
+            ),
+            ("get_subagent_thread", json!({"id": "../sessions/s.jsonl"})),
+            (
+                "get_subagent_thread",
+                json!({"id": "C:\\Users\\me\\.pi\\s.jsonl"}),
+            ),
         ] {
             assert_eq!(
                 desktop_allowed(method, &params).map_err(|(status, _)| status),

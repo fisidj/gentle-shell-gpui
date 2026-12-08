@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  agentDefinitions,
   ago,
   appBox,
   boundProfile,
@@ -15,6 +16,7 @@ import {
   renderItem,
   reviewMode,
   routeParts,
+  subagentThread,
   testSummary,
   toolLine,
   toolResult,
@@ -239,6 +241,92 @@ test('reviewMode names the review switch in effect as the desktop app does, and 
   assert.equal(reviewMode({}), null);
   assert.equal(reviewMode(null), null);
   assert.equal(reviewMode(undefined), null);
+});
+
+test('subagentThread turns a subagent’s thread into the messages, tool calls and notices the conversation draws', () => {
+  // `get_subagent_thread` answers its items oldest first.
+  const shown = subagentThread({
+    id: 'm3a1-worker',
+    version: 57,
+    items: [
+      { kind: 'text', text: 'Mapping the repository layout.' },
+      { kind: 'tool', name: 'read', args: '{"path":"README.md"}', running: false, isError: false, output: '# Project…' },
+      { kind: 'note', text: 'retrying (2/3)' },
+      { kind: 'thinking', text: 'Considering the layout' },
+      { kind: 'tool', name: 'bash', args: '{"command":"cargo test"}', running: true, isError: false, output: '' },
+      { kind: 'tool', name: 'bash', args: '{"command":"cargo te…', running: false, isError: true, output: 'exit code 101' },
+      { kind: 'text', text: 'Done: **3** files.' },
+    ],
+    dropped: 0,
+    truncated: false,
+  });
+  assert.deepEqual(shown, {
+    items: [
+      { kind: 'assistant', blocks: [{ type: 'text', text: 'Mapping the repository layout.' }], streaming: false, error: null },
+      { kind: 'tool', id: 'thread-m3a1-worker-1', name: 'read', args: { path: 'README.md' }, status: 'done', output: '# Project…', details: null },
+      { kind: 'notice', text: 'retrying (2/3)' },
+      // Its thinking is left out, as the conversation leaves out the agent’s.
+      { kind: 'tool', id: 'thread-m3a1-worker-4', name: 'bash', args: { command: 'cargo test' }, status: 'running', output: '', details: null },
+      // Arguments cut short are no longer JSON: shown as they came.
+      { kind: 'tool', id: 'thread-m3a1-worker-5', name: 'bash', args: { args: '{"command":"cargo te…' }, status: 'failed', output: 'exit code 101', details: null },
+      { kind: 'assistant', blocks: [{ type: 'text', text: 'Done: **3** files.' }], streaming: false, error: null },
+    ],
+    earlier: '',
+  });
+});
+
+test('subagentThread says what the thread’s window leaves out and keeps at most its last 40 items', () => {
+  const thread = (extra) => ({ id: 'w', version: 1, items: [{ kind: 'note', text: 'n' }], dropped: 0, truncated: false, ...extra });
+  assert.equal(subagentThread(thread({ dropped: 3 })).earlier, '… 3 earlier items dropped');
+  assert.equal(subagentThread(thread({ dropped: 1 })).earlier, '… 1 earlier item dropped');
+  assert.equal(subagentThread(thread({ truncated: true })).earlier, '… earlier items not shown');
+  const long = subagentThread(thread({ items: Array.from({ length: 45 }, (_, i) => ({ kind: 'note', text: `step ${i}` })) }));
+  assert.equal(long.items.length, 40);
+  assert.deepEqual(long.items[0], { kind: 'notice', text: 'step 5' });
+  assert.equal(long.earlier, '… earlier items not shown');
+});
+
+test('subagentThread draws an empty thread as no items, and nothing for a malformed or missing answer', () => {
+  assert.deepEqual(subagentThread({ id: 'w', version: 3, items: [], dropped: 0, truncated: false }), { items: [], earlier: '' });
+  // Items of a kind it does not know, or without their fields, are left out.
+  assert.deepEqual(subagentThread({ id: 'w', version: 3, items: [{ kind: 'image', text: 'x' }, { kind: 'tool' }, { kind: 'text' }, null], dropped: 0, truncated: false }), { items: [], earlier: '' });
+  assert.equal(subagentThread({ id: 'w', version: 3, items: 'none' }), null);
+  assert.equal(subagentThread({}), null);
+  assert.equal(subagentThread('thread'), null);
+  assert.equal(subagentThread(null), null);
+  assert.equal(subagentThread(undefined), null);
+});
+
+test('agentDefinitions lists each defined agent with its description, model and effort when it declares them', () => {
+  // `list_agent_definitions` answers the definitions sorted by name.
+  const answer = {
+    agents: [
+      { name: 'explore', description: 'Global explorer.', scope: 'global', model: 'openai-codex/gpt-5.6-terra', thinking: 'high', mode: null, tools: ['read', 'grep'], toolsTruncated: false },
+      { name: 'reviewer', description: 'Reads diffs.', scope: 'global', source: 'builtin', model: 'anthropic/claude-luna', thinking: null, mode: null, tools: [], toolsTruncated: false },
+      { name: 'tester', description: null, scope: 'project', model: null, thinking: 'low', mode: null, tools: [], toolsTruncated: false },
+      { name: 'worker', description: null, scope: 'project', model: null, thinking: null, mode: 'background', tools: [], toolsTruncated: false },
+    ],
+    truncated: false,
+    problems: { invalid: 1, notices: 0 },
+    subagentDefaults: { model: 'anthropic/claude-luna', thinking: null, mode: 'background' },
+    defaultOrchestrator: { status: 'set', model: 'openai-codex/gpt-5.6-terra', thinking: 'medium' },
+  };
+  assert.deepEqual(agentDefinitions(answer), [
+    { name: 'explore', description: 'Global explorer.', meta: 'openai-codex/gpt-5.6-terra · high' },
+    { name: 'reviewer', description: 'Reads diffs.', meta: 'anthropic/claude-luna' },
+    { name: 'tester', description: '', meta: 'low' },
+    { name: 'worker', description: '', meta: '' },
+  ]);
+});
+
+test('agentDefinitions answers no agents when none is defined, and nothing for a malformed or missing answer', () => {
+  assert.deepEqual(agentDefinitions({ agents: [], truncated: false, problems: { invalid: 0, notices: 0 } }), []);
+  // A definition without a name is left out.
+  assert.deepEqual(agentDefinitions({ agents: [{ description: 'nameless' }, { name: '' }, null] }), []);
+  assert.equal(agentDefinitions({ agents: 'explore' }), null);
+  assert.equal(agentDefinitions({}), null);
+  assert.equal(agentDefinitions(null), null);
+  assert.equal(agentDefinitions(undefined), null);
 });
 
 // The declarations of the stylesheet's rule for exactly `selector`.

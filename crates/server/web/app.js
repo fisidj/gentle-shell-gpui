@@ -244,10 +244,11 @@ async function request(url, body) {
 }
 
 // A Desktop request (`method`, `params`) to Gentle Shell's extension in a
-// session: its `data`, or the extension's refusal as the error.
+// session: its `data`, or the extension's refusal as the error, with the
+// refusal's `code` on it.
 async function desktop(machine, session, method, params = {}) {
   const answer = await request('api/desktop', { machine, session, method, params });
-  if (answer?.ok === false) throw new Error(answer.error?.message || answer.error?.code || `${method} failed`);
+  if (answer?.ok === false) throw Object.assign(new Error(answer.error?.message || answer.error?.code || `${method} failed`), { code: answer.error?.code });
   return answer?.data ?? null;
 }
 
@@ -719,6 +720,59 @@ export function permissionMode(answer) {
 // it doesn't name, or no answer.
 export function reviewMode(answer) {
   return REVIEW_MODES.get(answer?.effective) ?? null;
+}
+
+// The most items of a subagent's thread drawn: the window Gentle Shell sends.
+const THREAD_ITEMS = 40;
+
+// A subagent's thread as the conversation draws it, and a line for what its
+// window leaves out; none for a malformed or missing answer.
+// `get_subagent_thread` answers `{ id, version, items, dropped, truncated }`,
+// items oldest first: `text` (what it said, markdown), `note` (a notice such
+// as `retrying (2/3)`), `tool` (`name`, `args` JSON-encoded and cut at 500
+// characters, `running`, `isError`, `output`), and `thinking`, left out as
+// the conversation leaves out the agent's own.
+export function subagentThread(answer) {
+  if (!Array.isArray(answer?.items)) return null;
+  const id = typeof answer.id === 'string' ? answer.id : '';
+  const args = (text) => {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch { /* cut short: shown as it came */ }
+    return typeof text === 'string' && text ? { args: text } : {};
+  };
+  const items = answer.items.slice(-THREAD_ITEMS).flatMap((x, ix) => {
+    if (x?.kind === 'text' && typeof x.text === 'string') return [{ kind: 'assistant', blocks: [{ type: 'text', text: x.text }], streaming: false, error: null }];
+    if (x?.kind === 'note' && typeof x.text === 'string') return [{ kind: 'notice', text: x.text }];
+    if (x?.kind === 'tool' && typeof x.name === 'string') {
+      return [{
+        kind: 'tool', id: `thread-${id}-${ix}`, name: x.name, args: args(x.args),
+        status: x.running ? 'running' : x.isError ? 'failed' : 'done',
+        output: typeof x.output === 'string' ? x.output : '', details: null,
+      }];
+    }
+    return [];
+  });
+  const dropped = Number.isSafeInteger(answer.dropped) && answer.dropped > 0 ? answer.dropped : 0;
+  let earlier = '';
+  if (dropped) earlier = `… ${plural(dropped, 'earlier item')} dropped`;
+  else if (answer.truncated === true || answer.items.length > THREAD_ITEMS) earlier = '… earlier items not shown';
+  return { items, earlier };
+}
+
+// The agents defined for the session, each with its name, its description
+// and the model and effort it declares (`list_agent_definitions` answers
+// `{ agents: [{ name, description, model, thinking, … }], … }`, sorted by
+// name); none for a malformed or missing answer.
+export function agentDefinitions(answer) {
+  if (!Array.isArray(answer?.agents)) return null;
+  const text = (v) => (typeof v === 'string' ? v : '');
+  return answer.agents.filter((a) => text(a?.name)).map((a) => ({
+    name: a.name,
+    description: text(a.description),
+    meta: [a.model, a.thinking].filter(text).join(' · '),
+  }));
 }
 
 function diffList(rows, label) {
@@ -1228,6 +1282,9 @@ function conversation(machineId, sessionId) {
   // Gentle Shell extension reports (null: not asked yet; `desktop` false:
   // the session has no extension that answers).
   const bar = { model: null, thinking: null, levels: null, percent: null, stats: null, agents: null, jobs: null, changes: null, profiles: null, profile: null, permission: null, review: null };
+  // Whether a subagent's thread may be read: not once the session's
+  // extension refused `get_subagent_thread` as a method it doesn't offer.
+  let threadsOffered = true;
   const images = []; // {type, mimeType, data, url} waiting to be sent
   const rctx = {
     get surfaces() { return c.surfaces; },
@@ -1768,13 +1825,56 @@ function conversation(machineId, sessionId) {
 
   async function showAgents() {
     const sheet = openSheet('Subagents', h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading…'));
+    // The agents defined for the session, read each time the sheet opens. A
+    // Gentle Shell too old to answer leaves the section out.
+    const defined = h('div', { class: 'defs' });
+    const definedHead = () => h('h3', { class: 'eyebrow' }, 'Defined agents');
+    ask('list_agent_definitions').then((answer) => {
+      const list = agentDefinitions(answer);
+      refill(defined, [definedHead(), !list ? h('p', { class: 'err' }, 'The defined agents could not be read.')
+        : list.length ? h('ul', { class: 'runs' }, list.map((d) => h('li', {},
+          h('b', {}, d.name),
+          d.description ? h('p', { class: 'd' }, d.description) : null,
+          d.meta ? h('p', { class: 'meta' }, d.meta) : null)))
+          : h('p', { class: 'hint' }, 'No agents defined for this session.')]);
+    }, (error) => {
+      if (error.code !== 'unsupported_method') refill(defined, [definedHead(), h('p', { class: 'err' }, error.message)]);
+    });
     const draw = async () => {
       try {
         const agents = (await ask('list_subagents'))?.agents || [];
         bar.agents = agents;
         drawBar();
-        refill(sheet.body, agents.length ? h('ul', { class: 'runs' }, agents.map((a) => {
+        refill(sheet.body, [agents.length ? h('ul', { class: 'runs' }, agents.map((a) => {
           const live = isLiveAgent(a);
+          // Its thread, read each time it is opened; a read that fails keeps
+          // the thread last drawn under the error.
+          const thread = h('div', { class: 'tool-detail', id: `thread-${a.id}`, hidden: true });
+          let drawn = null;
+          const threadButton = h('button', { class: 'btn sec small', type: 'button', 'aria-expanded': 'false', 'aria-controls': `thread-${a.id}`, onclick: async () => {
+            thread.hidden = !thread.hidden;
+            threadButton.setAttribute('aria-expanded', String(!thread.hidden));
+            if (thread.hidden) return;
+            if (!drawn) refill(thread, h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading the thread…'));
+            try {
+              const shown = subagentThread(await ask('get_subagent_thread', { id: a.id }));
+              if (!shown) throw new Error('This subagent’s thread could not be read.');
+              const expanded = new Set();
+              drawn = [
+                shown.earlier ? h('p', { class: 'line' }, shown.earlier) : null,
+                shown.items.length ? shown.items.map((item) => renderItem(item, expanded)) : h('p', { class: 'hint' }, 'This subagent has no activity yet.'),
+              ];
+              refill(thread, drawn);
+            } catch (error) {
+              // A Gentle Shell too old for threads: the sheet as it was.
+              if (error.code === 'unsupported_method') {
+                threadsOffered = false;
+                draw();
+                return;
+              }
+              refill(thread, [h('p', { class: 'err' }, error.message), drawn]);
+            }
+          } }, 'Thread');
           return h('li', { class: live ? 'live' : '' },
             h('div', { class: 'rh' }, h('b', {}, a.agent || a.id), h('span', { class: `st ${live ? 'wait' : a.status === 'failed' ? 'off' : 'on'}` }, a.status)),
             h('p', { class: 'd' }, [a.lastStep?.label || a.lastStep?.text || a.label, a.activeTool ? `running ${a.activeTool}` : ''].filter(Boolean).join(' · ')),
@@ -1787,8 +1887,9 @@ function conversation(machineId, sessionId) {
                 sheet.body.append(h('p', { class: 'err' }, error.message));
               }
               draw();
-            } }, 'Cancel') : null);
-        })) : h('p', { class: 'hint' }, 'No subagents in this session.'));
+            } }, 'Cancel') : null,
+            threadsOffered ? [threadButton, thread] : null);
+        })) : h('p', { class: 'hint' }, 'No subagents in this session.'), defined]);
       } catch (error) {
         refill(sheet.body, h('p', { class: 'err' }, error.message));
       }

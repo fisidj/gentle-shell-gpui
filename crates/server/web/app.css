@@ -511,6 +511,9 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .runs .meta, .meta { font-size: var(--meta-size); color: var(--muted) }
 .runs .acts { display: flex; gap: var(--gap) }
 .runs .btn { justify-self: start }
+.defs { display: grid; gap: var(--gap) }
+.defs:empty { display: none }
+.defs b, .defs .meta { overflow-wrap: anywhere }
 .st.wait { color: var(--warning) }
 .st.on { color: var(--success) }
 .st.off { color: var(--error) }

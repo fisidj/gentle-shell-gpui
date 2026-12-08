@@ -11,7 +11,7 @@ const js = readFileSync(new URL('../app.js', import.meta.url), 'utf8')
   .replace(/^if \(globalThis\.document\) boot\(\);\s*$/m, '');
 
 // Just enough of a DOM for the conversation screen: a tree, text, attributes,
-// taps, focus, and whether a node is still on the page.
+// taps, focus, hiding, removal, and whether a node is still on the page.
 class FakeText {
   constructor(text) { this.text = text; this.parent = null; }
   get textContent() { return this.text; }
@@ -28,6 +28,9 @@ class FakeElement {
   set textContent(v) { this.replaceChildren(new FakeText(String(v))); }
   get textContent() { return this.children.map((c) => c.textContent).join(''); }
   setAttribute(k, v) { this.attrs[k] = v; }
+  get hidden() { return 'hidden' in this.attrs; }
+  set hidden(on) { if (on) this.attrs.hidden = ''; else delete this.attrs.hidden; }
+  remove() { this.parent?._rm(this); }
   addEventListener(type, fn) { ((this.listeners ||= {})[type] ||= []).push(fn); }
   click() { for (const fn of this.listeners?.click || []) fn({ type: 'click', currentTarget: this, target: this }); }
   focus() {}
@@ -44,7 +47,10 @@ const MODELS = {
 // A conversation on session `s` of machine `m`; the host runs `host.model`,
 // answers `host.binding` for the session's profile, and `host.permission` and
 // `host.review` for its modes (refused, as by a Gentle Shell too old for
-// them, while either is not set).
+// them, while either is not set). Its subagents are `host.agents`, their
+// threads `host.threads` by id, and the agents defined `host.definitions`
+// (refused the same way while not set; an `Error` is a read the session
+// never answers).
 function page(host) {
   const root = new FakeElement('html');
   const app = new FakeElement('div');
@@ -73,7 +79,8 @@ function page(host) {
   // Stand-ins for app.js's imports (stripped above), then what the screen
   // asks of the page.
   const context = {
-    h, append, icon: () => new FakeElement('svg'), markdown: () => new FakeElement('div'), surface: () => null, snapshotOf: () => null,
+    h, append, icon: () => new FakeElement('svg'), surface: () => null, snapshotOf: () => null,
+    markdown: (text) => { const el = new FakeElement('div'); el.append(String(text)); return el; },
     eventMessage: () => '', kindName: () => '', diffBlock: () => new FakeElement('div'),
     document, requestAnimationFrame: (f) => frames.push(f), cancelAnimationFrame() {}, ResizeObserver: class { observe() {} disconnect() {} },
     setInterval: () => 1, clearInterval() {},
@@ -84,6 +91,7 @@ function page(host) {
   t.state.machines = [{ id: 'm', name: 'pc', status: 'connected', sessions: [{ id: 's', title: 'T', cwd: '/w', state: 'idle' }] }];
   let handlers;
   const asked = [];
+  const sent = []; // each Desktop request with its params, copied out of the page's realm
   t.setStream((url, hs) => { handlers = hs; return { close() {}, revive() {} }; });
   t.setRequest(async (url, body) => {
     if (url === 'api/command') {
@@ -91,18 +99,28 @@ function page(host) {
       return { data: {} };
     }
     asked.push(body.method);
+    sent.push({ method: body.method, params: structuredClone(body.params) });
     const answers = {
-      list_subagents: { agents: [] }, list_jobs: { jobs: [] }, get_changes: { files: [], roots: [] },
+      list_subagents: { agents: host.agents || [] }, list_jobs: { jobs: [] }, get_changes: { files: [], roots: [] },
       get_config: { value: { active: 'Clau-Normal', profiles: { 'Clau-Normal': {}, 'Clau-Experto': {} } } },
       get_profile_binding: host.binding,
       get_permission_mode: host.permission,
       get_review_mode: host.review,
+      list_agent_definitions: host.definitions,
+      get_subagent_thread: host.threads?.[body.params?.id],
     };
+    const answer = answers[body.method];
+    // The session never answers this read.
+    if (answer instanceof Error) throw answer;
     // The extension's answer to a method it does not offer.
-    if (body.method.endsWith('_mode') && answers[body.method] === undefined) {
+    const offered = !body.method.endsWith('_mode') && body.method !== 'list_agent_definitions' && (body.method !== 'get_subagent_thread' || host.threads);
+    if (!offered && answer === undefined) {
       return { ok: false, error: { code: 'unsupported_method', message: `${body.method} is not supported` } };
     }
-    return { ok: true, data: answers[body.method] ?? null };
+    if (body.method === 'get_subagent_thread' && answer === undefined) {
+      return { ok: false, error: { code: 'not_found', message: 'No such subagent' } };
+    }
+    return { ok: true, data: answer ?? null };
   });
   const view = t.conversation('m', 's');
   const settle = async () => { for (let i = 0; i < 50; i++) { await new Promise((r) => setImmediate(r)); while (frames.length) frames.shift()(); } };
@@ -115,8 +133,15 @@ function page(host) {
   const row = (label) => app.find((e) => e.className === 'kv' && e.children[0]?.textContent === label)?.children[1]?.textContent;
   // Every error the page shows.
   const errors = () => { const found = []; app.find((e) => { if (e.className === 'err' && e.textContent) found.push(e.textContent); return false; }); return found; };
+  // The open Subagents sheet's row for the subagent named `name`, a button
+  // reading `text` within `el`, and a tap on one that lets what it reads land.
+  const run = (name) => app.find((e) => e.tag === 'li' && e.children.some((c) => c.className === 'rh' && c.children[0]?.textContent === name));
+  const button = (el, text) => el.find((e) => e.tag === 'button' && e.textContent === text);
+  const tap = async (el) => { el.click(); await settle(); };
+  // The Subagents sheet's section of the agents defined for the session.
+  const defined = () => app.find((e) => e.className === 'defs');
   return {
-    document, view, screen, settle, chip, open, sheet, row, errors, asked,
+    document, view, screen, settle, chip, open, sheet, row, errors, asked, sent, run, button, tap, defined,
     snapshot: (snap) => handlers.snapshot(snap),
     record: (r) => handlers.record(r),
     where: () => screen.find((e) => e.className === 'where').textContent,
@@ -199,4 +224,160 @@ test('a mode read that fails keeps the modes last shown', async () => {
   assert.equal(p.row('Permission mode'), 'YOLO');
   assert.equal(p.row('Review mode'), 'On');
   assert.deepEqual(p.errors(), []);
+});
+
+// Two subagents, as `list_subagents` answers them: one still running, one done.
+const AGENTS = [
+  { id: 'a1', agent: 'gentle-ai-worker', status: 'running', model: 'anthropic/claude-opus-5-5', thinking: 'high', lastStep: 'running', turns: 3, toolCalls: 2, activeTool: 'bash', usage: { cost: 0.2 } },
+  { id: 'a2', agent: 'gentle-ai-explore', status: 'completed', model: null, thinking: null, lastStep: 'completed', turns: 1, toolCalls: 1, activeTool: null, usage: { cost: 0.01 } },
+];
+// The running one's thread, as `get_subagent_thread` answers it.
+const THREAD = {
+  id: 'a1',
+  version: 4,
+  items: [
+    { kind: 'text', text: 'Mapping the repository layout.' },
+    { kind: 'tool', name: 'read', args: '{"path":"crates/server/src/web.rs"}', running: false, isError: false, output: 'fn main() {}' },
+    { kind: 'note', text: 'retrying (2/3)' },
+    { kind: 'text', text: 'The allowlist lives in web.rs.' },
+  ],
+  dropped: 0,
+  truncated: false,
+};
+// The agents defined for the session, as `list_agent_definitions` answers them.
+const DEFINITIONS = {
+  agents: [
+    { name: 'explore', description: 'Global explorer.', scope: 'global', model: 'openai-codex/gpt-5.6-terra', thinking: 'high', mode: null, tools: ['read'], toolsTruncated: false },
+    { name: 'worker', description: null, scope: 'project', model: null, thinking: null, mode: 'background', tools: [], toolsTruncated: false },
+  ],
+  truncated: false,
+  problems: { invalid: 0, notices: 0 },
+  subagentDefaults: { model: null, thinking: null, mode: 'task' },
+  defaultOrchestrator: { status: 'unset' },
+};
+const INHERITED = { kind: 'inherited', profile: null, origin: null };
+
+test('opening a subagent in the Subagents sheet shows its thread and asks for that subagent’s thread only', async () => {
+  const host = { model: MODELS.mythos, binding: INHERITED, agents: AGENTS, threads: { a1: THREAD, a2: { ...THREAD, id: 'a2' } }, definitions: DEFINITIONS };
+  const p = page(host);
+  p.snapshot({ state: { model: MODELS.opus }, messages: [] });
+  await p.settle();
+  p.record({ type: 'agent_settled' });
+  await p.settle();
+  // The refresh passes read neither the threads nor the definitions.
+  assert.deepEqual(p.asked.filter((m) => m === 'get_subagent_thread' || m === 'list_agent_definitions'), []);
+  await p.open('Subagents');
+  assert.ok(p.sheet('Subagents'), 'the subagents sheet is open');
+  assert.deepEqual(p.asked.filter((m) => m === 'get_subagent_thread'), []);
+  const row = p.run('gentle-ai-worker');
+  await p.tap(p.button(row, 'Thread'));
+  assert.deepEqual(p.sent.filter((r) => r.method === 'get_subagent_thread'), [{ method: 'get_subagent_thread', params: { id: 'a1' } }]);
+  const thread = row.find((e) => e.className === 'tool-detail');
+  assert.equal(thread.hidden, false);
+  assert.match(thread.textContent, /Mapping the repository layout\./);
+  assert.match(thread.textContent, /Read.*web\.rs.*Read 1 line/);
+  assert.match(thread.textContent, /retrying \(2\/3\)/);
+  assert.match(thread.textContent, /The allowlist lives in web\.rs\./);
+  // The other subagent's thread stays closed, and Cancel stays on the running one.
+  const other = p.run('gentle-ai-explore').find((e) => e.className === 'tool-detail');
+  assert.equal(other.hidden, true);
+  assert.equal(other.children.length, 0);
+  assert.ok(p.button(row, 'Cancel'), 'Cancel stays');
+  assert.equal(p.button(p.run('gentle-ai-explore'), 'Cancel'), null);
+  assert.deepEqual(p.errors(), []);
+  // Tapped again, the thread folds away without another read.
+  await p.tap(p.button(row, 'Thread'));
+  assert.equal(thread.hidden, true);
+  assert.equal(p.asked.filter((m) => m === 'get_subagent_thread').length, 1);
+});
+
+test('the Subagents sheet lists the agents defined for the session with their description, model and effort', async () => {
+  const host = { model: MODELS.mythos, binding: INHERITED, agents: [], threads: {}, definitions: DEFINITIONS };
+  const p = page(host);
+  p.snapshot({ state: { model: MODELS.opus }, messages: [] });
+  await p.settle();
+  await p.open('Subagents');
+  assert.equal(p.asked.filter((m) => m === 'list_agent_definitions').length, 1);
+  assert.match(p.sheet('Subagents').textContent, /No subagents in this session\./);
+  const defined = p.defined();
+  assert.equal(defined.children[0].textContent, 'Defined agents');
+  const listed = defined.children[1].children.map((li) => li.children.map((c) => c.textContent));
+  assert.deepEqual(listed, [['explore', 'Global explorer.', 'openai-codex/gpt-5.6-terra · high'], ['worker']]);
+  assert.deepEqual(p.errors(), []);
+
+  // None defined: the section says so.
+  const none = page({ ...host, definitions: { ...DEFINITIONS, agents: [] } });
+  none.snapshot({ state: { model: MODELS.opus }, messages: [] });
+  await none.settle();
+  await none.open('Subagents');
+  assert.deepEqual(none.defined().children.map((c) => c.textContent), ['Defined agents', 'No agents defined for this session.']);
+});
+
+test('a thread or definitions read the session never answers shows the error in the Subagents sheet and nothing else changes', async () => {
+  const silent = new Error('the session did not answer the request');
+  const host = { model: MODELS.mythos, binding: INHERITED, agents: AGENTS, threads: { a1: silent }, definitions: silent };
+  const p = page(host);
+  p.snapshot({ state: { model: MODELS.opus }, messages: [] });
+  await p.settle();
+  await p.open('Subagents');
+  // The definitions say why under their heading; the subagents are listed.
+  assert.deepEqual(p.defined().children.map((c) => [c.className, c.textContent]), [['eyebrow', 'Defined agents'], ['err', 'the session did not answer the request']]);
+  assert.ok(p.run('gentle-ai-worker'));
+  assert.ok(p.run('gentle-ai-explore'));
+  const chip = p.chip('Subagents');
+  const before = p.asked.length;
+  const row = p.run('gentle-ai-worker');
+  await p.tap(p.button(row, 'Thread'));
+  assert.deepEqual(p.asked.slice(before), ['get_subagent_thread']);
+  const thread = row.find((e) => e.className === 'tool-detail');
+  assert.deepEqual(thread.children.map((c) => [c.className, c.textContent]), [['err', 'the session did not answer the request']]);
+  // Nothing else changed: both rows, their buttons, the section and the chip.
+  assert.equal(p.run('gentle-ai-worker'), row);
+  assert.ok(p.button(row, 'Cancel'));
+  assert.ok(p.button(row, 'Thread'));
+  assert.ok(p.button(p.run('gentle-ai-explore'), 'Thread'));
+  assert.deepEqual(p.defined().children.map((c) => c.textContent), ['Defined agents', 'the session did not answer the request']);
+  assert.equal(p.chip('Subagents'), chip);
+  assert.deepEqual(p.errors(), ['the session did not answer the request', 'the session did not answer the request']);
+});
+
+test('a thread read that fails after one that worked keeps the thread last shown under the error', async () => {
+  const host = { model: MODELS.mythos, binding: INHERITED, agents: AGENTS, threads: { a1: THREAD }, definitions: DEFINITIONS };
+  const p = page(host);
+  p.snapshot({ state: { model: MODELS.opus }, messages: [] });
+  await p.settle();
+  await p.open('Subagents');
+  const row = p.run('gentle-ai-worker');
+  await p.tap(p.button(row, 'Thread'));
+  await p.tap(p.button(row, 'Thread'));
+  // Opened again, its read fails this time.
+  host.threads.a1 = new Error('the session did not answer the request');
+  await p.tap(p.button(row, 'Thread'));
+  assert.equal(p.asked.filter((m) => m === 'get_subagent_thread').length, 2);
+  const thread = row.find((e) => e.className === 'tool-detail');
+  assert.equal(thread.children[0].className, 'err');
+  assert.equal(thread.children[0].textContent, 'the session did not answer the request');
+  assert.match(thread.textContent, /Mapping the repository layout\..*The allowlist lives in web\.rs\./);
+});
+
+test('a Gentle Shell too old for threads and definitions leaves the Subagents sheet as it is today, with no Thread button left', async () => {
+  const host = { model: MODELS.mythos, binding: INHERITED, agents: AGENTS };
+  const p = page(host);
+  p.snapshot({ state: { model: MODELS.opus }, messages: [] });
+  await p.settle();
+  await p.open('Subagents');
+  assert.deepEqual(p.defined().children, []);
+  await p.tap(p.button(p.run('gentle-ai-worker'), 'Thread'));
+  assert.deepEqual(p.sent.filter((r) => r.method === 'get_subagent_thread'), [{ method: 'get_subagent_thread', params: { id: 'a1' } }]);
+  // The refusal takes every Thread button away and says nothing.
+  assert.equal(p.button(p.sheet('Subagents'), 'Thread'), null);
+  assert.equal(p.sheet('Subagents').find((e) => e.className === 'tool-detail'), null);
+  assert.ok(p.button(p.run('gentle-ai-worker'), 'Cancel'), 'Cancel stays');
+  assert.ok(p.run('gentle-ai-explore'));
+  assert.deepEqual(p.errors(), []);
+  // Opened again, the sheet offers none either.
+  await p.open('Subagents');
+  assert.equal(p.button(p.sheet('Subagents'), 'Thread'), null);
+  assert.deepEqual(p.defined().children, []);
+  assert.equal(p.asked.filter((m) => m === 'get_subagent_thread').length, 1);
 });
