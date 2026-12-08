@@ -1159,6 +1159,10 @@ fn send(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use pi_rpc::desktop_rpc::DesktopMethod;
+
     use super::*;
 
     fn machine(owner: &str) -> Result<Machine, String> {
@@ -1435,5 +1439,76 @@ mod tests {
             desktop_allowed("list_jobs", &json!([1])).map_err(|(status, _)| status),
             Err(400)
         );
+    }
+
+    #[test]
+    fn of_every_desktop_method_the_phone_may_make_only_the_offered_ones_and_any_other_gets_403() {
+        let status =
+            |method: &str, params: &Value| desktop_allowed(method, params).map_err(|e| e.0);
+        // The params an offered method needs to pass the guard.
+        let needs = |method: &str| match method {
+            "get_config" => json!({"store": "profiles"}),
+            "apply_profile" => json!({"profile": "x", "mode": "session"}),
+            "get_subagent_thread" => json!({"id": "a1"}),
+            _ => json!({}),
+        };
+        let methods = DesktopMethod::ALL.map(DesktopMethod::as_str);
+        let accepted: BTreeSet<&str> = methods
+            .into_iter()
+            .filter(|method| desktop_allowed(method, &needs(method)).is_ok())
+            .collect();
+        assert_eq!(accepted, BTreeSet::from(DESKTOP_METHODS));
+        assert_eq!(accepted.len(), 18);
+        // Changing a mode stays with the computer.
+        for method in ["set_permission_mode", "set_review_mode"] {
+            assert!(!accepted.contains(method), "{method}");
+        }
+        // Every other method is refused, with no params and with params that
+        // would make sense for it or let an offered one through.
+        for method in methods.into_iter().filter(|m| !accepted.contains(m)) {
+            for params in [
+                json!({}),
+                json!({"mode": "yolo"}),
+                json!({"enabled": true, "scope": "global"}),
+                json!({"store": "profiles"}),
+                json!({"profile": "x", "mode": "session"}),
+                json!({"id": "a1"}),
+            ] {
+                assert_eq!(status(method, &params), Err(403), "{method} {params}");
+            }
+        }
+        // No params is the same as `{}`; params that are not an object get
+        // 400 for an offered method and 403 for any other.
+        for method in methods {
+            assert_eq!(
+                desktop_allowed(method, &Value::Null),
+                desktop_allowed(method, &json!({})),
+                "{method}"
+            );
+            let refused = if accepted.contains(method) { 400 } else { 403 };
+            for params in [json!([1]), json!("a1"), json!(7), json!(true)] {
+                assert_eq!(status(method, &params), Err(refused), "{method} {params}");
+            }
+        }
+        // A thread is read with `{"id": <a non-empty string without / or \>}`
+        // and nothing else.
+        for (params, passes) in [
+            (json!({"id": "a1"}), true),
+            (json!({"id": "m3a1-worker"}), true),
+            (json!({"id": ""}), false),
+            (json!({"id": "a1/b"}), false),
+            (json!({"id": "a1\\b"}), false),
+            (json!({"id": 7}), false),
+            (json!({"id": true}), false),
+            (json!({"id": null}), false),
+            (json!({"id": ["a1"]}), false),
+            (json!({"id": {"id": "a1"}}), false),
+            (json!({"ID": "a1"}), false),
+            (json!({"id": "a1", "sinceVersion": 1}), false),
+            (json!({}), false),
+        ] {
+            let expected = if passes { Ok(()) } else { Err(403) };
+            assert_eq!(status("get_subagent_thread", &params), expected, "{params}");
+        }
     }
 }

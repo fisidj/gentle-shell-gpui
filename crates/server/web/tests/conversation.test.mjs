@@ -63,7 +63,8 @@ class ServerRefusal {
 // is not set). Its subagents are `host.agents`, their threads `host.threads`
 // by id, and the agents defined `host.definitions` (refused the same way
 // while not set). An answer may be a `Refusal`, a `ServerRefusal`, or an
-// `Error`: a read the session never answers (502, as the server says it).
+// `Error`: a read the session never answers (502, as the server says it). It
+// may also be a promise: the read waits for it.
 function page(host) {
   const root = new FakeElement('html');
   const app = new FakeElement('div');
@@ -130,7 +131,7 @@ function page(host) {
       list_agent_definitions: host.definitions,
       get_subagent_thread: host.threads?.[body.params?.id],
     };
-    const answer = answers[body.method];
+    const answer = await answers[body.method];
     if (answer instanceof Error) return reply(502, { error: answer.message });
     if (answer instanceof ServerRefusal) return reply(answer.status, { error: answer.message });
     if (answer instanceof Refusal) return line({ ok: false, error: { code: answer.code, message: answer.message } });
@@ -246,6 +247,126 @@ test('a mode read that fails keeps the modes last shown', async () => {
   assert.equal(p.row('Permission mode'), 'YOLO');
   assert.equal(p.row('Review mode'), 'On');
   assert.deepEqual(p.errors(), []);
+});
+
+test('a mode answered with a value the desktop app does not name clears the mode shown and shows no error', async () => {
+  const host = {
+    model: MODELS.mythos,
+    binding: { kind: 'inherited', profile: null, origin: null },
+    permission: { mode: 'yolo', default_mode: 'normal' },
+    review: { effective: 'enabled', source: 'default', scopes: { global: 'unset', clone: 'unset' } },
+  };
+  const p = page(host);
+  p.snapshot({ state: { model: MODELS.opus }, messages: [] });
+  await p.settle();
+  await p.open('Context used');
+  assert.equal(p.row('Permission mode'), 'YOLO');
+  assert.equal(p.row('Review mode'), 'On');
+  // The turn's end reads modes this phone has no name for.
+  host.permission = { mode: 'paranoid', default_mode: 'normal' };
+  host.review = { effective: 'sometimes', source: 'clone', scopes: { global: 'unset', clone: 'sometimes' } };
+  p.record({ type: 'agent_settled' });
+  await p.settle();
+  assert.equal(p.asked.filter((m) => m === 'get_permission_mode').length, 2);
+  assert.equal(p.asked.filter((m) => m === 'get_review_mode').length, 2);
+  await p.open('Context used');
+  assert.equal(p.row('Permission mode'), undefined);
+  assert.equal(p.row('Review mode'), undefined);
+  assert.deepEqual(p.errors(), []);
+});
+
+test('a review mode read the extension refuses alone keeps the permission mode row and shows no error', async () => {
+  const host = {
+    model: MODELS.mythos,
+    binding: { kind: 'inherited', profile: null, origin: null },
+    permission: { mode: 'auto', default_mode: 'normal' },
+    review: new Refusal('unsupported_method', 'get_review_mode is not supported'),
+  };
+  const p = page(host);
+  p.snapshot({ state: { model: MODELS.opus }, messages: [] });
+  await p.settle();
+  await p.open('Context used');
+  assert.equal(p.row('Permission mode'), 'Auto');
+  assert.equal(p.row('Review mode'), undefined);
+  assert.deepEqual(p.errors(), []);
+});
+
+test('a mode read that fails once does not stop the next refresh from reading it and showing it', async () => {
+  const host = {
+    model: MODELS.mythos,
+    binding: { kind: 'inherited', profile: null, origin: null },
+    permission: new Error('the session did not answer the request'),
+    review: { effective: 'enabled', source: 'default', scopes: { global: 'unset', clone: 'unset' } },
+  };
+  const p = page(host);
+  p.snapshot({ state: { model: MODELS.opus }, messages: [] });
+  await p.settle();
+  // It answers from now on; the turn's end reads it again.
+  host.permission = { mode: 'super-yolo', default_mode: 'normal' };
+  p.record({ type: 'agent_settled' });
+  await p.settle();
+  assert.equal(p.asked.filter((m) => m === 'get_permission_mode').length, 2);
+  await p.open('Context used');
+  assert.equal(p.row('Permission mode'), 'Super YOLO');
+  assert.equal(p.row('Review mode'), 'On');
+  assert.deepEqual(p.errors(), []);
+});
+
+test('a refresh asked for while a mode read is pending is not lost: one more pass runs after it', async () => {
+  const host = {
+    model: MODELS.mythos,
+    binding: { kind: 'inherited', profile: null, origin: null },
+    permission: { mode: 'normal', default_mode: 'normal' },
+    review: { effective: 'enabled', source: 'default', scopes: { global: 'unset', clone: 'unset' } },
+  };
+  const p = page(host);
+  p.snapshot({ state: { model: MODELS.opus }, messages: [] });
+  await p.settle();
+  const reads = () => p.asked.filter((m) => m === 'get_permission_mode').length;
+  // The turn's end starts a pass whose permission read stays pending.
+  let release;
+  host.permission = new Promise((resolve) => { release = resolve; });
+  p.record({ type: 'agent_settled' });
+  await p.settle();
+  assert.equal(reads(), 2);
+  // Another turn ends meanwhile, after the mode changed again: no second
+  // pass while one runs.
+  host.permission = { mode: 'super-yolo', default_mode: 'normal' };
+  p.record({ type: 'agent_settled' });
+  await p.settle();
+  assert.equal(reads(), 2);
+  release({ mode: 'yolo', default_mode: 'normal' });
+  await p.settle();
+  assert.equal(reads(), 3);
+  await p.open('Context used');
+  assert.equal(p.row('Permission mode'), 'Super YOLO');
+  assert.deepEqual(p.errors(), []);
+});
+
+test('the phone never asks to change a mode, and the mode rows do nothing when tapped', async () => {
+  const host = {
+    model: MODELS.mythos,
+    binding: { kind: 'inherited', profile: null, origin: null },
+    permission: { mode: 'yolo', default_mode: 'normal' },
+    review: { effective: 'disabled', source: 'global', scopes: { global: 'disabled', clone: 'unset' } },
+  };
+  const p = page(host);
+  p.snapshot({ state: { model: MODELS.opus }, messages: [] });
+  await p.settle();
+  p.record({ type: 'agent_settled' });
+  await p.settle();
+  await p.open('Context used');
+  // Neither row, nor anything in it, listens for a tap.
+  const listens = (el) => Boolean(el.listeners) || el.children.some((c) => c instanceof FakeElement && listens(c));
+  for (const label of ['Permission mode', 'Review mode']) {
+    const row = p.sheet('Session').find((e) => e.className === 'kv' && e.children[0]?.textContent === label);
+    assert.ok(row, label);
+    assert.equal(listens(row), false, label);
+    for (const el of [row, ...row.children]) el.click?.();
+  }
+  await p.settle();
+  assert.ok(p.sheet('Session'), 'the session sheet stays open');
+  assert.deepEqual(p.sent.filter((r) => r.method.startsWith('set_')), []);
 });
 
 // Two subagents, as `list_subagents` answers them: one still running, one done.
