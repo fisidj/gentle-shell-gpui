@@ -696,6 +696,12 @@ export function boundProfile(binding, list) {
   return binding?.profile || list?.active || null;
 }
 
+// The model this session runs: the one the agent last reported (`get_state`,
+// or the one just picked), else the snapshot's (`state.model`), else none.
+export function currentModel(barModel, state) {
+  return barModel || state?.model || null;
+}
+
 function diffList(rows, label) {
   return h('ul', { class: 'diff', 'aria-label': label },
     rows.map((r) => h('li', { class: r.kind }, h('span', { class: 'ln' }, r.num), h('span', { class: 'sg' }, r.sign), h('span', {}, r.text))));
@@ -886,7 +892,6 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     startedAt: null,
     loaded: false,
     ended: null,
-    model: null,
     queue: [],
     dirty: new Set(),
     reset: true,
@@ -1028,7 +1033,6 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     c.working = streaming;
     const entry = session();
     c.startedAt = c.working ? (entry?.state === 'working' && validTime(entry.since) && entry.since) || Date.now() : null;
-    c.model = snap?.state?.model?.id || null;
     c.state = snap?.state || null;
     const kept = c.questions;
     c.questions = new Map();
@@ -1311,7 +1315,7 @@ function conversation(machineId, sessionId) {
     title.textContent = name;
     title.title = name;
     document.title = `${name} · Gentle Shell`;
-    where.textContent = [machine?.name, session?.cwd, c.model].filter(Boolean).join(' · ');
+    where.textContent = [machine?.name, session?.cwd, currentModel(bar.model, c.state)?.id].filter(Boolean).join(' · ');
   }
 
   function drawChrome() {
@@ -1537,7 +1541,7 @@ function conversation(machineId, sessionId) {
   }
 
   function drawBar() {
-    const model = bar.model || c.state?.model;
+    const model = currentModel(bar.model, c.state);
     const thinking = bar.thinking ?? c.state?.thinkingLevel;
     const items = [];
     if (model) items.push(chip('brain', model.name || model.id, `Model: ${model.name || model.id}. Change it`, showModels));
@@ -1572,7 +1576,9 @@ function conversation(machineId, sessionId) {
       bar.stats = stats || null;
       bar.percent = stats?.contextUsage?.percent ?? bar.percent;
     } catch { /* no stats */ }
-    drawBar();
+    // The header names the model too. Not once the screen is left: it would
+    // give the page this session's title back.
+    if (title.isConnected) drawChrome();
   }
 
   // A read that fails keeps what was last read: the chip stays, and its

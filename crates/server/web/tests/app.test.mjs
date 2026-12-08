@@ -6,6 +6,7 @@ import {
   ago,
   appBox,
   boundProfile,
+  currentModel,
   diffRows,
   groupOf,
   joinPath,
@@ -190,6 +191,21 @@ test('boundProfile names the profile bound to the session, else the default one,
   // Neither: no profile.
   assert.equal(boundProfile({ kind: 'live', profile: null, origin: null }, { names: [], active: null }), null);
   assert.equal(boundProfile(undefined, undefined), null);
+});
+
+test('currentModel takes the model the agent last reported, else the snapshot’s, else none', () => {
+  const live = { provider: 'anthropic', id: 'claude-mythos-5-2', name: 'Claude Mythos 5.2' };
+  const stale = { provider: 'anthropic', id: 'claude-opus-5-5', name: 'Claude Opus 5.5' };
+  // The session's model changed after the snapshot: the bar's model wins.
+  assert.equal(currentModel(live, { model: stale, thinkingLevel: 'high' }), live);
+  assert.equal(currentModel(live, null), live);
+  // Not read yet, or the read failed: the snapshot's model.
+  assert.equal(currentModel(null, { model: stale }), stale);
+  assert.equal(currentModel(undefined, { model: stale }), stale);
+  // Neither: no model.
+  assert.equal(currentModel(null, { isStreaming: false }), null);
+  assert.equal(currentModel(null, null), null);
+  assert.equal(currentModel(undefined, undefined), null);
 });
 
 // The declarations of the stylesheet's rule for exactly `selector`.
