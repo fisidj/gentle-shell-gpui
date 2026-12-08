@@ -6,6 +6,7 @@
 // reader's edit back as the desktop does, a `/gentle-ui:event` message.
 
 import { h, s } from './dom.js';
+import { t, locale } from './i18n.js';
 
 // The theme's named colors.
 const COLORS = {
@@ -15,11 +16,11 @@ const COLORS = {
 const color = (name, fallback = COLORS.pink) => COLORS[name] || fallback;
 
 const KIND_NAMES = {
-  diagram: 'Diagram', sequence: 'Sequence diagram', erd: 'Data model', state: 'State machine',
-  timeline: 'Timeline', table: 'Table', form: 'Form', checklist: 'Checklist', kanban: 'Board',
-  chart: 'Chart', review: 'Change review', html: 'Page',
+  diagram: () => t('kind.diagram'), sequence: () => t('kind.sequence'), erd: () => t('kind.erd'), state: () => t('kind.state'),
+  timeline: () => t('kind.timeline'), table: () => t('kind.table'), form: () => t('kind.form'), checklist: () => t('kind.checklist'),
+  kanban: () => t('kind.kanban'), chart: () => t('kind.chart'), review: () => t('kind.review'), html: () => t('kind.html'),
 };
-export const kindName = (kind) => KIND_NAMES[kind] || 'Surface';
+export const kindName = (kind) => (Object.hasOwn(KIND_NAMES, kind) ? KIND_NAMES[kind]() : t('kind.surface'));
 
 const arr = (v) => (Array.isArray(v) ? v : []);
 const str = (v) => (v == null ? '' : typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : JSON.stringify(v));
@@ -52,7 +53,7 @@ export function surface(snap, ctx = {}) {
   try {
     view = render(snap, ctx);
   } catch {
-    view = h('p', { class: 'line' }, 'This surface could not be drawn here.');
+    view = h('p', { class: 'line' }, t('surface.unrenderable'));
   }
   body.append(view);
   const wide = ['diagram', 'sequence', 'state', 'timeline', 'kanban', 'erd', 'html', 'chart'].includes(snap.kind);
@@ -60,9 +61,9 @@ export function surface(snap, ctx = {}) {
     h('figcaption', {},
       h('span', { class: 'kind' }, kindName(snap.kind)),
       h('span', { class: 'title' }, snap.title || kindName(snap.kind)),
-      snap.closed ? h('span', { class: 'kind' }, 'Closed') : null,
+      snap.closed ? h('span', { class: 'kind' }, t('surface.closed')) : null,
       wide && ctx.expand ? h('button', {
-        class: 'expand', type: 'button', 'aria-label': `Open ${snap.title || kindName(snap.kind)} full screen`,
+        class: 'expand', type: 'button', 'aria-label': t('surface.expand', { title: snap.title || kindName(snap.kind) }),
         onclick: () => ctx.expand(snap.title || kindName(snap.kind), () => render(snap, ctx)),
       }, '⤢') : null),
     body);
@@ -283,13 +284,13 @@ export function diagramView(spec) {
     return { id: String(n.id), label, sub, group: n.group, kind: n.kind, status: n.status, tint: n.color, title: str(n.description || ''),
       w: Math.min(220, Math.max(96, textWidth(clip(label, 30)) + 28, sub ? textWidth(clip(sub, 34), 11) + 24 : 0)), h: sub ? NODE_H + 10 : NODE_H };
   });
-  if (!nodes.length) return h('p', { class: 'line' }, 'An empty diagram.');
+  if (!nodes.length) return h('p', { class: 'line' }, t('surface.empty_diagram'));
   const edges = arr(spec.edges).filter((e) => e && e.from != null && e.to != null).map((e) => ({ ...e, from: String(e.from), to: String(e.to) }));
   // Group boxes need room for their label above the first rank.
   const top = arr(spec.groups).length ? 14 : 0;
   const { width, height, back } = layered(nodes, edges, spec.direction === 'LR' ? 'LR' : 'TB');
   for (const n of nodes) n.y += top;
-  const svg = svgFrame(width, height + top, 'Diagram');
+  const svg = svgFrame(width, height + top, t('kind.diagram'));
   groupBoxes(svg, spec.groups, nodes);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const bend = bends(edges, back);
@@ -316,12 +317,12 @@ function stateView(spec) {
     return { id: String(st.id), label, kind, group: st.group, tint: st.color, title: str(st.description || ''),
       w: round ? 22 : kind === 'choice' ? 36 : Math.min(200, Math.max(90, textWidth(clip(label, 30)) + 28)), h: round ? 22 : kind === 'choice' ? 36 : NODE_H };
   });
-  if (!states.length) return h('p', { class: 'line' }, 'An empty state machine.');
+  if (!states.length) return h('p', { class: 'line' }, t('surface.empty_state'));
   const transitions = arr(spec.transitions).filter((t) => t && t.from != null && t.to != null).map((t) => ({ ...t, from: String(t.from), to: String(t.to) }));
   const top = arr(spec.groups).length ? 14 : 0;
   const { width, height, back } = layered(states, transitions, spec.direction === 'LR' ? 'LR' : 'TB');
   for (const n of states) n.y += top;
-  const svg = svgFrame(width, height + top, 'State machine');
+  const svg = svgFrame(width, height + top, t('kind.state'));
   groupBoxes(svg, spec.groups, states);
   const byId = new Map(states.map((n) => [n.id, n]));
   const bend = bends(transitions, back);
@@ -394,14 +395,14 @@ function sequenceView(spec) {
   for (const p of arr(spec.participants)) if (p?.id != null) people.set(String(p.id), { id: String(p.id), label: str(p.label ?? p.id), tint: p.color });
   for (const m of messages) for (const id of [m.from, m.to]) if (!people.has(String(id))) people.set(String(id), { id: String(id), label: String(id) });
   const cols = [...people.values()];
-  if (!cols.length) return h('p', { class: 'line' }, 'An empty sequence.');
+  if (!cols.length) return h('p', { class: 'line' }, t('surface.empty_sequence'));
   const colW = Math.max(110, ...cols.map((c) => textWidth(clip(c.label, 22)) + 24));
   const headH = 34;
   const rowH = 46;
   const at = new Map(cols.map((c, i) => [c.id, i * colW + colW / 2]));
   const width = cols.length * colW;
   const height = headH + 18 + messages.length * rowH + 10;
-  const svg = svgFrame(width, height, 'Sequence diagram');
+  const svg = svgFrame(width, height, t('kind.sequence'));
   for (const c of cols) {
     const x = at.get(c.id);
     svg.append(s('line', { x1: x, y1: headH, x2: x, y2: height, class: 'lifeline' }));
@@ -460,7 +461,7 @@ function erdView(spec) {
         h('span', { class: 'type' }, [str(c.type || ''), c.nullable ? '?' : '', c.unique ? ' unique' : ''].join('')),
         c.fk ? h('span', { class: 'fk' }, `→ ${typeof c.fk === 'string' ? c.fk : `${c.fk.table}.${c.fk.column}`}`) : null))),
       t.note ? h('p', { class: 'note' }, str(t.note)) : null))),
-    [...new Set(relations)].length ? h('ul', { class: 'erd-rel', 'aria-label': 'Relations' }, [...new Set(relations)].map((r) => h('li', {}, r))) : null);
+    [...new Set(relations)].length ? h('ul', { class: 'erd-rel', 'aria-label': t('surface.relations') }, [...new Set(relations)].map((r) => h('li', {}, r))) : null);
 }
 
 // ---------------------------------------------------------------------------
@@ -485,12 +486,12 @@ export function timelineRows(spec) {
 
 function timelineView(spec) {
   const rows = timelineRows(spec);
-  if (!rows.length) return h('p', { class: 'line' }, 'An empty timeline.');
+  if (!rows.length) return h('p', { class: 'line' }, t('surface.empty_timeline'));
   const min = Math.min(...rows.map((r) => r.start));
   const max = Math.max(...rows.map((r) => r.end)) + DAY;
   const span = max - min;
   const pct = (t) => `${((t - min) / span) * 100}%`;
-  const fmt = (t) => new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const fmt = (at) => new Date(at).toLocaleDateString(locale(), { month: 'short', day: 'numeric', timeZone: 'UTC' });
   const groups = [...new Set(rows.map((r) => r.group))];
   return h('div', { class: 'timeline' },
     h('div', { class: 'tl-scale' }, h('span', {}, fmt(min)), h('span', {}, fmt(max - DAY))),
@@ -501,7 +502,7 @@ function timelineView(spec) {
         h('span', { class: 'tl-track' },
           r.milestone
             ? h('span', { class: 'tl-milestone', style: `left:${pct(r.start)};background:${color(r.tint, COLORS.gold)}`, role: 'img', 'aria-label': `${r.label}, ${fmt(r.start)}` })
-            : h('span', { class: 'tl-bar', style: `left:${pct(r.start)};width:${((r.end + DAY - r.start) / span) * 100}%;--c:${color(r.tint, COLORS.pink)}`, role: 'img', 'aria-label': `${r.label}, ${fmt(r.start)} to ${fmt(r.end)}, ${Math.round(r.progress * 100)}%` },
+            : h('span', { class: 'tl-bar', style: `left:${pct(r.start)};width:${((r.end + DAY - r.start) / span) * 100}%;--c:${color(r.tint, COLORS.pink)}`, role: 'img', 'aria-label': t('surface.bar', { label: r.label, from: fmt(r.start), to: fmt(r.end), percent: Math.round(r.progress * 100) }) },
               h('span', { class: 'tl-fill', style: `width:${r.progress * 100}%` }))))),
     ]));
 }
@@ -530,7 +531,7 @@ function tableView(spec) {
   }
   const ALIGN = new Set(['left', 'center', 'right']);
   const align = (c) => (ALIGN.has(c.align) ? c.align : c.type === 'number' ? 'right' : null);
-  return h('div', { class: 'tbl', role: 'region', 'aria-label': 'Table', tabindex: '0' },
+  return h('div', { class: 'tbl', role: 'region', 'aria-label': t('kind.table'), tabindex: '0' },
     h('table', {},
       h('thead', {}, h('tr', {}, columns.map((c) => h('th', { style: align(c) ? `text-align:${align(c)}` : null }, str(c.label || c.key))))),
       h('tbody', {}, rows.map((r) => h('tr', {}, columns.map((c) => h('td', { style: align(c) ? `text-align:${align(c)}` : null }, cellView(r?.cells?.[c.key], c.type))))))));
@@ -547,6 +548,13 @@ function niceMax(v) {
 }
 const SERIES = ['pink', 'blue', 'green', 'gold', 'purple', 'teal', 'red', 'yellow'];
 
+// A chart's kind, for a screen reader.
+const CHART_NAMES = {
+  bar: () => t('chart.bar'), line: () => t('chart.line'), area: () => t('chart.area'),
+  pie: () => t('chart.pie'), donut: () => t('chart.donut'), scatter: () => t('chart.scatter'),
+};
+const chartName = (type) => (Object.hasOwn(CHART_NAMES, type) ? CHART_NAMES[type]() : t('chart.other', { type: str(type) }));
+
 function chartView(spec) {
   const type = spec.type || 'bar';
   const labels = arr(spec.labels).map(str);
@@ -555,7 +563,7 @@ function chartView(spec) {
   if (type === 'pie' || type === 'donut') {
     const values = arr(series[0]?.values).map(Number).map((v) => (Number.isFinite(v) && v > 0 ? v : 0));
     const total = values.reduce((a, b) => a + b, 0) || 1;
-    const svg = s('svg', { viewBox: '-110 -110 220 220', width: 220, height: 220, class: 'chart', role: 'img', 'aria-label': `${type} chart` });
+    const svg = s('svg', { viewBox: '-110 -110 220 220', width: 220, height: 220, class: 'chart', role: 'img', 'aria-label': chartName(type) });
     let angle = -Math.PI / 2;
     values.forEach((v, i) => {
       const sweep = (v / total) * Math.PI * 2;
@@ -578,7 +586,7 @@ function chartView(spec) {
   const H = 180;
   const L = 36;
   const B = 34;
-  const svg = s('svg', { viewBox: `0 0 ${W + L + 8} ${H + B + 8}`, width: W + L + 8, height: H + B + 8, class: 'chart', role: 'img', 'aria-label': `${type} chart` });
+  const svg = s('svg', { viewBox: `0 0 ${W + L + 8} ${H + B + 8}`, width: W + L + 8, height: H + B + 8, class: 'chart', role: 'img', 'aria-label': chartName(type) });
   const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   let max;
   if (type === 'scatter') {
@@ -633,6 +641,11 @@ function chartView(spec) {
 
 const STATUS_MARK = { done: '✓', running: '◐', failed: '✕', skipped: '–', pending: '' };
 const statusOf = (item) => item.status || (item.done ? 'done' : 'pending');
+// A checklist item's state, for a screen reader.
+const STATUS_NAMES = {
+  done: () => t('check.done'), running: () => t('check.running'), failed: () => t('check.failed'),
+  skipped: () => t('check.skipped'), pending: () => t('check.pending'),
+};
 
 function checklistView(snap, ctx) {
   const spec = snap.spec;
@@ -659,7 +672,7 @@ function checklistView(snap, ctx) {
     try {
       await send();
     } catch (err) {
-      error.textContent = `Not sent: ${err.message}`;
+      error.textContent = t('send.not_sent', { error: err.message });
       control.disabled = false;
     }
   };
@@ -669,7 +682,7 @@ function checklistView(snap, ctx) {
     const box = ctx.send
       ? h('button', { class: `ck ${status}`, type: 'button', role: 'checkbox', 'aria-checked': String(done), 'aria-label': str(item.label),
         onclick: (e) => sending(e.currentTarget, () => toggle(item, !done)) }, STATUS_MARK[status] || '')
-      : h('span', { class: `ck ${status}`, role: 'img', 'aria-label': status }, STATUS_MARK[status] || '');
+      : h('span', { class: `ck ${status}`, role: 'img', 'aria-label': STATUS_NAMES[status]?.() ?? status }, STATUS_MARK[status] || '');
     return h('li', { class: status },
       h('div', { class: 'ck-row' }, box, h('span', { class: 'ck-label' }, str(item.label)), item.note ? h('span', { class: 'ck-note' }, str(item.note)) : null),
       arr(item.items).length ? h('ul', { class: 'checklist sub' }, arr(item.items).map(row)) : null);
@@ -678,7 +691,7 @@ function checklistView(snap, ctx) {
   const all = items.flatMap((i) => [i, ...arr(i.items)]);
   const done = all.filter((i) => statusOf(i) === 'done').length;
   return h('div', {},
-    h('p', { class: 'ck-count' }, `${done} of ${all.length} done`),
+    h('p', { class: 'ck-count' }, t('check.count', { done, all: all.length })),
     h('ul', { class: 'checklist' }, items.map(row)),
     error);
 }
@@ -706,7 +719,7 @@ function kanbanView(snap, ctx) {
         h('p', { class: 'kb-title' }, str(card.title)),
         card.description ? h('p', { class: 'kb-desc' }, str(card.description)) : null,
         h('p', { class: 'kb-meta' }, arr(card.tags).map((t) => h('span', { class: 'tag' }, str(t))), card.assignee ? h('span', { class: 'who' }, str(card.assignee)) : null),
-        ctx.send && columns.length > 1 ? h('label', { class: 'kb-move' }, h('span', { class: 'sr' }, `Move ${str(card.title)} to`),
+        ctx.send && columns.length > 1 ? h('label', { class: 'kb-move' }, h('span', { class: 'sr' }, t('kanban.move_label', { title: str(card.title) })),
           h('select', { onchange: async (e) => {
             const select = e.target;
             const to = columns.find((c) => c.id === select.value);
@@ -716,11 +729,11 @@ function kanbanView(snap, ctx) {
             try {
               await move(card, to);
             } catch (err) {
-              error.textContent = `Not moved: ${err.message}`;
+              error.textContent = t('kanban.not_moved', { error: err.message });
               select.value = card.column;
               select.disabled = false;
             }
-          } }, columns.map((c) => h('option', { value: c.id, selected: c.id === card.column }, c.id === card.column ? `In ${str(c.label || c.id)}` : `Move to ${str(c.label || c.id)}`)))) : null))));
+          } }, columns.map((c) => h('option', { value: c.id, selected: c.id === card.column }, c.id === card.column ? t('kanban.in', { column: str(c.label || c.id) }) : t('kanban.move_to', { column: str(c.label || c.id) }))))) : null))));
   }));
   return h('div', {}, board, error);
 }
@@ -762,7 +775,7 @@ function formView(snap, ctx) {
         break;
       }
       case 'checkbox':
-        input = h('label', { class: 'opt' }, h('input', { id, type: 'checkbox', checked: value === true, disabled, onchange: (e) => set(e.target.checked) }), str(f.help || 'Yes'));
+        input = h('label', { class: 'opt' }, h('input', { id, type: 'checkbox', checked: value === true, disabled, onchange: (e) => set(e.target.checked) }), f.help ? str(f.help) : t('form.yes'));
         break;
       case 'number': case 'slider':
         input = h('input', { id, type: f.type === 'slider' ? 'range' : 'number', min: f.min, max: f.max, step: f.step, value: value ?? '', disabled, oninput: (e) => set(e.target.value === '' ? null : Number(e.target.value)) });
@@ -778,19 +791,19 @@ function formView(snap, ctx) {
       input,
       f.help && f.type !== 'checkbox' ? h('p', { class: 'help' }, str(f.help)) : null);
   };
-  const submit = h('button', { class: 'btn primary', type: 'submit', disabled: submitted || !ctx.send }, submitted ? 'Submitted' : str(spec.submitLabel || 'Submit'));
+  const submit = h('button', { class: 'btn primary', type: 'submit', disabled: submitted || !ctx.send }, submitted ? t('form.submitted') : spec.submitLabel ? str(spec.submitLabel) : t('form.submit'));
   return h('form', { class: 'gform', onsubmit: async (e) => {
     e.preventDefault();
     const missing = fields.find((f) => f.required && (values[f.id] == null || values[f.id] === '' || (Array.isArray(values[f.id]) && !values[f.id].length)));
     if (missing) {
-      error.textContent = `${str(missing.label)} is required.`;
+      error.textContent = t('form.required', { label: str(missing.label) });
       return;
     }
     error.textContent = '';
     submit.disabled = true;
     try {
       await ctx.send([{ op: 'submit', values }], ['Submitted the form'], { ...spec, values, submitted: true });
-      submit.textContent = 'Submitted';
+      submit.textContent = t('form.submitted');
     } catch (err) {
       error.textContent = err.message;
       submit.disabled = false;
@@ -867,7 +880,7 @@ export function htmlDocument(spec) {
 function htmlView(spec) {
   const height = Math.min(1200, Math.max(160, Number(spec.height) || 420));
   return h('iframe', {
-    class: 'html-surface', sandbox: 'allow-scripts', referrerpolicy: 'no-referrer', title: 'Page from the agent',
+    class: 'html-surface', sandbox: 'allow-scripts', referrerpolicy: 'no-referrer', title: t('surface.page_title'),
     srcdoc: htmlDocument(spec), style: `height:${height}px`, loading: 'lazy',
   });
 }

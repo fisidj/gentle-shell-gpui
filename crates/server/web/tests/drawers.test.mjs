@@ -31,6 +31,30 @@ const heading = (el) => el.find((e) => e.tag === 'h2');
 const sheets = (p) => p.app.find((e) => classes(e).includes('sheet-back'));
 const focusIn = (p, el) => Boolean(p.document.activeElement) && el.contains(p.document.activeElement);
 
+test('in Spanish the drawers, their tools and the way back read in Spanish', async () => {
+  const p = await conversation({ language: 'es' });
+  await p.tap(toggle(p, 'left'));
+  const left = drawer(p, 'left');
+  assert.equal(heading(left).textContent, 'Workspaces');
+  assert.deepEqual(left.find((e) => e.className === 'dfoot').children.map((a) => a.textContent), ['Bandeja', 'Nueva sesión', 'Estadísticas', 'Configuración']);
+  assert.equal(left.find((e) => e.className === 'pcol').textContent, 'w1 sesión');
+  assert.equal(left.find((e) => e.className === 'sw').textContent, 'Abierta');
+  assert.equal(labelled(left, 'Cerrar').tag, 'button');
+  await p.key('Escape');
+  await p.tap(toggle(p, 'right'));
+  const right = drawer(p, 'right');
+  assert.equal(right.attrs['aria-label'], 'Herramientas');
+  assert.deepEqual(right.find((e) => e.tag === 'nav').children.map((e) => e.textContent), ['Cambios', 'Subagentes', 'Procesos en segundo plano', 'Sesión', 'Estadísticas', 'Perfiles', 'Configuración']);
+  await p.tap(named(right, 'Subagentes'));
+  assert.equal(right.attrs['aria-label'], 'Subagentes');
+  assert.equal(right.find((e) => e.className === 'dback').textContent, 'Herramientas');
+  assert.equal(right.find((e) => e.className === 'hint').textContent, 'No hay subagentes en esta sesión.');
+  // Its Settings entry opens the Settings screen, in Spanish too.
+  await p.back();
+  await p.tap(named(right, 'Configuración'));
+  assert.equal(p.screen.find((e) => e.tag === 'h1').textContent, 'Configuración');
+});
+
 test('each header button opens its drawer as a labelled dialog, sets aria-expanded, and only one drawer is open', async () => {
   const p = await conversation();
   for (const side of ['left', 'right']) {

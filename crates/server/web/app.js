@@ -7,6 +7,7 @@
 import { h, append, icon } from './dom.js';
 import { markdown } from './rich.js';
 import { surface, snapshotOf, eventMessage, kindName, diffBlock } from './surfaces.js';
+import { t, locale, language, setLanguage, pickLanguage, phoneLanguages, readChoice, saveChoice } from './i18n.js';
 
 // Absent when the unit tests import the pure helpers below.
 const screen = globalThis.document?.getElementById('screen');
@@ -30,34 +31,34 @@ function firstLine(text, max = 120) {
   return clip(String(text || '').trim().split('\n')[0] || '', max);
 }
 
-function plural(n, one, many = `${one}s`) {
-  return `${n.toLocaleString()} ${n === 1 ? one : many}`;
-}
-
 // A unix-ms time a Date can hold; anything else reads as an unknown time.
 export function validTime(ms) {
   return typeof ms === 'number' && Number.isFinite(ms) && Math.abs(ms) <= 8.64e15;
 }
-const UNKNOWN_TIME = 'unknown time';
-
 export function ago(ms) {
-  if (!validTime(ms)) return UNKNOWN_TIME;
+  if (!validTime(ms)) return t('time.unknown');
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
-  if (s < 10) return 'now';
-  if (s < 60) return `${s}s`;
+  if (s < 10) return t('time.now');
+  if (s < 60) return t('time.seconds', { n: s });
   const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m`;
+  if (m < 60) return t('time.minutes', { n: m });
   const hours = Math.floor(m / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
+  if (hours < 24) return t('time.hours', { n: hours });
+  return t('time.days', { n: Math.floor(hours / 24) });
+}
+
+// How long ago `ms` was, as a phrase: `5m ago`, `just now`.
+function since(ms) {
+  if (!validTime(ms)) return t('time.unknown');
+  return Math.round((Date.now() - ms) / 1000) < 10 ? t('time.just_now') : t('time.ago', { time: ago(ms) });
 }
 
 function clock(ms) {
-  if (!validTime(ms)) return UNKNOWN_TIME;
+  if (!validTime(ms)) return t('time.unknown');
   const at = new Date(ms);
-  const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const time = at.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
   if (at.toDateString() === new Date().toDateString()) return time;
-  return `${at.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${time}`;
+  return `${at.toLocaleDateString(locale(), { month: 'short', day: 'numeric' })} ${time}`;
 }
 
 function elapsed(ms) {
@@ -69,7 +70,7 @@ function elapsed(ms) {
 }
 
 function lastSeen(machine) {
-  return machine.lastSeen ? `last seen ${clock(machine.lastSeen)}` : 'not reachable';
+  return machine.lastSeen ? t('machine.last_seen', { time: clock(machine.lastSeen) }) : t('machine.not_reachable');
 }
 
 const OS = { macos: 'macOS', darwin: 'macOS', linux: 'Linux', windows: 'Windows' };
@@ -102,7 +103,7 @@ function hostMachine() {
   return (state.machines || []).find((m) => m.host) || null;
 }
 function hostName() {
-  return hostMachine()?.name || 'the host';
+  return hostMachine()?.name || t('host.fallback');
 }
 function findSession(machineId, sessionId) {
   const machine = (state.machines || []).find((m) => m.id === machineId) || null;
@@ -210,10 +211,10 @@ function showBanner() {
   let text = null;
   if (!state.linked && state.tried) {
     text = state.machines
-      ? `Disconnected from ${hostName()}. Reconnecting…`
-      : "Can't reach the host. Retrying…";
+      ? t('banner.disconnected', { host: hostName() })
+      : t('banner.unreachable');
   } else if (view?.streamDown?.()) {
-    text = 'Lost this session’s live updates. Reconnecting…';
+    text = t('banner.session_lost');
   }
   banner.hidden = !text;
   banner.replaceChildren(...(text ? [icon('off'), h('span', {}, text)] : []));
@@ -229,7 +230,7 @@ async function request(url, body) {
       ? { headers: { accept: 'application/json' } }
       : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   } catch {
-    throw new Error(`Couldn't reach ${hostName()}. Check the connection and try again.`);
+    throw new Error(t('request.unreachable', { host: hostName() }));
   }
   let data = null;
   try {
@@ -242,8 +243,9 @@ async function request(url, body) {
     // line, as is, with `error` as `{ code, message }`: its message and code
     // are the error's. The host's own refusals say why as text.
     const refusal = data?.error && typeof data.error === 'object' ? data.error : null;
-    if (refusal) throw Object.assign(new Error(refusal.message || refusal.code || `${hostName()} answered ${response.status} ${response.statusText}`.trim()), { code: refusal.code });
-    throw new Error(data?.error || data?.message || `${hostName()} answered ${response.status} ${response.statusText}`.trim());
+    const answered = () => t('request.answered', { host: hostName(), status: `${response.status} ${response.statusText}`.trim() });
+    if (refusal) throw Object.assign(new Error(refusal.message || refusal.code || answered()), { code: refusal.code });
+    throw new Error(data?.error || data?.message || answered());
   }
   return data;
 }
@@ -252,7 +254,7 @@ async function request(url, body) {
 // session: its `data`, or the extension's refusal as the error.
 async function desktop(machine, session, method, params = {}) {
   const answer = await request('api/desktop', { machine, session, method, params });
-  if (answer?.ok === false) throw new Error(answer.error?.message || answer.error?.code || `${method} failed`);
+  if (answer?.ok === false) throw new Error(answer.error?.message || answer.error?.code || t('request.failed', { method }));
   return answer?.data ?? null;
 }
 
@@ -276,7 +278,7 @@ function openSheet(title, content, { full = false } = {}) {
   const opener = document.activeElement;
   const heading = h('h2', { tabindex: '-1' }, title);
   back.append(h('section', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
-    h('header', {}, heading, h('button', { class: 'iconbtn', type: 'button', 'aria-label': 'Close', onclick: close }, icon('x'))),
+    h('header', {}, heading, h('button', { class: 'iconbtn', type: 'button', 'aria-label': t('common.close'), onclick: close }, icon('x'))),
     body));
   back.addEventListener('click', (e) => {
     if (e.target === back) close();
@@ -294,11 +296,11 @@ function openSheet(title, content, { full = false } = {}) {
 const IMAGE_SIDE = 1600;
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 async function readImage(file) {
-  if (!IMAGE_TYPES.has(file.type)) throw new Error(`${file.name || 'That file'} isn't a PNG, JPEG, WebP or GIF image.`);
+  if (!IMAGE_TYPES.has(file.type)) throw new Error(file.name ? t('image.not_image', { name: file.name }) : t('image.not_image_unnamed'));
   const dataUrl = (blob) => new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('Couldn’t read the image.'));
+    reader.onerror = () => reject(new Error(t('image.unreadable')));
     reader.readAsDataURL(blob);
   });
   let blob = file;
@@ -328,7 +330,7 @@ const isLiveJob = (j) => /run/i.test(String(j?.status || ''));
 
 const percentText = (p) => (typeof p === 'number' && Number.isFinite(p) ? `${Math.round(p)}%` : '—');
 const money = (n) => (typeof n === 'number' && Number.isFinite(n) ? `$${n.toFixed(n < 1 ? 3 : 2)}` : '');
-const count = (n) => (typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString() : '—');
+const count = (n) => (typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString(locale()) : '—');
 
 // ---------------------------------------------------------------------------
 // Router
@@ -360,7 +362,7 @@ function route() {
 }
 
 function backLink() {
-  return h('a', { class: 'back', href: '#/', 'aria-label': 'Back to Inbox' }, icon('back'), 'Inbox');
+  return h('a', { class: 'back', href: '#/', 'aria-label': t('nav.back_inbox') }, icon('back'), t('nav.inbox'));
 }
 
 function navbar(title) {
@@ -385,12 +387,13 @@ function every(ms, fn) {
 // ---------------------------------------------------------------------------
 // 1 · Inbox by state
 
+// `label` names the group; `one`, a session in it.
 const GROUPS = [
-  { id: 'need', label: 'Needs you', states: ['waiting'] },
-  { id: 'error', label: 'Error', states: ['error'] },
-  { id: 'working', label: 'Working', states: ['working'] },
+  { id: 'need', label: () => t('group.need'), one: () => t('group.need'), states: ['waiting'] },
+  { id: 'error', label: () => t('group.error'), one: () => t('group.error'), states: ['error'] },
+  { id: 'working', label: () => t('group.working'), one: () => t('group.working'), states: ['working'] },
   // Idle but still open: ready for a message, not over.
-  { id: 'open', label: 'Open', states: ['idle'], collapsible: true },
+  { id: 'open', label: () => t('group.open'), one: () => t('state.open'), states: ['idle'], collapsible: true },
 ];
 
 // The inbox group of a session state; an unknown state counts as open.
@@ -409,61 +412,61 @@ function sessionEntries(machines) {
 }
 
 function sessionTitle(session) {
-  return session.title?.trim() || basename(session.cwd) || 'Untitled session';
+  return session.title?.trim() || basename(session.cwd) || t('session.untitled');
 }
 
 const STATE_WORDS = {
-  waiting: 'Waiting for you',
-  working: 'Working…',
-  idle: 'Open · ready for a message',
-  error: 'Stopped with an error',
+  waiting: () => t('state.waiting'),
+  working: () => t('state.working'),
+  idle: () => t('state.idle'),
+  error: () => t('state.error'),
 };
 
 function inbox() {
   const badge = h('span', { class: 'dotbadge', 'aria-hidden': 'true' });
-  const inboxLink = h('a', { class: 'iconbtn', href: '#/', 'aria-current': 'page', 'aria-label': 'Inbox' }, icon('inbox'), badge);
+  const inboxLink = h('a', { class: 'iconbtn', href: '#/', 'aria-current': 'page', 'aria-label': t('nav.inbox') }, icon('inbox'), badge);
   const notices = h('div', {});
   const list = h('div', { class: 'scroll' });
   screen.replaceChildren(
     h('header', { class: 'topbar' },
-      h('h1', { tabindex: '-1' }, 'Inbox'),
-      h('nav', { 'aria-label': 'Sections' },
+      h('h1', { tabindex: '-1' }, t('nav.inbox')),
+      h('nav', { 'aria-label': t('nav.sections') },
         inboxLink,
-        h('a', { class: 'iconbtn', href: '#/machines', 'aria-label': 'Machines and new session' }, icon('server')),
-        h('a', { class: 'iconbtn', href: '#/stats', 'aria-label': 'Stats and usage' }, icon('chart')),
-        h('a', { class: 'iconbtn', href: '#/settings', 'aria-label': 'Settings' }, icon('gear')))),
-    h('main', { 'aria-label': 'Sessions by state' }, notices, list),
+        h('a', { class: 'iconbtn', href: '#/machines', 'aria-label': t('nav.machines') }, icon('server')),
+        h('a', { class: 'iconbtn', href: '#/stats', 'aria-label': t('nav.stats') }, icon('chart')),
+        h('a', { class: 'iconbtn', href: '#/settings', 'aria-label': t('screen.settings') }, icon('gear')))),
+    h('main', { 'aria-label': t('inbox.by_state') }, notices, list),
   );
 
   const draw = () => {
     if (!state.machines) {
       badge.hidden = true;
-      refill(list, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading sessions…'));
+      refill(list, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('inbox.loading')));
       return;
     }
     const all = sessionEntries(state.machines);
     const need = all.filter((x) => x.session.state === 'waiting').length;
     badge.hidden = need === 0;
     badge.textContent = String(need);
-    inboxLink.setAttribute('aria-label', need ? `Inbox, ${need} need you` : 'Inbox');
+    inboxLink.setAttribute('aria-label', need ? t('inbox.need_you', { n: need }) : t('nav.inbox'));
 
     refill(notices, state.machines
       .filter((m) => m.status === 'unreachable')
-      .map((m) => h('p', { class: 'notice' }, icon('off'), h('span', {}, h('b', {}, m.name), ` not reachable · ${lastSeen(m)}`))));
+      .map((m) => h('p', { class: 'notice' }, icon('off'), h('span', {}, h('b', {}, m.name), ' ', t('inbox.unreachable', { seen: lastSeen(m) })))));
 
     if (state.machines.length === 0) {
       refill(list, h('div', { class: 'empty' },
-        h('h2', {}, 'No machines yet'),
-        h('p', {}, 'Add machines in Gentle Shell on a computer, in Settings › Remote access, then make one of them the host.')));
+        h('h2', {}, t('inbox.no_machines')),
+        h('p', {}, t('inbox.no_machines_hint'))));
       return;
     }
     const sections = [];
     const active = all.filter((x) => x.session.state !== 'idle').length;
     if (active === 0) {
       sections.push(h('div', { class: 'empty' },
-        h('h2', {}, 'Nothing needs you'),
-        h('p', {}, 'Sessions that ask for you, work or finish on any machine show up here.'),
-        h('a', { class: 'btn sec', href: '#/machines' }, icon('plus'), 'New session')));
+        h('h2', {}, t('inbox.nothing')),
+        h('p', {}, t('inbox.nothing_hint')),
+        h('a', { class: 'btn sec', href: '#/machines' }, icon('plus'), t('nav.new_session'))));
     }
     for (const group of GROUPS) {
       const items = all
@@ -471,7 +474,7 @@ function inbox() {
         .sort((a, b) => sinceOf(b.session) - sinceOf(a.session));
       if (!items.length) continue;
       const id = `group-${group.id}`;
-      const label = h('span', { class: `eyebrow ${group.id}` }, group.label);
+      const label = h('span', { class: `eyebrow ${group.id}` }, group.label());
       const count = h('span', { class: 'count' }, String(items.length));
       const cards = h('ul', { class: 'cards', id }, items.map((x) => h('li', {}, card(x))));
       if (group.collapsible) {
@@ -509,23 +512,23 @@ function card({ machine, session }) {
         ? h('span', { class: 'time' }, lastSeen(machine))
         : !session.since ? null
           : validTime(session.since) ? h('time', { class: 'time', datetime: new Date(session.since).toISOString() }, ago(session.since))
-            : h('span', { class: 'time' }, UNKNOWN_TIME)));
+            : h('span', { class: 'time' }, t('time.unknown'))));
 }
 
 function stateMark(group, off) {
-  if (off) return icon('off', 'off', 'Not reachable');
-  if (group === 'need') return h('span', { class: 'dot need', role: 'img', 'aria-label': 'Needs you' });
-  if (group === 'error') return icon('error', 'error', 'Error');
-  if (group === 'working') return icon('spin', 'spin', 'Working');
-  return h('span', { class: 'dot open', role: 'img', 'aria-label': 'Open' });
+  if (off) return icon('off', 'off', t('machine.unreachable'));
+  if (group === 'need') return h('span', { class: 'dot need', role: 'img', 'aria-label': t('group.need') });
+  if (group === 'error') return icon('error', 'error', t('group.error'));
+  if (group === 'working') return icon('spin', 'spin', t('group.working'));
+  return h('span', { class: 'dot open', role: 'img', 'aria-label': t('state.open') });
 }
 
 function actionLine(machine, session) {
   if (session.state === 'error' && session.error) return firstLine(session.error, 160);
   const latest = state.latest.get(key(machine.id, session.id));
   if (latest) return [latest.lead, latest.lead && latest.code ? ' ' : '', latest.code ? h('code', {}, latest.code) : ''];
-  if (session.state === 'idle' && session.restored) return 'Restored after a restart';
-  return STATE_WORDS[session.state] || session.state || '';
+  if (session.state === 'idle' && session.restored) return t('state.restored');
+  return STATE_WORDS[session.state]?.() || session.state || '';
 }
 
 // ---------------------------------------------------------------------------
@@ -753,7 +756,10 @@ function navigate(href) {
 // 3 · Conversation
 
 const TOOL_TITLES = { bash: 'Bash', edit: 'Edit', write: 'Write', read: 'Read', grep: 'Grep', find: 'Find', ls: 'List', todo: 'Todo' };
-const TOOL_VERBS = { bash: 'Running', edit: 'Editing', write: 'Writing', read: 'Reading', grep: 'Searching', find: 'Finding', ls: 'Listing' };
+const TOOL_VERBS = {
+  bash: () => t('verb.bash'), edit: () => t('verb.edit'), write: () => t('verb.write'), read: () => t('verb.read'),
+  grep: () => t('verb.grep'), find: () => t('verb.find'), ls: () => t('verb.ls'),
+};
 const DIALOGS = new Set(['confirm', 'select', 'input', 'editor']);
 const AGENT_WAKE = '[System-generated Gentle Agents notification, not written by the user]';
 const PATH_TOOLS = new Set(['edit', 'write', 'read', 'ls']);
@@ -787,11 +793,11 @@ export function toolLine(item) {
   const a = item.args || {};
   if (item.name === 'gentle_ui') {
     const kind = item.details?.kind || a.kind;
-    const verb = { show: 'Shown', update: 'Updated', close: 'Closed' }[a.action];
+    const verb = { show: () => t('surface.shown'), update: () => t('surface.updated'), close: () => t('surface.closed') }[a.action];
     return {
       name: kindName(kind),
       subject: firstLine(item.details?.title || a.title || a.id || ''),
-      result: item.status === 'done' && verb ? { text: verb } : result,
+      result: item.status === 'done' && verb ? { text: verb() } : result,
     };
   }
   const line = (v) => (typeof v === 'string' ? firstLine(v) : '');
@@ -850,7 +856,7 @@ export function toolLook(item) {
 // time it took when this phone saw it start and end. Its text is not shown.
 export function thinkingLook(block, streaming) {
   const live = Boolean(streaming) && block.startedAt != null && block.ms == null;
-  return { live, label: live ? 'Thinking…' : 'Thought', time: live ? '' : stepDuration(block.ms) };
+  return { live, label: live ? t('thinking.live') : t('thinking.done'), time: live ? '' : stepDuration(block.ms) };
 }
 
 function argsText(item) {
@@ -902,7 +908,7 @@ export function testSummary(output) {
 }
 
 export function toolResult(tool) {
-  if (tool.status === 'running') return { text: 'Running…' };
+  if (tool.status === 'running') return { text: t('tool.running') };
   const output = tool.output || '';
   const lines = output.split('\n').map((l) => l.trimEnd()).filter(Boolean);
   const failed = tool.status === 'failed';
@@ -911,23 +917,23 @@ export function toolResult(tool) {
     const code = tool.kind === 'shell'
       ? tool.exitCode
       : /(?:exited with code|exit code|exit status)\s*:?\s*(-?\d+)/i.exec(output)?.[1];
-    const testText = tests ? `${tests.passed.toLocaleString()} passed · ${tests.failed.toLocaleString()} failed` : '';
+    const testText = tests ? t('tool.tests', { passed: tests.passed, failed: tests.failed }) : '';
     if (failed || (code != null && Number(code) !== 0)) {
-      return { text: [code != null ? `Exit code ${code}` : 'Failed', testText].filter(Boolean).join(' · '), tone: 'bad' };
+      return { text: [code != null ? t('tool.exit_code', { code: String(code) }) : t('tool.failed'), testText].filter(Boolean).join(' · '), tone: 'bad' };
     }
     if (tests) return { text: testText, tone: tests.failed ? 'bad' : 'ok' };
-    return { text: lines.length ? clip(lines.at(-1), 160) : 'Done' };
+    return { text: lines.length ? clip(lines.at(-1), 160) : t('tool.done') };
   }
-  if (failed) return { text: clip(lines[0] || 'Failed', 160), tone: 'bad' };
+  if (failed) return { text: clip(lines[0] || t('tool.failed'), 160), tone: 'bad' };
   if (tool.name === 'edit' && typeof tool.details?.diff === 'string') {
     const [added, removed] = diffCounts(tool.details.diff);
-    return { text: `Added ${plural(added, 'line')}, removed ${removed.toLocaleString()}` };
+    return { text: t('tool.edited', { n: added, removed }) };
   }
   if (tool.name === 'write' && typeof tool.args?.content === 'string') {
-    return { text: `Wrote ${plural(tool.args.content.split('\n').length, 'line')}` };
+    return { text: t('tool.wrote', { n: tool.args.content.split('\n').length }) };
   }
-  if (tool.name === 'read') return { text: `Read ${plural(output.split('\n').length, 'line')}` };
-  return { text: clip(lines[0] || 'Done', 160) };
+  if (tool.name === 'read') return { text: t('tool.read', { n: output.split('\n').length }) };
+  return { text: clip(lines[0] || t('tool.done'), 160) };
 }
 
 // Pi's edit diff: `+12 text`, `-3 text`, ` 4 context`, and `   ...` gaps.
@@ -954,7 +960,7 @@ export function unifiedRows(text) {
 
 function unifiedDiff(text) {
   const rows = unifiedRows(text);
-  if (!rows.length) return h('p', { class: 'line' }, 'No difference.');
+  if (!rows.length) return h('p', { class: 'line' }, t('diff.none'));
   return diffBlock(rows.slice(0, 3000));
 }
 
@@ -973,8 +979,8 @@ export function profileList(answer) {
     const o = p.orchestrator;
     const main = o && typeof o === 'object'
       ? [o.model, o.thinking].filter((x) => typeof x === 'string' && x).join(' · ')
-      : 'keeps the session’s model';
-    return [main, agents ? plural(agents, 'agent') : ''].filter(Boolean).join(' · ');
+      : t('profile.keeps_model');
+    return [main, agents ? t('count.agents', { n: agents }) : ''].filter(Boolean).join(' · ');
   };
   return { names, active, summary };
 }
@@ -996,7 +1002,7 @@ export function currentModel(barModel, state) {
 // switch in effect (`get_review_mode` answers `{ effective, source, scopes }`;
 // `unknown` is a read Gentle Shell could not make).
 const PERMISSION_MODES = new Map([['normal', 'Normal'], ['auto', 'Auto'], ['yolo', 'YOLO'], ['super-yolo', 'Super YOLO']]);
-const REVIEW_MODES = new Map([['enabled', 'On'], ['disabled', 'Off'], ['unknown', 'Unknown']]);
+const REVIEW_MODES = new Map([['enabled', () => t('review.on')], ['disabled', () => t('review.off')], ['unknown', () => t('review.unknown')]]);
 
 // The session's permission mode as the desktop app names it; none for a mode
 // it doesn't name, or no answer.
@@ -1007,7 +1013,7 @@ export function permissionMode(answer) {
 // The review switch in effect as the desktop app names it; none for a value
 // it doesn't name, or no answer.
 export function reviewMode(answer) {
-  return REVIEW_MODES.get(answer?.effective) ?? null;
+  return REVIEW_MODES.get(answer?.effective)?.() ?? null;
 }
 
 // The most items of a subagent's thread drawn: the window Gentle Shell sends.
@@ -1044,8 +1050,8 @@ export function subagentThread(answer) {
   });
   const dropped = Number.isSafeInteger(answer.dropped) && answer.dropped > 0 ? answer.dropped : 0;
   let earlier = '';
-  if (dropped) earlier = `… ${plural(dropped, 'earlier item')} dropped`;
-  else if (answer.truncated === true || answer.items.length > THREAD_ITEMS) earlier = '… earlier items not shown';
+  if (dropped) earlier = t('thread.dropped', { n: dropped });
+  else if (answer.truncated === true || answer.items.length > THREAD_ITEMS) earlier = t('thread.not_shown');
   return { items, earlier };
 }
 
@@ -1075,9 +1081,9 @@ function outputBlock(output) {
   let note = null;
   if (total > OUTPUT_LINES) {
     lines = lines.slice(-OUTPUT_LINES);
-    note = h('p', { class: 'line' }, `Showing the last ${OUTPUT_LINES} of ${total.toLocaleString()} lines`);
+    note = h('p', { class: 'line' }, t('output.showing_last', { shown: OUTPUT_LINES, total }));
   }
-  return [note, h('pre', { 'aria-label': 'Output' }, lines.join('\n'))];
+  return [note, h('pre', { 'aria-label': t('output.label') }, lines.join('\n'))];
 }
 
 // The full arguments and output of an expanded tool call.
@@ -1085,10 +1091,13 @@ function toolDetail(item) {
   const diff = item.name === 'edit' && typeof item.details?.diff === 'string' ? diffRows(item.details.diff) : null;
   const input = argsText(item);
   return [
-    input ? h('pre', { class: 'in', 'aria-label': 'Arguments' }, input) : null,
-    diff ? diffList(diff, 'Diff') : outputBlock(item.output),
+    input ? h('pre', { class: 'in', 'aria-label': t('tool.arguments') }, input) : null,
+    diff ? diffList(diff, t('diff.label')) : outputBlock(item.output),
   ].flat().filter(Boolean);
 }
+
+// A tool call's state, for a screen reader, after its line.
+const STATUS_WORDS = { running: () => t('tool.sr_running'), done: () => t('tool.sr_done'), failed: () => t('tool.sr_failed') };
 
 // Collapsed to one line; a tap shows the arguments and output until tapped
 // again. `expanded` holds the open calls' ids, so re-renders keep them open.
@@ -1107,7 +1116,7 @@ function toolRow(item, expanded) {
   subject ? h('span', { class: 'arg' }, subject) : null,
   h('span', { class: `res ${result.tone || ''}`.trim() }, result.text),
   look.time ? h('span', { class: 'dur' }, look.time) : null,
-  h('span', { class: 'sr' }, `, ${item.status}`),
+  h('span', { class: 'sr' }, STATUS_WORDS[item.status]?.() ?? `, ${item.status}`),
   icon('chev', 'tw'));
   function show(open) {
     if (open) expanded.add(key);
@@ -1130,30 +1139,30 @@ export function customLook(kind, details) {
     case 'gentle-agents.result': {
       const a = d.gentleAgents || {};
       const status = typeof a.status === 'string' ? a.status : '';
-      return { title: a.agent || 'Agent answer', badge: status.replace(/_/g, ' '), tone: !status || status === 'completed' ? 'ok' : 'bad', body: 'markdown' };
+      return { title: a.agent || t('custom.agent_answer'), badge: status.replace(/_/g, ' '), tone: !status || status === 'completed' ? 'ok' : 'bad', body: 'markdown' };
     }
     case 'gentle-agents.message':
     case 'gentle-agents.orchestrator-message': {
       const agent = d.gentleAgents?.agent;
-      return { title: agent ? `Message from ${agent}` : 'Message', badge: '', tone: 'info', body: 'head' };
+      return { title: agent ? t('custom.message_from', { agent }) : t('custom.message'), badge: '', tone: 'info', body: 'head' };
     }
     case 'gentle-jobs.notice': {
       const j = d.gentleJobs || {};
-      const title = j.label || j.command || (j.kind === 'monitor' ? 'Monitor' : 'Background job');
+      const title = j.label || j.command || (j.kind === 'monitor' ? t('custom.monitor') : t('custom.background_job'));
       let tone = '';
       let badge = '';
       if (j.event !== 'events') {
-        if (j.status === 'exited' && j.exitCode === 0) [tone, badge] = ['ok', 'Exit code 0'];
-        else if (typeof j.exitCode === 'number') [tone, badge] = ['bad', `Exit code ${j.exitCode}`];
+        if (j.status === 'exited' && j.exitCode === 0) [tone, badge] = ['ok', t('tool.exit_code', { code: '0' })];
+        else if (typeof j.exitCode === 'number') [tone, badge] = ['bad', t('tool.exit_code', { code: String(j.exitCode) })];
         else if (typeof j.status === 'string') [tone, badge] = ['bad', j.status.replace(/_/g, ' ')];
       }
       return { title, badge, tone, body: 'tail' };
     }
-    case 'gentle-ui.event': return { title: 'Your edit', badge: '', tone: 'info', body: 'head' };
-    case 'gentle-pi.review-preflight': return { title: 'Review preflight', badge: '', tone: 'info', body: 'head' };
-    case 'gentle-pi.exploration-budget': return { title: 'Exploration budget', badge: '', tone: 'info', body: 'head' };
-    case 'gentle-pi.verifier-settle-reminder': return { title: 'Verification reminder', badge: '', tone: 'warn', body: 'head' };
-    default: return { title: kind || 'Note', badge: '', tone: '', body: 'head' };
+    case 'gentle-ui.event': return { title: t('custom.your_edit'), badge: '', tone: 'info', body: 'head' };
+    case 'gentle-pi.review-preflight': return { title: t('custom.review_preflight'), badge: '', tone: 'info', body: 'head' };
+    case 'gentle-pi.exploration-budget': return { title: t('custom.exploration_budget'), badge: '', tone: 'info', body: 'head' };
+    case 'gentle-pi.verifier-settle-reminder': return { title: t('custom.verification_reminder'), badge: '', tone: 'warn', body: 'head' };
+    default: return { title: kind || t('custom.note'), badge: '', tone: '', body: 'head' };
   }
 }
 
@@ -1182,7 +1191,7 @@ function customRow(item, expanded) {
     const lines = String(item.text).replace(/\n+$/, '').split('\n');
     const shown = look.body === 'tail' ? lines.slice(-OUTPUT_LINES) : lines.slice(0, OUTPUT_LINES);
     detail.replaceChildren(
-      lines.length > OUTPUT_LINES ? h('p', { class: 'line' }, `${look.body === 'tail' ? 'The last' : 'The first'} ${OUTPUT_LINES} of ${lines.length.toLocaleString()} lines`) : null,
+      lines.length > OUTPUT_LINES ? h('p', { class: 'line' }, look.body === 'tail' ? t('output.last', { shown: OUTPUT_LINES, total: lines.length }) : t('output.first', { shown: OUTPUT_LINES, total: lines.length })) : null,
       h('pre', {}, shown.join('\n')));
   }
   const row = h('div', { class: 'tool custom' }, button, detail);
@@ -1200,6 +1209,12 @@ export function todoTasks(tool) {
     note: typeof x.note === 'string' ? x.note : '',
   }));
 }
+
+// A task's state as the plan names it.
+const TODO_STATES = {
+  pending: () => t('plan.pending'), in_progress: () => t('plan.in_progress'), done: () => t('plan.done'),
+  blocked: () => t('plan.blocked'), dropped: () => t('plan.dropped'),
+};
 
 // How far a plan is: done of the open ones, and the task in hand (the one in
 // progress, else the first still to do).
@@ -1235,18 +1250,18 @@ export function pendingGrace(text) {
 // blocked while `ctx.busy()`). Both count the images they carry, which the
 // real message does not draw.
 function userBubble(item, ctx) {
-  const images = item.images ? h('span', { class: 'imgs' }, plural(item.images, 'image')) : null;
+  const images = item.images ? h('span', { class: 'imgs' }, t('count.images', { n: item.images })) : null;
   if (!item.failed) {
     return h('div', { class: item.pending ? 'prompt pending' : 'prompt' }, h('span', {}, item.text), images,
-      item.pending ? [h('span', { class: 'pmark', 'aria-hidden': 'true' }, icon('spin', 'spin')), h('span', { class: 'sr', role: 'status' }, 'Sending…')] : null);
+      item.pending ? [h('span', { class: 'pmark', 'aria-hidden': 'true' }, icon('spin', 'spin')), h('span', { class: 'sr', role: 'status' }, t('send.sending'))] : null);
   }
   const busy = Boolean(ctx.busy?.());
   return h('div', { class: 'unsent' },
     h('div', { class: 'prompt failed' }, h('span', {}, item.text), images),
-    h('p', { class: 'fail', role: 'alert' }, `Not sent: ${item.failed}`),
+    h('p', { class: 'fail', role: 'alert' }, t('send.not_sent', { error: item.failed })),
     h('div', { class: 'acts' },
-      h('button', { class: 'btn sec small', type: 'button', disabled: busy, 'data-key': `unsent-${item.id}-retry`, onclick: () => ctx.retry?.(item.id) }, 'Retry'),
-      h('button', { class: 'btn sec small', type: 'button', 'data-key': `unsent-${item.id}-edit`, onclick: () => ctx.edit?.(item.id) }, 'Edit')));
+      h('button', { class: 'btn sec small', type: 'button', disabled: busy, 'data-key': `unsent-${item.id}-retry`, onclick: () => ctx.retry?.(item.id) }, t('send.retry')),
+      h('button', { class: 'btn sec small', type: 'button', 'data-key': `unsent-${item.id}-edit`, onclick: () => ctx.edit?.(item.id) }, t('send.edit'))));
 }
 
 // `ctx.surfaces` holds the surfaces by id, the latest version of each, and
@@ -1277,7 +1292,7 @@ export function renderItem(item, expanded = new Set(), ctx = {}) {
     case 'notice':
       return h('p', { class: `line ${item.tone || ''}` }, item.text);
     case 'worked':
-      return h('p', { class: 'worked' }, `Worked for ${elapsed(item.ms)}`);
+      return h('p', { class: 'worked' }, t('worked', { time: elapsed(item.ms) }));
     default:
       return h('span', { hidden: true });
   }
@@ -1363,10 +1378,16 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     if (tasks) c.todo = tasks;
   }
 
+  // A latest action worded when it is drawn, so a language chosen later
+  // reaches the inbox card too.
+  function worded(word, code) {
+    return code === undefined ? { get lead() { return word(); } } : { get lead() { return word(); }, code };
+  }
+
   function toolLatest(name, args) {
     const verb = TOOL_VERBS[name];
     const subject = toolSubject(name, args);
-    return verb ? { lead: verb, code: subject } : { lead: toolTitle(name), code: subject };
+    return verb ? worded(verb, subject) : { lead: toolTitle(name), code: subject };
   }
 
   // Its place in the history names it, the same in every snapshot.
@@ -1394,8 +1415,8 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
   }
 
   function assistantError(message) {
-    if (message.stopReason === 'error') return message.errorMessage || 'The provider returned an error';
-    if (message.stopReason === 'aborted') return 'Aborted';
+    if (message.stopReason === 'error') return message.errorMessage || t('agent.provider_error');
+    if (message.stopReason === 'aborted') return t('agent.aborted');
     return null;
   }
 
@@ -1486,7 +1507,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
       }
     }
     const open = [...c.questions.values()].at(-1);
-    if (open) remember({ lead: open.req.title || open.req.message || 'Asks a question' });
+    if (open) remember(open.req.title || open.req.message ? { lead: open.req.title || open.req.message } : worded(() => t('ask.lead')));
   }
 
   function applyRecord(r) {
@@ -1612,14 +1633,14 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
           if (Number.isFinite(r.durationMs)) tool.ms = r.durationMs;
           touch(tool);
           noteTool(tool);
-          if (r.isError) remember({ lead: `${toolTitle(tool.name)} failed`, code: toolSubject(tool.name, tool.args) });
+          if (r.isError) remember(worded(() => t('tool.failed_lead', { tool: toolTitle(tool.name) }), toolSubject(tool.name, tool.args)));
         }
         break;
       }
       case 'extension_ui_request':
         if (DIALOGS.has(r.method)) {
           addQuestion(r);
-          remember({ lead: r.title || r.message || 'Asks a question' });
+          remember(r.title || r.message ? { lead: r.title || r.message } : worded(() => t('ask.lead')));
         } else if (r.method === 'notify' && r.message) {
           push({ kind: 'notice', text: r.message, tone: r.notifyType === 'error' ? 'bad' : r.notifyType === 'warning' ? 'warn' : '' });
         }
@@ -1630,16 +1651,16 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
         unsend((e) => e.steer && (e.acked || c.queue.includes(e.text)));
         break;
       case 'auto_retry_start':
-        push({ kind: 'notice', tone: 'warn', text: `Retrying (${r.attempt || 0}/${r.maxAttempts || 0}): ${r.errorMessage || 'provider error'}` });
+        push({ kind: 'notice', tone: 'warn', text: t('notice.retrying', { attempt: r.attempt || 0, max: r.maxAttempts || 0, error: r.errorMessage || t('notice.provider_error') }) });
         break;
       case 'auto_retry_end':
-        if (r.success === false) push({ kind: 'notice', tone: 'bad', text: r.finalError || 'Retries exhausted' });
+        if (r.success === false) push({ kind: 'notice', tone: 'bad', text: r.finalError || t('notice.retries_exhausted') });
         break;
       case 'compaction_start':
-        push({ kind: 'notice', text: 'Compacting context…' });
+        push({ kind: 'notice', text: t('notice.compacting') });
         break;
       case 'extension_error':
-        push({ kind: 'notice', tone: 'bad', text: `Extension error (${r.event || '?'}): ${r.error || ''}` });
+        push({ kind: 'notice', tone: 'bad', text: t('notice.extension_error', { event: r.event || '?', error: r.error || '' }) });
         break;
       default:
         break;
@@ -1688,20 +1709,20 @@ function conversation(machineId, sessionId) {
   const title = h('h1', { tabindex: '-1' });
   const where = h('p', { class: 'where' });
   const avatar = h('span', { class: 'avatar', 'aria-hidden': 'true' });
-  const tx = h('div', { class: 'tx', role: 'log', 'aria-label': 'Transcript' });
+  const tx = h('div', { class: 'tx', role: 'log', 'aria-label': t('conv.transcript') });
   const ended = h('p', { class: 'ended', role: 'status', hidden: true });
-  const asks = h('section', { class: 'asks', 'aria-label': 'Questions from the agent' });
+  const asks = h('section', { class: 'asks', 'aria-label': t('conv.questions') });
   const elapsedText = h('span', { class: 'el' });
   const thinkingLabel = h('span', {});
-  const stopButton = h('button', { class: 'stop', type: 'button', 'aria-label': 'Stop the agent', onclick: stop }, icon('stop', 'fill'), 'Stop');
+  const stopButton = h('button', { class: 'stop', type: 'button', 'aria-label': t('conv.stop_agent'), onclick: stop }, icon('stop', 'fill'), t('conv.stop'));
   // The status line, as the desktop's activity line: the turn's clock, then
   // what the agent does; Stop at its end.
   const thinking = h('div', { class: 'thinking', role: 'status', hidden: true },
     elapsedText, h('span', { class: 'vsep', 'aria-hidden': 'true' }),
     h('span', { class: 'phase' }, h('span', { class: 'flower', 'aria-hidden': 'true' }, '✻'), thinkingLabel), stopButton);
   const stopError = h('p', { class: 'err', role: 'alert' });
-  const queued = h('ul', { class: 'queued', 'aria-label': 'Queued messages' });
-  const input = h('textarea', { id: 'composer', rows: '1', placeholder: 'Message the agent…', autocomplete: 'off', oninput: grow, onpaste: paste, onkeydown: (e) => {
+  const queued = h('ul', { class: 'queued', 'aria-label': t('conv.queued') });
+  const input = h('textarea', { id: 'composer', rows: '1', placeholder: t('conv.placeholder'), autocomplete: 'off', oninput: grow, onpaste: paste, onkeydown: (e) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       send();
@@ -1711,49 +1732,49 @@ function conversation(machineId, sessionId) {
     addImages([...e.target.files]);
     e.target.value = '';
   } });
-  const attachButton = h('button', { class: 'round attach', type: 'button', 'aria-label': 'Attach images', onclick: () => picker.click() }, icon('clip'));
-  const thumbs = h('ul', { class: 'thumbs', 'aria-label': 'Images to send' });
-  const chips = h('div', { class: 'cbar', role: 'toolbar', 'aria-label': 'Session' });
+  const attachButton = h('button', { class: 'round attach', type: 'button', 'aria-label': t('conv.attach'), onclick: () => picker.click() }, icon('clip'));
+  const thumbs = h('ul', { class: 'thumbs', 'aria-label': t('conv.images') });
+  const chips = h('div', { class: 'cbar', role: 'toolbar', 'aria-label': t('conv.session') });
   // A chip's or the task pill's tool, opened in the tool drawer.
   const openTool = (id) => (e) => drawers.tool(id, e?.currentTarget);
   const todoBar = h('button', { class: 'todo-pill', type: 'button', hidden: true, onclick: openTool('plan') });
-  const sendButton = h('button', { class: 'round send', type: 'submit', 'aria-label': 'Send' }, icon('up'));
+  const sendButton = h('button', { class: 'round send', type: 'submit', 'aria-label': t('conv.send') }, icon('up'));
   const sendError = h('p', { class: 'err', role: 'alert' });
   // The composer card: the text on top; under it attach, the session's chips
   // (they scroll sideways when the row is short) and Send, always in reach.
   const form = h('form', { class: 'composer', onsubmit: (e) => {
     e.preventDefault();
     send();
-  } }, thumbs, h('label', { class: 'sr', for: 'composer' }, 'Message to the agent'), input,
+  } }, thumbs, h('label', { class: 'sr', for: 'composer' }, t('conv.message_label')), input,
   h('div', { class: 'ctrls' }, attachButton, chips, sendButton), sendError, picker);
 
-  const closeButton = h('button', { class: 'iconbtn close', type: 'button', 'aria-label': 'Close this session', onclick: askClose }, icon('x'));
+  const closeButton = h('button', { class: 'iconbtn close', type: 'button', 'aria-label': t('conv.close_session'), onclick: askClose }, icon('x'));
   // The desktop's title bar: the workspaces drawer's button, the session's
   // badge and name, back to the Inbox (the phone's list of sessions), Close,
   // and the tools drawer's button.
-  const leftButton = h('button', { class: 'iconbtn', type: 'button', 'aria-label': 'Workspaces', 'aria-controls': 'drawer-left', 'aria-expanded': 'false', onclick: (e) => drawers.open('left', e.currentTarget) }, icon('panel-l'));
-  const rightButton = h('button', { class: 'iconbtn', type: 'button', 'aria-label': 'Tools', 'aria-controls': 'drawer-right', 'aria-expanded': 'false', onclick: (e) => drawers.open('right', e.currentTarget) }, icon('panel-r'));
+  const leftButton = h('button', { class: 'iconbtn', type: 'button', 'aria-label': t('drawer.workspaces'), 'aria-controls': 'drawer-left', 'aria-expanded': 'false', onclick: (e) => drawers.open('left', e.currentTarget) }, icon('panel-l'));
+  const rightButton = h('button', { class: 'iconbtn', type: 'button', 'aria-label': t('drawer.tools'), 'aria-controls': 'drawer-right', 'aria-expanded': 'false', onclick: (e) => drawers.open('right', e.currentTarget) }, icon('panel-r'));
   const panel = h('main', { class: 'panel' }, todoBar, tx, ended, asks, h('div', { class: 'thinkwrap' }, thinking, stopError), queued, form);
   const head = h('header', { class: 'convhead' },
     leftButton,
-    h('a', { class: 'wschip', href: '#/', 'aria-label': 'Back to Inbox' }, avatar, h('span', { class: 'tw' }, title, where), icon('chevd', 'cd')),
+    h('a', { class: 'wschip', href: '#/', 'aria-label': t('nav.back_inbox') }, avatar, h('span', { class: 'tw' }, title, where), icon('chevd', 'cd')),
     closeButton,
     rightButton);
   // The drawers, the desktop's rails: the workspaces from the left, the
   // tools from the right, over a scrim that closes them.
-  const closeDrawer = () => h('button', { class: 'iconbtn', type: 'button', 'aria-label': 'Close', onclick: () => drawers.close() }, icon('x'));
+  const closeDrawer = () => h('button', { class: 'iconbtn', type: 'button', 'aria-label': t('common.close'), onclick: () => drawers.close() }, icon('x'));
   const scrim = h('div', { class: 'scrim', hidden: true, 'aria-hidden': 'true', onclick: () => drawers.close() });
-  const leftHeading = h('h2', { tabindex: '-1' }, 'Workspaces');
+  const leftHeading = h('h2', { tabindex: '-1' }, t('drawer.workspaces'));
   const leftBody = h('div', { class: 'dbody' });
-  const leftDrawer = h('section', { class: 'drawer left', id: 'drawer-left', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Workspaces', inert: true },
+  const leftDrawer = h('section', { class: 'drawer left', id: 'drawer-left', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('drawer.workspaces'), inert: true },
     h('header', { class: 'dhead' }, leftHeading, closeDrawer()),
     leftBody,
     // The Inbox's sections; the Machines screen starts a new session.
-    h('nav', { class: 'dfoot', 'aria-label': 'Sections' }, [['#/', 'inbox', 'Inbox'], ['#/machines', 'plus', 'New session'], ['#/stats', 'chart', 'Stats'], ['#/settings', 'gear', 'Settings']]
+    h('nav', { class: 'dfoot', 'aria-label': t('nav.sections') }, [['#/', 'inbox', t('nav.inbox')], ['#/machines', 'plus', t('nav.new_session')], ['#/stats', 'chart', t('screen.stats')], ['#/settings', 'gear', t('screen.settings')]]
       .map(([href, name, text]) => h('a', { class: 'fbtn', href, onclick: (e) => { e.preventDefault(); navigate(href); } }, icon(name), text))));
-  const rightDrawer = h('section', { class: 'drawer right', id: 'drawer-right', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Tools', inert: true });
+  const rightDrawer = h('section', { class: 'drawer right', id: 'drawer-right', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('drawer.tools'), inert: true });
   screen.replaceChildren(head, panel, scrim, leftDrawer, rightDrawer);
-  tx.append(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading the conversation…'));
+  tx.append(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('conv.loading')));
   const follow = () => {
     if (c.stick) tx.scrollTop = tx.scrollHeight;
   };
@@ -1804,7 +1825,7 @@ function conversation(machineId, sessionId) {
       c.stick = true;
       tx.replaceChildren();
       for (const item of c.items) tx.append((item.el = renderItem(item, expanded, rctx)));
-      if (c.loaded && !c.items.length && !c.outbox.length) tx.append(h('p', { class: 'line first' }, 'No messages yet. Write the first one below.'));
+      if (c.loaded && !c.items.length && !c.outbox.length) tx.append(h('p', { class: 'line first' }, t('conv.empty')));
       c.reset = false;
     } else {
       tx.querySelector(':scope > .line.first')?.remove();
@@ -1825,11 +1846,11 @@ function conversation(machineId, sessionId) {
 
   function drawHeader() {
     const { machine, session } = meta();
-    const name = session?.title?.trim() || basename(session?.cwd) || 'Session';
+    const name = session?.title?.trim() || basename(session?.cwd) || t('conv.session');
     title.textContent = name;
     title.title = name;
     avatar.textContent = (/[\p{L}\p{N}]/u.exec(name)?.[0] || '·').toUpperCase();
-    document.title = `${name} · Gentle Shell`;
+    document.title = t('doc.session', { name });
     where.textContent = [machine?.name, session?.cwd, currentModel(bar.model, c.state)?.id].filter(Boolean).join(' · ');
   }
 
@@ -1846,14 +1867,14 @@ function conversation(machineId, sessionId) {
     stopButton.disabled = stopping || !isWorking();
     thinking.hidden = !busy;
     thinking.classList.toggle('waits', waits);
-    thinkingLabel.textContent = waits ? 'Waiting for you' : 'Thinking…';
+    thinkingLabel.textContent = waits ? t('state.waiting') : t('thinking.live');
     tick();
     tx.setAttribute('aria-busy', String(busy));
 
     ended.hidden = !c.ended && !off;
     ended.textContent = c.ended
-      ? `This session ended${c.ended === true ? '' : `: ${c.ended}`}.`
-      : off ? `${machine.name} is not reachable (${lastSeen(machine)}). Messages can't be sent until it is back.` : '';
+      ? (c.ended === true ? t('conv.ended') : t('conv.ended_why', { reason: c.ended }))
+      : off ? t('conv.machine_off', { machine: machine.name, seen: lastSeen(machine) }) : '';
 
     // Redraw the questions only when one changed, so typing an answer keeps
     // its field while records stream in.
@@ -1863,8 +1884,8 @@ function conversation(machineId, sessionId) {
       refill(asks, [...c.questions.values()].map(askCard));
     }
     refill(queued, [
-      ...c.queue.map((text) => h('li', {}, `Queued · ${firstLine(text, 120)}`)),
-      ...c.outbox.filter((e) => e.steer).map((e) => h('li', { class: 'sending' }, `Sending · ${firstLine(e.text, 120)}`)),
+      ...c.queue.map((text) => h('li', {}, t('conv.queued_item', { text: firstLine(text, 120) }))),
+      ...c.outbox.filter((e) => e.steer).map((e) => h('li', { class: 'sending' }, t('conv.sending_item', { text: firstLine(e.text, 120) }))),
     ]);
     drawTodo();
     drawBar();
@@ -1874,8 +1895,8 @@ function conversation(machineId, sessionId) {
     closeButton.hidden = Boolean(c.ended) || c.gone;
     sendButton.disabled = blocked || blockedSend();
     attachButton.disabled = blocked;
-    input.placeholder = working ? 'Steer the agent…' : 'Message the agent…';
-    sendButton.setAttribute('aria-label', working ? 'Send to the running agent' : 'Send');
+    input.placeholder = working ? t('conv.placeholder_steer') : t('conv.placeholder');
+    sendButton.setAttribute('aria-label', working ? t('conv.send_steer') : t('conv.send'));
     follow();
   }
 
@@ -1895,8 +1916,8 @@ function conversation(machineId, sessionId) {
       body = [
         r.message ? h('div', { class: 'cmd' }, r.message) : null,
         h('div', { class: 'acts' },
-          h('button', { class: 'btn sec', type: 'button', disabled, 'data-key': `${id}-deny`, onclick: () => answer({ confirmed: false }) }, 'Deny'),
-          h('button', { class: 'btn primary', type: 'button', disabled, 'data-key': `${id}-ok`, onclick: () => answer({ confirmed: true }) }, 'Approve')),
+          h('button', { class: 'btn sec', type: 'button', disabled, 'data-key': `${id}-deny`, onclick: () => answer({ confirmed: false }) }, t('ask.deny')),
+          h('button', { class: 'btn primary', type: 'button', disabled, 'data-key': `${id}-ok`, onclick: () => answer({ confirmed: true }) }, t('ask.approve'))),
       ];
     } else if (r.method === 'select') {
       body = [
@@ -1905,7 +1926,7 @@ function conversation(machineId, sessionId) {
           const label = typeof option === 'string' ? option : option?.label ?? String(option);
           return h('button', { class: 'btn sec', type: 'button', disabled, 'data-key': `${id}-${i}`, onclick: () => answer({ value: label }) }, label);
         })),
-        h('button', { class: 'dismiss', type: 'button', disabled, 'data-key': `${id}-x`, onclick: () => answer({ cancelled: true }) }, 'Dismiss'),
+        h('button', { class: 'dismiss', type: 'button', disabled, 'data-key': `${id}-x`, onclick: () => answer({ cancelled: true }) }, t('ask.dismiss')),
       ];
     } else {
       const field = r.method === 'editor'
@@ -1918,16 +1939,16 @@ function conversation(machineId, sessionId) {
         e.preventDefault();
         answer({ value: field.value });
       } },
-      h('label', { class: 'sr', for: `${id}-v` }, r.title || 'Answer'),
+      h('label', { class: 'sr', for: `${id}-v` }, r.title || t('ask.answer')),
       field,
       h('div', { class: 'acts' },
-        h('button', { class: 'btn sec', type: 'button', disabled, 'data-key': `${id}-x`, onclick: () => answer({ cancelled: true }) }, 'Cancel'),
-        h('button', { class: 'btn primary', type: 'submit', disabled, 'data-key': `${id}-ok` }, 'Send')));
+        h('button', { class: 'btn sec', type: 'button', disabled, 'data-key': `${id}-x`, onclick: () => answer({ cancelled: true }) }, t('common.cancel')),
+        h('button', { class: 'btn primary', type: 'submit', disabled, 'data-key': `${id}-ok` }, t('conv.send'))));
     }
     return h('article', { class: 'ask', 'aria-labelledby': `${id}-q` },
-      h('h2', { class: 'q', id: `${id}-q` }, r.title || (r.method === 'confirm' ? 'Allow this?' : 'The agent asks')),
+      h('h2', { class: 'q', id: `${id}-q` }, r.title || (r.method === 'confirm' ? t('ask.allow') : t('ask.asks'))),
       body,
-      h('p', { class: 'outcome', role: 'status' }, q.busy ? 'Sending…' : q.done ? 'Answered. Waiting for the agent…' : ''),
+      h('p', { class: 'outcome', role: 'status' }, q.busy ? t('send.sending') : q.done ? t('ask.answered') : ''),
       h('p', { class: 'err', role: 'alert' }, q.error));
   }
 
@@ -1941,7 +1962,7 @@ function conversation(machineId, sessionId) {
       await request('api/answer', { machine: machineId, session: sessionId, id: q.req.id, ...payload });
       q.done = true;
     } catch (error) {
-      q.error = `${error.message} Your answer wasn't recorded; you can try again.`;
+      q.error = t('ask.not_recorded', { error: error.message });
     }
     q.busy = false;
     drawChrome();
@@ -2039,7 +2060,7 @@ function conversation(machineId, sessionId) {
     try {
       await request('api/command', { machine: machineId, session: sessionId, command: { type: 'abort' } });
     } catch (error) {
-      stopError.textContent = `Couldn't stop it: ${error.message}`;
+      stopError.textContent = t('conv.stop_failed', { error: error.message });
     }
     stopping = false;
     stopButton.disabled = !isWorking();
@@ -2049,7 +2070,7 @@ function conversation(machineId, sessionId) {
 
   function askClose() {
     const { machine, session } = meta();
-    const name = session?.title?.trim() || basename(session?.cwd) || 'this session';
+    const name = session?.title?.trim() || basename(session?.cwd) || t('close.this_session');
     const error = h('p', { class: 'err', role: 'alert' });
     const go = h('button', { class: 'btn primary', type: 'button', onclick: async () => {
       go.disabled = true;
@@ -2062,10 +2083,10 @@ function conversation(machineId, sessionId) {
         error.textContent = err.message;
         go.disabled = false;
       }
-    } }, 'Close session');
-    const sheet = openSheet('Close this session?', [
-      h('p', { class: 'msg' }, `${name}’s agent stops on ${machine?.name || 'its machine'}, also in any tab that follows it there. Its conversation stays in the history.`),
-      h('div', { class: 'acts' }, h('button', { class: 'btn sec', type: 'button', onclick: () => sheet.close() }, 'Cancel'), go),
+    } }, t('close.button'));
+    const sheet = openSheet(t('close.title'), [
+      h('p', { class: 'msg' }, t('close.body', { name, machine: machine?.name || t('close.its_machine') })),
+      h('div', { class: 'acts' }, h('button', { class: 'btn sec', type: 'button', onclick: () => sheet.close() }, t('common.cancel')), go),
       error,
     ]);
   }
@@ -2094,8 +2115,8 @@ function conversation(machineId, sessionId) {
 
   function drawThumbs() {
     refill(thumbs, images.map((img, i) => h('li', {},
-      h('img', { src: img.url, alt: `Image ${i + 1}` }),
-      h('button', { class: 'x', type: 'button', 'aria-label': `Remove image ${i + 1}`, onclick: () => {
+      h('img', { src: img.url, alt: t('image.alt', { n: i + 1 }) }),
+      h('button', { class: 'x', type: 'button', 'aria-label': t('image.remove', { n: i + 1 }), onclick: () => {
         images.splice(i, 1);
         drawThumbs();
       } }, icon('x')))));
@@ -2115,16 +2136,16 @@ function conversation(machineId, sessionId) {
     // The desktop's task pill: its badge, the count, one bar per task up to
     // six (by state), and the task in hand.
     const bars = h('span', { class: 'bars', 'aria-hidden': 'true' }, c.todo.slice(0, 6).map((x) => h('i', { class: x.status })));
-    todoBar.replaceChildren(h('span', { class: 'tb', 'aria-hidden': 'true' }, icon('list')), h('span', { class: 'n' }, `${done}/${total}`), bars, h('span', { class: 't' }, current ? current.title : 'All done'), icon('chevd', 'go'));
-    todoBar.setAttribute('aria-label', `Plan: ${done} of ${total} done${current ? `, now: ${current.title}` : ''}. Show the plan`);
+    todoBar.replaceChildren(h('span', { class: 'tb', 'aria-hidden': 'true' }, icon('list')), h('span', { class: 'n' }, `${done}/${total}`), bars, h('span', { class: 't' }, current ? current.title : t('plan.all_done')), icon('chevd', 'go'));
+    todoBar.setAttribute('aria-label', current ? t('plan.aria_now', { done, total, task: current.title }) : t('plan.aria', { done, total }));
   }
 
   function showTodo() {
     const mark = { done: '✓', in_progress: '◐', blocked: '!', dropped: '–', pending: '' };
-    toolPanel('Plan', h('ol', { class: 'plan' }, (c.todo || []).map((x) => h('li', { class: x.status },
+    toolPanel(t('tools.plan'), h('ol', { class: 'plan' }, (c.todo || []).map((x) => h('li', { class: x.status },
       h('span', { class: 'ck' }, mark[x.status] || ''),
       h('span', { class: 'pt' }, x.title, x.note ? h('span', { class: 'pn' }, x.note) : null),
-      h('span', { class: 'ps' }, x.status.replace('_', ' '))))));
+      h('span', { class: 'ps' }, TODO_STATES[x.status]?.() ?? x.status.replace('_', ' '))))));
   }
 
   // -- the composer bar
@@ -2141,25 +2162,25 @@ function conversation(machineId, sessionId) {
     // As the desktop: the provider's dot and the model's name, the effort,
     // the context ring with its percentage, and the output tokens.
     if (model) {
-      items.push(h('button', { class: 'chip-btn model', type: 'button', 'aria-label': `Model: ${model.name || model.id}. Change it`, onclick: showModels },
+      items.push(h('button', { class: 'chip-btn model', type: 'button', 'aria-label': t('bar.model', { model: model.name || model.id }), onclick: showModels },
         h('span', { class: 'dot', 'aria-hidden': 'true' }), h('span', {}, model.name || model.id), icon('chevd')));
     }
-    if (thinking) items.push(chip(null, thinking, `Effort: ${thinking}. Change it`, showLevels));
+    if (thinking) items.push(chip(null, thinking, t('bar.effort', { level: thinking }), showLevels));
     const used = Math.min(100, Math.max(0, Number(bar.percent) || 0));
     const ring = h('span', { class: `ring ${contextTone(bar.percent)}`.trim(), style: `--p: ${used}`, 'aria-hidden': 'true' });
-    items.push(chip(ring, percentText(bar.percent), `Context used: ${percentText(bar.percent)}. Session stats`, openTool('session'), bar.percent >= 80 ? 'warn' : ''));
+    items.push(chip(ring, percentText(bar.percent), t('bar.context', { percent: percentText(bar.percent) }), openTool('session'), bar.percent >= 80 ? 'warn' : ''));
     const out = tokenCount(bar.stats?.tokens?.output);
-    if (out) items.push(h('span', { class: 'usage' }, `out ${out}`));
+    if (out) items.push(h('span', { class: 'usage' }, t('bar.out', { tokens: out })));
     {
-      items.push(chip('profile', bar.profile || 'Profile', 'Profiles', openTool('profiles')));
+      items.push(chip('profile', bar.profile || t('bar.profile'), t('tools.profiles'), openTool('profiles')));
       const running = (bar.agents || []).filter(isLiveAgent).length;
-      items.push(chip('agents', bar.agents ? `${running || bar.agents.length}` : '…', `Subagents: ${bar.agents ? bar.agents.length : 'loading'}`, openTool('agents'), running ? 'live' : ''));
+      items.push(chip('agents', bar.agents ? `${running || bar.agents.length}` : '…', bar.agents ? t('bar.agents', { count: bar.agents.length }) : t('bar.agents_loading'), openTool('agents'), running ? 'live' : ''));
       const jobsRunning = (bar.jobs || []).filter(isLiveJob).length;
-      items.push(chip('jobs', bar.jobs ? `${jobsRunning || bar.jobs.length}` : '…', `Background processes: ${bar.jobs ? bar.jobs.length : 'loading'}`, openTool('jobs'), jobsRunning ? 'live' : ''));
+      items.push(chip('jobs', bar.jobs ? `${jobsRunning || bar.jobs.length}` : '…', bar.jobs ? t('bar.jobs', { count: bar.jobs.length }) : t('bar.jobs_loading'), openTool('jobs'), jobsRunning ? 'live' : ''));
       const files = bar.changes?.files || [];
       const added = files.reduce((a, f) => a + (Number(f.added) || 0), 0);
       const deleted = files.reduce((a, f) => a + (Number(f.deleted) || 0), 0);
-      items.push(chip('diff', bar.changes ? (files.length ? `${files.length} · +${added} −${deleted}` : '0') : '…', `Changes: ${files.length} files`, openTool('changes')));
+      items.push(chip('diff', bar.changes ? (files.length ? `${files.length} · +${added} −${deleted}` : '0') : '…', t('bar.changes', { n: files.length }), openTool('changes')));
     }
     const focused = document.activeElement?.closest?.('.cbar') ? [...chips.children].indexOf(document.activeElement) : -1;
     chips.replaceChildren(...items);
@@ -2233,7 +2254,7 @@ function conversation(machineId, sessionId) {
   }
 
   async function showModels() {
-    const sheet = openSheet('Model', h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading models…'));
+    const sheet = openSheet(t('tools.model'), h('p', { class: 'loading' }, icon('spin', 'spin'), t('models.loading')));
     try {
       const models = (await command({ type: 'get_available_models' }))?.data?.models || [];
       const current = bar.model || c.state?.model;
@@ -2253,7 +2274,7 @@ function conversation(machineId, sessionId) {
               refill(sheet.body, h('p', { class: 'err' }, error.message));
             }
           },
-        }, h('span', { class: 'ol' }, h('b', {}, m.name || m.id), h('span', { class: 'd' }, [m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k context` : '', m.reasoning ? 'reasoning' : '', Array.isArray(m.input) && m.input.includes('image') ? 'images' : ''].filter(Boolean).join(' · '))),
+        }, h('span', { class: 'ol' }, h('b', {}, m.name || m.id), h('span', { class: 'd' }, [m.contextWindow ? t('models.context', { k: Math.round(m.contextWindow / 1000) }) : '', m.reasoning ? t('models.reasoning') : '', Array.isArray(m.input) && m.input.includes('image') ? t('models.images') : ''].filter(Boolean).join(' · '))),
         current?.id === m.id && current?.provider === m.provider ? icon('check', 'go') : null)))),
       ]));
     } catch (error) {
@@ -2271,7 +2292,7 @@ function conversation(machineId, sessionId) {
       bar.levels = levels;
     }
     const current = bar.thinking ?? c.state?.thinkingLevel;
-    const sheet = openSheet('Effort', h('ul', { class: 'opts' }, levels.map((level) => h('li', {}, h('button', {
+    const sheet = openSheet(t('tools.effort'), h('ul', { class: 'opts' }, levels.map((level) => h('li', {}, h('button', {
       class: `opt compact${level === current ? ' on' : ''}`, type: 'button',
       onclick: async () => {
         try {
@@ -2292,20 +2313,20 @@ function conversation(machineId, sessionId) {
     const tokens = st.tokens || {};
     const usage = st.contextUsage || {};
     const row = (k, v) => (v === '' || v == null ? null : h('div', { class: 'kv' }, h('span', {}, k), h('b', {}, v)));
-    const sheet = toolPanel('Session', [
-      h('div', { class: 'meter', role: 'meter', 'aria-valuenow': String(Math.round(usage.percent || 0)), 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': 'Context used' },
+    const sheet = toolPanel(t('tools.session'), [
+      h('div', { class: 'meter', role: 'meter', 'aria-valuenow': String(Math.round(usage.percent || 0)), 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': t('stats.context_used') },
         h('span', { style: `width:${Math.min(100, usage.percent || 0)}%` })),
       h('div', { class: 'kvs' },
-        row('Context', usage.tokens != null ? `${count(usage.tokens)} of ${count(usage.contextWindow)} tokens · ${percentText(usage.percent)}` : percentText(usage.percent)),
-        row('Input', count(tokens.input)), row('Output', count(tokens.output)),
-        row('Cache read', count(tokens.cacheRead)), row('Cache write', count(tokens.cacheWrite)),
-        row('Cost', money(st.cost)),
-        row('Messages', st.totalMessages != null ? count(st.totalMessages) : ''),
-        row('Tool calls', st.toolCalls != null ? count(st.toolCalls) : ''),
-        row('Permission mode', bar.permission), row('Review mode', bar.review)),
+        row(t('stats.context'), usage.tokens != null ? t('stats.context_of', { used: count(usage.tokens), window: count(usage.contextWindow), percent: percentText(usage.percent) }) : percentText(usage.percent)),
+        row(t('stats.input'), count(tokens.input)), row(t('stats.output'), count(tokens.output)),
+        row(t('stats.cache_read'), count(tokens.cacheRead)), row(t('stats.cache_write'), count(tokens.cacheWrite)),
+        row(t('stats.cost'), money(st.cost)),
+        row(t('stats.messages'), st.totalMessages != null ? count(st.totalMessages) : ''),
+        row(t('stats.tool_calls'), st.toolCalls != null ? count(st.toolCalls) : ''),
+        row(t('stats.permission'), bar.permission), row(t('stats.review'), bar.review)),
       h('button', { class: 'btn sec', type: 'button', onclick: async (e) => {
         e.currentTarget.disabled = true;
-        e.currentTarget.textContent = 'Compacting…';
+        e.currentTarget.textContent = t('stats.compacting');
         try {
           await command({ type: 'compact' });
           sheet.close();
@@ -2313,12 +2334,12 @@ function conversation(machineId, sessionId) {
         } catch (error) {
           sheet.body.append(h('p', { class: 'err' }, error.message));
         }
-      } }, 'Compact the context now'),
+      } }, t('stats.compact')),
     ]);
   }
 
   async function showProfiles() {
-    const sheet = toolPanel('Profiles', h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading profiles…'));
+    const sheet = toolPanel(t('tools.profiles'), h('p', { class: 'loading' }, icon('spin', 'spin'), t('profiles.loading')));
     try {
       const list = profileList(await ask('get_config', { store: 'profiles' }));
       bar.profiles = list;
@@ -2327,10 +2348,10 @@ function conversation(machineId, sessionId) {
         const confirm = result?.status === 'confirmation_required' ? result.confirmation : null;
         if (confirm?.token && !confirmation) {
           refill(sheet.body, [
-            h('p', { class: 'msg' }, h('b', {}, confirm.title || 'Apply this profile?'), h('br', {}), confirm.message || ''),
+            h('p', { class: 'msg' }, h('b', {}, confirm.title || t('profiles.confirm')), h('br', {}), confirm.message || ''),
             h('div', { class: 'acts' },
-              h('button', { class: 'btn sec', type: 'button', onclick: () => sheet.close() }, 'Cancel'),
-              h('button', { class: 'btn primary', type: 'button', onclick: () => apply(name, confirm.token).catch((error) => sheet.body.append(h('p', { class: 'err' }, error.message))) }, 'Apply')),
+              h('button', { class: 'btn sec', type: 'button', onclick: () => sheet.close() }, t('common.cancel')),
+              h('button', { class: 'btn primary', type: 'button', onclick: () => apply(name, confirm.token).catch((error) => sheet.body.append(h('p', { class: 'err' }, error.message))) }, t('profiles.apply'))),
           ]);
           return;
         }
@@ -2339,7 +2360,7 @@ function conversation(machineId, sessionId) {
         if (applied) bar.profile = name;
         const notes = result?.notes || [];
         refill(sheet.body, [
-          h('p', { class: 'msg' }, applied ? `Using “${name}” in this session.` : `“${name}” was not applied.`),
+          h('p', { class: 'msg' }, applied ? t('profiles.using', { name }) : t('profiles.not_applied', { name })),
           notes.map((n) => h('p', { class: `line ${n.level === 'warning' ? 'warn' : ''}` }, n.text)),
         ]);
         refreshAgent();
@@ -2351,26 +2372,26 @@ function conversation(machineId, sessionId) {
           class: `opt compact${name === bar.profile ? ' on' : ''}`, type: 'button',
           onclick: () => apply(name).catch((error) => sheet.body.append(h('p', { class: 'err' }, error.message))),
         }, h('span', { class: 'ol' }, h('b', {}, name), h('span', { class: 'd' }, list.summary(name))), name === bar.profile ? icon('check', 'go') : null))))
-        : h('p', { class: 'hint' }, 'No profiles yet. Make them in Gentle Shell on a computer.'));
+        : h('p', { class: 'hint' }, t('profiles.none')));
     } catch (error) {
       refill(sheet.body, h('p', { class: 'err' }, error.message));
     }
   }
 
   async function showAgents() {
-    const sheet = toolPanel('Subagents', h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading…'));
+    const sheet = toolPanel(t('tools.agents'), h('p', { class: 'loading' }, icon('spin', 'spin'), t('common.loading')));
     // The agents defined for the session, read each time the sheet opens. A
     // Gentle Shell too old to answer leaves the section out.
     const defined = h('div', { class: 'defs' });
-    const definedHead = () => h('h3', { class: 'eyebrow' }, 'Defined agents');
+    const definedHead = () => h('h3', { class: 'eyebrow' }, t('agents.defined'));
     ask('list_agent_definitions').then((answer) => {
       const list = agentDefinitions(answer);
-      refill(defined, [definedHead(), !list ? h('p', { class: 'err' }, 'The defined agents could not be read.')
+      refill(defined, [definedHead(), !list ? h('p', { class: 'err' }, t('agents.defined_unreadable'))
         : list.length ? h('ul', { class: 'runs' }, list.map((d) => h('li', {},
           h('b', {}, d.name),
           d.description ? h('p', { class: 'd' }, d.description) : null,
           d.meta ? h('p', { class: 'meta' }, d.meta) : null)))
-          : h('p', { class: 'hint' }, 'No agents defined for this session.')]);
+          : h('p', { class: 'hint' }, t('agents.defined_none'))]);
     }, (error) => {
       if (error.code !== 'unsupported_method') refill(defined, [definedHead(), h('p', { class: 'err' }, error.message)]);
     });
@@ -2389,14 +2410,14 @@ function conversation(machineId, sessionId) {
             thread.hidden = !thread.hidden;
             threadButton.setAttribute('aria-expanded', String(!thread.hidden));
             if (thread.hidden) return;
-            if (!drawn) refill(thread, h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading the thread…'));
+            if (!drawn) refill(thread, h('p', { class: 'loading' }, icon('spin', 'spin'), t('agents.thread_loading')));
             try {
               const shown = subagentThread(await ask('get_subagent_thread', { id: a.id }));
-              if (!shown) throw new Error('This subagent’s thread could not be read.');
+              if (!shown) throw new Error(t('agents.thread_unreadable'));
               const expanded = new Set();
               drawn = [
                 shown.earlier ? h('p', { class: 'line' }, shown.earlier) : null,
-                shown.items.length ? shown.items.map((item) => renderItem(item, expanded)) : h('p', { class: 'hint' }, 'This subagent has no activity yet.'),
+                shown.items.length ? shown.items.map((item) => renderItem(item, expanded)) : h('p', { class: 'hint' }, t('agents.thread_empty')),
               ];
               refill(thread, drawn);
             } catch (error) {
@@ -2408,11 +2429,11 @@ function conversation(machineId, sessionId) {
               }
               refill(thread, [h('p', { class: 'err' }, error.message), drawn]);
             }
-          } }, 'Thread');
+          } }, t('agents.thread'));
           return h('li', { class: live ? 'live' : '' },
             h('div', { class: 'rh' }, h('b', {}, a.agent || a.id), h('span', { class: `st ${live ? 'wait' : a.status === 'failed' ? 'off' : 'on'}` }, a.status)),
-            h('p', { class: 'd' }, [a.lastStep?.label || a.lastStep?.text || a.label, a.activeTool ? `running ${a.activeTool}` : ''].filter(Boolean).join(' · ')),
-            h('p', { class: 'meta' }, [a.model, a.thinking, a.turns != null ? `${a.turns} turns` : '', a.toolCalls != null ? `${a.toolCalls} tools` : '', money(a.usage?.cost)].filter(Boolean).join(' · ')),
+            h('p', { class: 'd' }, [a.lastStep?.label || a.lastStep?.text || a.label, a.activeTool ? t('agents.running_tool', { tool: a.activeTool }) : ''].filter(Boolean).join(' · ')),
+            h('p', { class: 'meta' }, [a.model, a.thinking, a.turns != null ? t('count.turns', { n: a.turns }) : '', a.toolCalls != null ? t('count.tools', { n: a.toolCalls }) : '', money(a.usage?.cost)].filter(Boolean).join(' · ')),
             live ? h('button', { class: 'btn sec small', type: 'button', onclick: async (e) => {
               e.currentTarget.disabled = true;
               try {
@@ -2421,9 +2442,9 @@ function conversation(machineId, sessionId) {
                 sheet.body.append(h('p', { class: 'err' }, error.message));
               }
               draw();
-            } }, 'Cancel') : null,
+            } }, t('common.cancel')) : null,
             threadsOffered ? [threadButton, thread] : null);
-        })) : h('p', { class: 'hint' }, 'No subagents in this session.'), defined]);
+        })) : h('p', { class: 'hint' }, t('agents.none')), defined]);
       } catch (error) {
         refill(sheet.body, h('p', { class: 'err' }, error.message));
       }
@@ -2432,7 +2453,7 @@ function conversation(machineId, sessionId) {
   }
 
   async function showJobs() {
-    const sheet = toolPanel('Background processes', h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading…'));
+    const sheet = toolPanel(t('tools.jobs'), h('p', { class: 'loading' }, icon('spin', 'spin'), t('common.loading')));
     const draw = async () => {
       try {
         const jobs = (await ask('list_jobs'))?.jobs || [];
@@ -2443,19 +2464,19 @@ function conversation(machineId, sessionId) {
           const out = h('div', { class: 'tool-detail', hidden: true });
           return h('li', { class: live ? 'live' : '' },
             h('div', { class: 'rh' }, h('b', {}, j.label || j.id), h('span', { class: `st ${live ? 'wait' : j.exitCode && j.exitCode !== 0 ? 'off' : 'on'}` }, j.exitCode != null && !live ? `${j.status} · ${typeof j.exitCode === 'object' ? JSON.stringify(j.exitCode) : j.exitCode}` : j.status)),
-            h('p', { class: 'meta' }, [validTime(j.startedAt) ? `started ${ago(j.startedAt)} ago` : '', validTime(j.endedAt) ? `ended ${ago(j.endedAt)} ago` : ''].filter(Boolean).join(' · ')),
+            h('p', { class: 'meta' }, [validTime(j.startedAt) ? t('jobs.started', { when: since(j.startedAt) }) : '', validTime(j.endedAt) ? t('jobs.ended', { when: since(j.endedAt) }) : ''].filter(Boolean).join(' · ')),
             h('div', { class: 'acts' },
               h('button', { class: 'btn sec small', type: 'button', onclick: async () => {
                 out.hidden = !out.hidden;
                 if (out.hidden) return;
-                out.replaceChildren(h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading output…'));
+                out.replaceChildren(h('p', { class: 'loading' }, icon('spin', 'spin'), t('jobs.output_loading')));
                 try {
                   const data = await ask('get_job_output', { id: j.id });
-                  out.replaceChildren(h('pre', {}, String(data?.output ?? data?.text ?? '').split('\n').slice(-OUTPUT_LINES).join('\n') || '(no output)'));
+                  out.replaceChildren(h('pre', {}, String(data?.output ?? data?.text ?? '').split('\n').slice(-OUTPUT_LINES).join('\n') || t('jobs.no_output')));
                 } catch (error) {
                   out.replaceChildren(h('p', { class: 'err' }, error.message));
                 }
-              } }, 'Output'),
+              } }, t('output.label')),
               live ? h('button', { class: 'btn sec small', type: 'button', onclick: async (e) => {
                 e.currentTarget.disabled = true;
                 try {
@@ -2464,9 +2485,9 @@ function conversation(machineId, sessionId) {
                   sheet.body.append(h('p', { class: 'err' }, error.message));
                 }
                 draw();
-              } }, 'Stop') : null),
+              } }, t('conv.stop')) : null),
             out);
-        })) : h('p', { class: 'hint' }, 'No background processes in this session.'));
+        })) : h('p', { class: 'hint' }, t('jobs.none')));
       } catch (error) {
         refill(sheet.body, h('p', { class: 'err' }, error.message));
       }
@@ -2475,7 +2496,7 @@ function conversation(machineId, sessionId) {
   }
 
   async function showChanges() {
-    const sheet = toolPanel('Changes', h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading changes…'));
+    const sheet = toolPanel(t('tools.changes'), h('p', { class: 'loading' }, icon('spin', 'spin'), t('changes.loading')));
     try {
       const changes = (await ask('get_changes')) || { roots: [], files: [] };
       bar.changes = changes;
@@ -2483,7 +2504,7 @@ function conversation(machineId, sessionId) {
       const roots = new Map((changes.roots || []).map((r) => [r.id, r.label]));
       const files = changes.files || [];
       if (!files.length) {
-        refill(sheet.body, h('p', { class: 'hint' }, 'No uncommitted changes.'));
+        refill(sheet.body, h('p', { class: 'hint' }, t('changes.none')));
         return;
       }
       refill(sheet.body, [
@@ -2496,10 +2517,10 @@ function conversation(machineId, sessionId) {
               diff.hidden = !open;
               button.setAttribute('aria-expanded', String(open));
               if (!open || diff.childNodes.length) return;
-              diff.append(h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading the diff…'));
+              diff.append(h('p', { class: 'loading' }, icon('spin', 'spin'), t('changes.diff_loading')));
               try {
                 const data = await ask('get_change_diff', { root: f.root, path: f.path });
-                diff.replaceChildren(unifiedDiff(data?.diff || ''), data?.truncated ? h('p', { class: 'line' }, 'The diff was cut short; see the rest on the computer.') : null);
+                diff.replaceChildren(unifiedDiff(data?.diff || ''), data?.truncated ? h('p', { class: 'line' }, t('changes.cut')) : null);
               } catch (error) {
                 diff.replaceChildren(h('p', { class: 'err' }, error.message));
               }
@@ -2512,7 +2533,7 @@ function conversation(machineId, sessionId) {
             return h('li', { class: 'tool' }, button, diff);
           })),
         ]),
-        changes.truncated ? h('p', { class: 'line' }, `Showing the first ${files.length} changed files.`) : null,
+        changes.truncated ? h('p', { class: 'line' }, t('changes.first', { n: files.length })) : null,
       ]);
     } catch (error) {
       refill(sheet.body, h('p', { class: 'err' }, error.message));
@@ -2524,14 +2545,14 @@ function conversation(machineId, sessionId) {
   // The tools of the tool drawer: each opens there with what its sheet
   // showed; Stats and Settings are screens of their own.
   const TOOLS = {
-    changes: { title: 'Changes', icon: 'diff', show: showChanges },
-    agents: { title: 'Subagents', icon: 'agents', show: showAgents },
-    jobs: { title: 'Background processes', icon: 'jobs', show: showJobs },
-    plan: { title: 'Plan', icon: 'list', show: showTodo },
-    session: { title: 'Session', icon: 'gauge', show: showStats },
-    stats: { title: 'Stats', icon: 'chart', href: '#/stats' },
-    profiles: { title: 'Profiles', icon: 'profile', show: showProfiles },
-    settings: { title: 'Settings', icon: 'gear', href: '#/settings' },
+    changes: { title: () => t('tools.changes'), icon: 'diff', show: showChanges },
+    agents: { title: () => t('tools.agents'), icon: 'agents', show: showAgents },
+    jobs: { title: () => t('tools.jobs'), icon: 'jobs', show: showJobs },
+    plan: { title: () => t('tools.plan'), icon: 'list', show: showTodo },
+    session: { title: () => t('tools.session'), icon: 'gauge', show: showStats },
+    stats: { title: () => t('screen.stats'), icon: 'chart', href: '#/stats' },
+    profiles: { title: () => t('tools.profiles'), icon: 'profile', show: showProfiles },
+    settings: { title: () => t('screen.settings'), icon: 'gear', href: '#/settings' },
   };
   let toolBody = null; // where the tool open in the drawer draws
 
@@ -2539,7 +2560,7 @@ function conversation(machineId, sessionId) {
   // `close`, which closes the drawer. A tool the drawer no longer shows (the
   // reader went back meanwhile) draws nowhere.
   function toolPanel(title, content) {
-    const body = toolBody && TOOLS[drawers.at().tool]?.title === title ? toolBody : h('div', {});
+    const body = toolBody && TOOLS[drawers.at().tool]?.title() === title ? toolBody : h('div', {});
     body.replaceChildren();
     append(body, content);
     return { body, close: () => { if (body.isConnected) drawers.close(); } };
@@ -2549,7 +2570,7 @@ function conversation(machineId, sessionId) {
   // state, the one open here marked; a session tapped opens in its place.
   function drawWorkspaces() {
     if (!state.machines) {
-      refill(leftBody, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading sessions…'));
+      refill(leftBody, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('inbox.loading')));
       return leftHeading;
     }
     const groups = projectGroups(state.machines, { machine: machineId, session: sessionId });
@@ -2568,14 +2589,14 @@ function conversation(machineId, sessionId) {
       },
       h('span', { class: 'sm', 'aria-hidden': 'true' }, stateMark(group, off)),
       h('span', { class: 't' }, sessionTitle(session)),
-      h('span', { class: 'sw' }, off ? 'Not reachable' : GROUPS.find((g) => g.id === group).label)));
+      h('span', { class: 'sw' }, off ? t('machine.unreachable') : GROUPS.find((g) => g.id === group).one())));
     };
     refill(leftBody, state.machines.map((machine) => [
-      h('h3', { class: 'eyebrow dmach' }, h('span', {}, machine.name), h('span', { class: 'dcount' }, machine.status === 'unreachable' ? 'Not reachable' : sessionCounts(machine))),
+      h('h3', { class: 'eyebrow dmach' }, h('span', {}, machine.name), h('span', { class: 'dcount' }, machine.status === 'unreachable' ? t('machine.unreachable') : sessionCounts(machine))),
       h('ul', { class: 'projs' }, groups.filter((g) => g.machine === machine).map((g) => h('li', { class: 'proj', 'aria-current': g.current ? 'true' : null },
         h('div', { class: 'phead' },
           h('span', { class: g.current ? 'tile cur' : 'tile', 'aria-hidden': 'true' }, g.initials),
-          h('span', { class: 'pcol' }, h('b', {}, g.name || 'No folder'), h('span', { class: 'meta' }, plural(g.sessions.length, 'session')))),
+          h('span', { class: 'pcol' }, h('b', {}, g.name || t('drawer.no_folder')), h('span', { class: 'meta' }, t('count.sessions', { n: g.sessions.length })))),
         h('ul', {}, g.sessions.map(sessionLink))))),
     ]));
     return leftHeading;
@@ -2585,22 +2606,22 @@ function conversation(machineId, sessionId) {
   // list and Close.
   function drawTools(at) {
     const tool = TOOLS[at.tool]?.show ? TOOLS[at.tool] : null;
-    const heading = h('h2', { tabindex: '-1' }, tool ? tool.title : 'Tools');
-    rightDrawer.setAttribute('aria-label', tool ? tool.title : 'Tools');
+    const heading = h('h2', { tabindex: '-1' }, tool ? tool.title() : t('drawer.tools'));
+    rightDrawer.setAttribute('aria-label', tool ? tool.title() : t('drawer.tools'));
     if (!tool) {
       toolBody = null;
       rightDrawer.replaceChildren(h('header', { class: 'dhead' }, heading, closeDrawer()),
-        h('nav', { class: 'dbody', 'aria-label': 'Tools' }, drawerTools({ plan: Boolean(c.todo?.length) }).map((id) => {
-          const t = TOOLS[id];
-          return t.href
-            ? h('a', { class: 'dtool', href: t.href, onclick: (e) => { e.preventDefault(); navigate(t.href); } }, icon(t.icon), t.title)
-            : h('button', { class: 'dtool', type: 'button', onclick: () => drawers.tool(id) }, icon(t.icon), t.title);
+        h('nav', { class: 'dbody', 'aria-label': t('drawer.tools') }, drawerTools({ plan: Boolean(c.todo?.length) }).map((id) => {
+          const entry = TOOLS[id];
+          return entry.href
+            ? h('a', { class: 'dtool', href: entry.href, onclick: (e) => { e.preventDefault(); navigate(entry.href); } }, icon(entry.icon), entry.title())
+            : h('button', { class: 'dtool', type: 'button', onclick: () => drawers.tool(id) }, icon(entry.icon), entry.title());
         })));
       return heading;
     }
-    toolBody = h('div', { class: 'dbody tbody' }, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading…'));
+    toolBody = h('div', { class: 'dbody tbody' }, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('common.loading')));
     rightDrawer.replaceChildren(h('header', { class: 'dhead' },
-      h('button', { class: 'dback', type: 'button', onclick: () => drawers.back() }, icon('back'), 'Tools'),
+      h('button', { class: 'dback', type: 'button', onclick: () => drawers.back() }, icon('back'), t('drawer.tools')),
       heading, closeDrawer()), toolBody);
     tool.show();
     return heading;
@@ -2666,9 +2687,9 @@ function conversation(machineId, sessionId) {
     } else {
       c.gone = true;
       tx.replaceChildren(h('div', { class: 'empty' },
-        h('h2', {}, 'This session isn’t there'),
-        h('p', {}, `It ended, or it was closed on ${machine?.name || 'its machine'}.`),
-        h('a', { class: 'btn sec', href: '#/' }, icon('back'), 'Back to Inbox')));
+        h('h2', {}, t('gone.title')),
+        h('p', {}, t('gone.body', { machine: machine?.name || t('close.its_machine') })),
+        h('a', { class: 'btn sec', href: '#/' }, icon('back'), t('nav.back_inbox'))));
     }
     drawChrome();
   }
@@ -2816,9 +2837,9 @@ function saveFolders(machine, memory) {
 }
 
 function machineStatus(machine) {
-  if (machine.status === 'connected') return { text: 'Online', tone: 'on', icon: 'check' };
-  if (machine.status === 'connecting') return { text: 'Connecting…', tone: 'wait', icon: 'spin' };
-  return { text: `Not reachable · ${lastSeen(machine)}`, tone: 'off', icon: 'off' };
+  if (machine.status === 'connected') return { text: t('machine.online'), tone: 'on', icon: 'check' };
+  if (machine.status === 'connecting') return { text: t('machine.connecting'), tone: 'wait', icon: 'spin' };
+  return { text: t('machine.unreachable_since', { seen: lastSeen(machine) }), tone: 'off', icon: 'off' };
 }
 
 function sessionCounts(machine) {
@@ -2826,9 +2847,9 @@ function sessionCounts(machine) {
   const working = sessions.filter((s) => s.state === 'working').length;
   const need = sessions.filter((s) => s.state === 'waiting').length;
   const parts = [];
-  if (working) parts.push(`${working} working`);
-  if (need) parts.push(`${need} ${need === 1 ? 'needs' : 'need'} you`);
-  if (!parts.length) parts.push(plural(sessions.length, 'session'));
+  if (working) parts.push(t('count.working', { n: working }));
+  if (need) parts.push(t('count.need_you', { n: need }));
+  if (!parts.length) parts.push(t('count.sessions', { n: sessions.length }));
   return parts.join(', ');
 }
 
@@ -2852,7 +2873,7 @@ function machinesScreen() {
   const startButton = h('button', { class: 'btn primary', type: 'button', onclick: start });
   const openError = h('p', { class: 'err', role: 'alert' });
   screen.replaceChildren(
-    navbar('Machines'),
+    navbar(t('screen.machines')),
     h('main', {}, h('div', { class: 'scroll' }, machineList, folders), h('div', { class: 'foot' }, openError, startButton)),
   );
 
@@ -2918,13 +2939,13 @@ function machinesScreen() {
     try {
       const data = await request('api/open', { machine: machine.id, cwd: path });
       if (left) return;
-      if (!data?.session) throw new Error(`${machine.name} didn't say which session it started.`);
+      if (!data?.session) throw new Error(t('open.no_session', { machine: machine.name }));
       keep(rememberFolder(memory(), path, Date.now()));
       location.hash = sessionHref(machine.id, data.session);
       return;
     } catch (error) {
       if (left) return;
-      openError.textContent = `Couldn't start a session: ${error.message}`;
+      openError.textContent = t('open.failed', { error: error.message });
     }
     pick.opening = false;
     drawFoot();
@@ -2944,7 +2965,7 @@ function machinesScreen() {
 
   function drawMachines() {
     if (!state.machines) {
-      refill(machineList, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading machines…'));
+      refill(machineList, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('machines.loading')));
       return;
     }
     if (!pick.machine || selected()?.status !== 'connected') {
@@ -2970,17 +2991,17 @@ function machinesScreen() {
       },
       h('span', { class: 'oi' }, icon(machine.status === 'unreachable' ? 'off' : osIcon(machine.os))),
       h('span', { class: 'ol' },
-        h('b', {}, machine.name, machine.host ? h('span', { class: 'tag' }, 'Host') : null),
+        h('b', {}, machine.name, machine.host ? h('span', { class: 'tag' }, t('machine.host')) : null),
         h('span', { id: descId }, [osName(machine.os), status.text, machine.status === 'connected' ? sessionCounts(machine) : null].filter(Boolean).join(' · '))),
       h('span', { class: 'radio' })));
     });
     refill(machineList, [
-      h('h2', { class: 'label eyebrow', id: 'start-on' }, 'Start a session on'),
+      h('h2', { class: 'label eyebrow', id: 'start-on' }, t('open.start_on')),
       state.machines.length
         ? h('ul', { class: 'opts', role: 'radiogroup', 'aria-labelledby': 'start-on', onkeydown: radioKeys }, items)
-        : h('p', { class: 'hint' }, 'No machines yet. Add them in Gentle Shell on a computer: Settings › Remote access.'),
+        : h('p', { class: 'hint' }, t('machines.none')),
       state.machines.length && !state.machines.some((m) => m.status === 'connected')
-        ? h('p', { class: 'hint' }, 'No machine is connected right now. Sessions can start once one is back.')
+        ? h('p', { class: 'hint' }, t('machines.none_connected'))
         : null,
     ]);
   }
@@ -2997,7 +3018,7 @@ function machinesScreen() {
     const favourites = memory().favourites;
     const pinned = (path) => favourites.some((f) => samePlace(f, path));
     const star = (path, rowKey) => h('button', {
-      class: 'star', type: 'button', 'aria-pressed': String(pinned(path)), 'aria-label': `Favourite: ${basename(path)}`, 'data-key': `${rowKey}*`,
+      class: 'star', type: 'button', 'aria-pressed': String(pinned(path)), 'aria-label': t('open.favourite', { name: basename(path) }), 'data-key': `${rowKey}*`,
       onclick: () => {
         const was = memory().favourites.some((f) => samePlace(f, path));
         keep(was ? unpinFolder(memory(), path) : pinFolder(memory(), path));
@@ -3021,45 +3042,45 @@ function machinesScreen() {
     const projects = projectFolders(machine.sessions, memory().opened);
     const children = [];
     if (projects.length) {
-      children.push(h('h2', { class: 'label eyebrow', id: 'projects' }, 'Projects'),
+      children.push(h('h2', { class: 'label eyebrow', id: 'projects' }, t('open.projects')),
         h('ul', { class: 'opts', 'aria-labelledby': 'projects' }, projects.map((path) => place(path, `p-${path}`, () => openIn(path)))));
     }
     if (favourites.length) {
-      children.push(h('h2', { class: 'label eyebrow', id: 'favourites' }, 'Favourites'),
+      children.push(h('h2', { class: 'label eyebrow', id: 'favourites' }, t('open.favourites')),
         h('ul', { class: 'opts', 'aria-labelledby': 'favourites' }, favourites.map((path) => place(path, `v-${path}`, () => openIn(path)))));
     }
     if (pick.roots.length) {
-      children.push(h('h2', { class: 'label eyebrow', id: 'drives' }, 'This computer'),
+      children.push(h('h2', { class: 'label eyebrow', id: 'drives' }, t('open.this_computer')),
         h('div', { class: 'drives', role: 'group', 'aria-labelledby': 'drives' }, pick.roots.map((root) => h('button', {
-          class: 'drive', type: 'button', 'data-key': `d-${root}`, 'aria-label': `Drive ${basename(root)}`, onclick: () => browse(root),
+          class: 'drive', type: 'button', 'data-key': `d-${root}`, 'aria-label': t('open.drive', { name: basename(root) }), onclick: () => browse(root),
         }, icon('drive'), h('span', { class: 'letter' }, basename(root))))));
     }
-    if (projects.length || favourites.length) children.push(h('p', { class: 'hint' }, 'Tap a project or favourite to start a session there.'));
+    if (projects.length || favourites.length) children.push(h('p', { class: 'hint' }, t('open.tap_hint')));
     children.push(
-      h('h2', { class: 'label eyebrow', id: 'folder-on' }, `Folder on ${machine.name}`),
+      h('h2', { class: 'label eyebrow', id: 'folder-on' }, t('open.folder_on', { machine: machine.name })),
       h('div', { class: 'where-row' },
-        h('span', { class: 'path' }, pick.drives ? 'This computer' : pick.path || '~'),
+        h('span', { class: 'path' }, pick.drives ? t('open.this_computer') : pick.path || '~'),
         pick.path && !pick.drives ? star(pick.path, 'here') : null,
-        h('button', { class: 'btn sec small', type: 'button', disabled: !(parent || toDrives) || pick.loading, 'data-key': 'up', onclick: () => (parent ? browse(parent) : showDrives()) }, icon('up'), 'Up')),
+        h('button', { class: 'btn sec small', type: 'button', disabled: !(parent || toDrives) || pick.loading, 'data-key': 'up', onclick: () => (parent ? browse(parent) : showDrives()) }, icon('up'), t('open.up'))),
     );
     if (pick.drives && !pick.loading && !pick.error) {
-      children.push(h('ul', { class: 'opts', 'aria-label': 'Drives', 'data-list': 'browse' }, pick.roots.map((root) =>
+      children.push(h('ul', { class: 'opts', 'aria-label': t('open.drives'), 'data-list': 'browse' }, pick.roots.map((root) =>
         place(root, `r-${root}`, () => browse(root), { name: root, shown: '', icon: 'drive', pin: false, go: true }))));
     } else if (pick.loading) {
-      children.push(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Reading the folder…'));
+      children.push(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('open.reading')));
     } else if (pick.error) {
-      children.push(h('p', { class: 'err', role: 'alert' }, `Couldn't read the folder: ${pick.error}`),
-        h('button', { class: 'btn sec small', type: 'button', onclick: () => browse(pick.path || '') }, 'Try again'));
+      children.push(h('p', { class: 'err', role: 'alert' }, t('open.read_failed', { error: pick.error })),
+        h('button', { class: 'btn sec small', type: 'button', onclick: () => browse(pick.path || '') }, t('common.try_again')));
     } else if (pick.entries) {
       const dirs = pick.entries
         .filter((e) => e?.dir && e.name && !e.name.startsWith('.'))
         .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
       children.push(dirs.length
-        ? h('ul', { class: 'opts', 'aria-label': `Folders in ${basename(pick.path)}`, 'data-list': 'browse' }, dirs.map((entry) => {
+        ? h('ul', { class: 'opts', 'aria-label': t('open.folders_in', { name: basename(pick.path) }), 'data-list': 'browse' }, dirs.map((entry) => {
           const path = joinPath(pick.path, entry.name);
-          return place(path, `f-${entry.name}`, () => browse(path), { shown: '', tag: entry.repo ? h('span', { class: 'tag' }, 'Repo') : null, go: true });
+          return place(path, `f-${entry.name}`, () => browse(path), { shown: '', tag: entry.repo ? h('span', { class: 'tag' }, t('open.repo')) : null, go: true });
         }))
-        : h('p', { class: 'hint' }, 'No folders inside this one.'));
+        : h('p', { class: 'hint' }, t('open.no_folders')));
     }
     refill(folders, children);
   }
@@ -3069,8 +3090,8 @@ function machinesScreen() {
     const ready = machine?.status === 'connected' && pick.path && !pick.loading;
     startButton.disabled = !ready || pick.opening;
     startButton.textContent = pick.opening
-      ? 'Starting…'
-      : ready ? `Start in ${basename(pick.path)}` : 'Start a session';
+      ? t('open.starting')
+      : ready ? t('open.start_in', { name: basename(pick.path) }) : t('open.start');
   }
 
   function draw() {
@@ -3096,11 +3117,11 @@ function resetText(at) {
   if (typeof at !== 'number' || !Number.isFinite(at)) return '';
   const ms = at < 1e12 ? at * 1000 : at;
   const s = Math.round((ms - Date.now()) / 1000);
-  if (s <= 0) return 'resets now';
+  if (s <= 0) return t('reset.now');
   const d = Math.floor(s / 86400);
   const hours = Math.floor((s % 86400) / 3600);
   const m = Math.floor((s % 3600) / 60);
-  return `resets in ${d ? `${d}d ${hours}h` : hours ? `${hours}h ${m}m` : `${m}m`}`;
+  return t('reset.in', { time: d ? t('time.days_hours', { d, h: hours }) : hours ? t('time.hours_minutes', { h: hours, m }) : t('time.minutes', { n: m }) });
 }
 
 export function usageRows(data) {
@@ -3127,7 +3148,7 @@ function statsScreen() {
   const body = h('div', { class: 'scroll' });
   const asked = new Map(); // machine id -> {loading, error, usage, stats, session}
   let left = false;
-  screen.replaceChildren(navbar('Stats'), h('main', {}, body));
+  screen.replaceChildren(navbar(t('screen.stats')), h('main', {}, body));
 
   async function load(machine, refresh = false) {
     const session = (machine.sessions || []).find((x) => x.state === 'working') || (machine.sessions || [])[0];
@@ -3152,11 +3173,11 @@ function statsScreen() {
       p.status && !/^(ok|ready|fresh)$/i.test(p.status) ? h('p', { class: 'line warn' }, p.status) : null,
       p.limits.map((l) => h('div', { class: 'limit' },
         (l.name && l.name !== (PROVIDER_NAMES[p.provider] || p.provider)) || l.reached
-          ? h('p', { class: 'lname' }, l.name, l.reached ? h('span', { class: 'tag bad' }, 'Limit reached') : null) : null,
+          ? h('p', { class: 'lname' }, l.name, l.reached ? h('span', { class: 'tag bad' }, t('usage.limit_reached')) : null) : null,
         l.windows.map((w) => h('div', { class: 'win' },
-          h('div', { class: 'wl' }, h('span', {}, w.label), h('b', {}, `${Math.round(w.percent)}% used`)),
-          h('div', { class: `meter${w.percent >= 90 ? ' bad' : w.percent >= 70 ? ' warn' : ''}`, role: 'meter', 'aria-valuenow': String(Math.round(w.percent)), 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': `${w.label} used` }, h('span', { style: `width:${w.percent}%` })),
-          w.reset ? h('p', { class: 'meta' }, `${Math.round(100 - w.percent)}% left · ${w.reset}`) : null)))));
+          h('div', { class: 'wl' }, h('span', {}, w.label), h('b', {}, t('usage.used', { percent: Math.round(w.percent) }))),
+          h('div', { class: `meter${w.percent >= 90 ? ' bad' : w.percent >= 70 ? ' warn' : ''}`, role: 'meter', 'aria-valuenow': String(Math.round(w.percent)), 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': t('usage.window_used', { label: w.label }) }, h('span', { style: `width:${w.percent}%` })),
+          w.reset ? h('p', { class: 'meta' }, t('usage.left', { left: Math.round(100 - w.percent), reset: w.reset })) : null)))));
   }
 
   function statsCard(stats) {
@@ -3167,35 +3188,35 @@ function statsScreen() {
     const most = Math.max(1, ...days.map((d) => Number(d.tokens) || 0));
     const models = Array.isArray(stats.byModel) ? stats.byModel.slice(0, 6) : [];
     return h('section', { class: 'usage' },
-      h('h3', {}, `This project · last ${stats.range === 'all' ? 'ever' : stats.range || '7d'}`),
+      h('h3', {}, stats.range === 'all' ? t('usage.project_ever') : t('usage.project_range', { range: stats.range || '7d' })),
       h('div', { class: 'kvs' },
-        row('Cost', money(Number(totals.cost)) || '$0'),
-        row('Tokens', count(totals.totalTokens)),
-        row('Input · output', `${count(totals.inputTokens)} · ${count(totals.outputTokens)}`),
-        row('Cache read · write', `${count(totals.cacheReadTokens)} · ${count(totals.cacheWriteTokens)}`),
-        row('Sessions · messages', `${count(totals.sessions)} · ${count(totals.messages)}`)),
-      days.length ? h('div', { class: 'days', role: 'img', 'aria-label': 'Tokens by day' }, days.map((d) => h('span', { class: 'day', title: `${d.day}: ${count(d.tokens)} tokens`, style: `height:${Math.max(4, ((Number(d.tokens) || 0) / most) * 100)}%` }))) : null,
+        row(t('stats.cost'), money(Number(totals.cost)) || '$0'),
+        row(t('usage.tokens'), count(totals.totalTokens)),
+        row(t('usage.input_output'), `${count(totals.inputTokens)} · ${count(totals.outputTokens)}`),
+        row(t('usage.cache'), `${count(totals.cacheReadTokens)} · ${count(totals.cacheWriteTokens)}`),
+        row(t('usage.sessions_messages'), `${count(totals.sessions)} · ${count(totals.messages)}`)),
+      days.length ? h('div', { class: 'days', role: 'img', 'aria-label': t('usage.by_day') }, days.map((d) => h('span', { class: 'day', title: t('usage.day', { day: d.day, tokens: count(d.tokens) }), style: `height:${Math.max(4, ((Number(d.tokens) || 0) / most) * 100)}%` }))) : null,
       models.length ? h('ul', { class: 'models' }, models.map((m) => h('li', {}, h('span', {}, m.model), h('b', {}, `${Math.round((Number(m.share) || 0) > 1 ? Number(m.share) : (Number(m.share) || 0) * 100)}% · ${money(Number(m.cost)) || count(m.tokens)}`)))) : null);
   }
 
   function draw() {
     if (!state.machines) {
-      refill(body, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading…'));
+      refill(body, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('common.loading')));
       return;
     }
     refill(body, state.machines.map((machine) => {
       const entry = asked.get(machine.id);
       const sessions = machine.sessions || [];
       let content;
-      if (machine.status !== 'connected') content = h('p', { class: 'hint' }, `Not reachable · ${lastSeen(machine)}`);
-      else if (!sessions.length) content = h('p', { class: 'hint' }, 'Open a session on it to read its subscriptions.');
-      else if (!entry || (entry.loading && !entry.usage)) content = h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Reading its subscriptions…');
-      else if (entry.error && !entry.usage) content = [h('p', { class: 'err' }, entry.error), h('button', { class: 'btn sec small', type: 'button', onclick: () => load(machine) }, 'Try again')];
+      if (machine.status !== 'connected') content = h('p', { class: 'hint' }, t('machine.unreachable_since', { seen: lastSeen(machine) }));
+      else if (!sessions.length) content = h('p', { class: 'hint' }, t('usage.open_session'));
+      else if (!entry || (entry.loading && !entry.usage)) content = h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('usage.reading'));
+      else if (entry.error && !entry.usage) content = [h('p', { class: 'err' }, entry.error), h('button', { class: 'btn sec small', type: 'button', onclick: () => load(machine) }, t('common.try_again'))];
       else {
         content = [
-          entry.usage.length ? entry.usage.map(usageCard) : h('p', { class: 'hint' }, 'No subscription usage reported.'),
+          entry.usage.length ? entry.usage.map(usageCard) : h('p', { class: 'hint' }, t('usage.none')),
           statsCard(entry.stats),
-          h('button', { class: 'btn sec small', type: 'button', disabled: entry.loading, onclick: () => load(machine, true) }, entry.loading ? 'Refreshing…' : 'Refresh'),
+          h('button', { class: 'btn sec small', type: 'button', disabled: entry.loading, onclick: () => load(machine, true) }, entry.loading ? t('usage.refreshing') : t('usage.refresh')),
         ];
       }
       return [h('h2', { class: 'label eyebrow' }, icon(osIcon(machine.os)), ' ', machine.name), h('div', { class: 'sgroup stats' }, content)];
@@ -3209,14 +3230,55 @@ function statsScreen() {
 }
 
 // ---------------------------------------------------------------------------
-// Settings: the host and its machines; notifications come later
+// The language: the one chosen on this phone, else the phone's own
+
+// The choice made this visit (`auto`, `en`, `es`), which holds when the
+// phone's storage could not keep it; null until one is made.
+let chosen = null;
+const phoneStorage = () => globalThis.localStorage;
+
+// Show the client's texts in the language chosen, and tell the page
+// (`<html lang>`).
+function applyLanguage() {
+  const languages = phoneLanguages(globalThis.navigator);
+  setLanguage(pickLanguage(chosen ?? readChoice(phoneStorage), languages), languages);
+  const root = globalThis.document?.documentElement;
+  if (root) root.lang = language();
+}
+
+// Keep `choice` on this phone and draw what is on the screen again in it,
+// without a reload; the focus stays on the choice.
+function chooseLanguage(choice) {
+  chosen = choice;
+  saveChoice(phoneStorage, choice);
+  applyLanguage();
+  route();
+  screen.querySelector(`[data-key="lang-${choice}"]`)?.focus();
+}
+
+const LANGUAGES = [['auto', () => t('language.auto')], ['en', () => t('language.en')], ['es', () => t('language.es')]];
+
+// ---------------------------------------------------------------------------
+// Settings: the language, the host and its machines, and notifications
 
 function settingsScreen() {
   const body = h('div', { class: 'scroll' });
-  screen.replaceChildren(navbar('Settings'), h('main', {}, body));
+  screen.replaceChildren(navbar(t('screen.settings')), h('main', {}, body));
+  // The language: automatic (the phone's), English or Spanish.
+  const languagePart = () => {
+    const current = chosen ?? readChoice(phoneStorage);
+    return [
+      h('h2', { class: 'label eyebrow', id: 'language' }, t('settings.language')),
+      h('ul', { class: 'opts', role: 'radiogroup', 'aria-labelledby': 'language' }, LANGUAGES.map(([id, label]) => h('li', {}, h('button', {
+        class: 'opt compact', type: 'button', role: 'radio', 'aria-checked': String(id === current), 'data-key': `lang-${id}`,
+        onclick: () => chooseLanguage(id),
+      }, h('span', { class: 'oi' }, icon('globe')), h('span', { class: 'ol' }, h('b', {}, label())), h('span', { class: 'radio' }))))),
+      h('p', { class: 'hint' }, t('settings.language_hint')),
+    ];
+  };
   const draw = () => {
     if (!state.machines) {
-      refill(body, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading…'));
+      refill(body, [languagePart(), h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('common.loading'))]);
       return;
     }
     const host = hostMachine();
@@ -3224,20 +3286,21 @@ function settingsScreen() {
       const status = machineStatus(machine);
       return h('div', { class: 'srow' },
         h('span', { class: 'ci' }, icon(osIcon(machine.os))),
-        h('b', {}, machine.name, machine.host ? h('span', { class: 'tag' }, 'Host') : null),
+        h('b', {}, machine.name, machine.host ? h('span', { class: 'tag' }, t('machine.host')) : null),
         h('span', { class: 'd' }, [osName(machine.os), sessionCounts(machine)].filter(Boolean).join(' · ')),
-        h('span', { class: `st ${status.tone}` }, icon(status.icon, status.tone === 'wait' ? 'spin' : ''), status.tone === 'off' ? 'Not reachable' : status.text));
+        h('span', { class: `st ${status.tone}` }, icon(status.icon, status.tone === 'wait' ? 'spin' : ''), status.tone === 'off' ? t('machine.unreachable') : status.text));
     };
     refill(body, [
-      h('h2', { class: 'label eyebrow' }, 'Host'),
+      languagePart(),
+      h('h2', { class: 'label eyebrow' }, t('machine.host')),
       h('div', { class: 'sgroup' }, host
-        ? h('div', { class: 'srow' }, h('span', { class: 'ci' }, icon('server')), h('b', {}, host.name), h('span', { class: 'd' }, 'Serves this page and keeps the machine list'))
-        : h('p', { class: 'hint' }, 'The host didn’t name itself.')),
-      h('h2', { class: 'label eyebrow' }, 'Machines'),
+        ? h('div', { class: 'srow' }, h('span', { class: 'ci' }, icon('server')), h('b', {}, host.name), h('span', { class: 'd' }, t('settings.host_role')))
+        : h('p', { class: 'hint' }, t('settings.host_unnamed'))),
+      h('h2', { class: 'label eyebrow' }, t('screen.machines')),
       h('div', { class: 'sgroup' }, state.machines.length
         ? state.machines.map(row)
-        : h('p', { class: 'hint' }, 'No machines yet. Add them in Gentle Shell on a computer: Settings › Remote access.')),
-      h('h2', { class: 'label eyebrow' }, 'Notifications'),
+        : h('p', { class: 'hint' }, t('machines.none'))),
+      h('h2', { class: 'label eyebrow' }, t('settings.notifications')),
       notes,
     ]);
   };
@@ -3269,11 +3332,11 @@ function settingsScreen() {
   function drawNotes() {
     const st = push.status;
     if (!st) {
-      refill(notes, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Checking this phone…'));
+      refill(notes, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('push.checking')));
       return;
     }
     if (!st.supported) {
-      refill(notes, h('p', { class: 'hint' }, 'This browser can’t receive notifications here. On Android use Chrome; on an iPhone, add this page to the Home Screen first.'));
+      refill(notes, h('p', { class: 'hint' }, t('push.unsupported')));
       return;
     }
     const on = Boolean(st.subscribed);
@@ -3281,10 +3344,10 @@ function settingsScreen() {
       h('button', { class: 'srow', type: 'button', role: 'switch', 'aria-checked': String(on), disabled: push.busy, 'data-key': 'push',
         onclick: () => act(on ? pushOff : pushOn) },
       h('span', { class: 'ci' }, icon('bell')),
-      h('b', {}, 'Notify this phone'),
-      h('span', { class: 'd' }, st.permission === 'denied' ? 'Blocked in the browser’s site settings' : 'When a session needs you, stops with an error or finishes. Only its title and state; Approve or Deny right from the notification.'),
+      h('b', {}, t('push.notify')),
+      h('span', { class: 'd' }, st.permission === 'denied' ? t('push.blocked') : t('push.hint')),
       h('span', { class: `toggle${on ? ' on' : ''}`, 'aria-hidden': 'true' })),
-      on ? h('button', { class: 'btn sec small', type: 'button', disabled: push.busy, onclick: () => act(pushTest) }, 'Send a test') : null,
+      on ? h('button', { class: 'btn sec small', type: 'button', disabled: push.busy, onclick: () => act(pushTest) }, t('push.test')) : null,
       push.note ? h('p', { class: 'hint', role: 'status' }, push.note) : null,
       push.error || st.error ? h('p', { class: 'err', role: 'alert' }, push.error || st.error) : null,
     ]);
@@ -3315,7 +3378,7 @@ async function pushStatus() {
 
 async function pushOn() {
   const permission = await Notification.requestPermission();
-  if (permission !== 'granted') throw new Error('Notifications are blocked for this site. Allow them in the browser’s site settings, then try again.');
+  if (permission !== 'granted') throw new Error(t('push.denied'));
   const { key } = await request('api/push');
   const registration = await navigator.serviceWorker.ready;
   const wanted = keyBytes(key);
@@ -3328,7 +3391,7 @@ async function pushOn() {
   }
   subscription ||= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: wanted });
   await request('api/push', { subscribe: subscription.toJSON() });
-  return 'This phone will be notified.';
+  return t('push.on');
 }
 
 async function pushOff() {
@@ -3338,15 +3401,15 @@ async function pushOff() {
     await request('api/push', { unsubscribe: subscription.endpoint });
     await subscription.unsubscribe();
   }
-  return 'Notifications are off on this phone.';
+  return t('push.off');
 }
 
 async function pushTest() {
   const registration = await navigator.serviceWorker.ready;
   const subscription = await registration.pushManager.getSubscription();
-  if (!subscription) throw new Error('This phone isn’t subscribed.');
+  if (!subscription) throw new Error(t('push.not_subscribed'));
   await request('api/push', { test: subscription.endpoint });
-  return 'The push service took it: it should arrive in a few seconds.';
+  return t('push.sent');
 }
 
 // ---------------------------------------------------------------------------
@@ -3454,6 +3517,7 @@ function fitViewport() {
 
 function boot() {
   fitViewport();
+  applyLanguage();
   events = openEvents();
   for (const name of ['online', 'focus']) window.addEventListener(name, reviveAll);
   document.addEventListener('visibilitychange', () => {

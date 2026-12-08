@@ -6,6 +6,7 @@
 
 import { h } from './dom.js';
 import { mermaidDiagram, diagramView } from './surfaces.js';
+import { t } from './i18n.js';
 
 const FENCE = /^\s{0,3}(`{3,}|~{3,})\s*([\w+#.-]*)/;
 const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
@@ -166,14 +167,14 @@ function listItem({ lines }) {
   if (!task) return h('li', {}, parts);
   const done = task[1] !== ' ';
   return h('li', { class: `task${done ? ' done' : ''}` },
-    h('span', { class: 'box', role: 'img', 'aria-label': done ? 'Done' : 'Not done' }, done ? '✓' : ''),
+    h('span', { class: 'box', role: 'img', 'aria-label': done ? t('rich.done') : t('rich.not_done') }, done ? '✓' : ''),
     h('span', {}, parts));
 }
 
 function table(head, rows, align) {
   const width = Math.max(head.length, ...rows.map((r) => r.length));
   const cell = (tag, text, i) => h(tag, align[i] ? { style: `text-align:${align[i]}` } : {}, inline(text ?? ''));
-  return h('div', { class: 'tbl', role: 'region', 'aria-label': 'Table', tabindex: '0' },
+  return h('div', { class: 'tbl', role: 'region', 'aria-label': t('kind.table'), tabindex: '0' },
     h('table', {},
       h('thead', {}, h('tr', {}, Array.from({ length: width }, (_, i) => cell('th', head[i], i)))),
       h('tbody', {}, rows.map((r) => h('tr', {}, Array.from({ length: width }, (_, i) => cell('td', r[i], i)))))));
@@ -182,7 +183,7 @@ function table(head, rows, align) {
 function codeBlock(code, lang) {
   if (lang === 'mermaid') {
     const spec = mermaidDiagram(code);
-    if (spec) return h('figure', { class: 'md-diagram' }, diagramView(spec), h('figcaption', {}, 'Mermaid diagram'));
+    if (spec) return h('figure', { class: 'md-diagram' }, diagramView(spec), h('figcaption', {}, t('rich.mermaid')));
   }
   return h('div', { class: 'code' },
     lang ? h('span', { class: 'lang' }, lang) : null,

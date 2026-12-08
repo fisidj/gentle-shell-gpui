@@ -5,14 +5,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import * as i18n from '../i18n.js';
 
 // app.js without its imports, exports and boot, as conversation.test.mjs
-// loads it; `request` and `desktop` are not exported.
+// loads it, with its texts' helper in English; `request` and `desktop` are
+// not exported.
 const js = readFileSync(new URL('../app.js', import.meta.url), 'utf8')
   .replace(/^import .*$/gm, '')
   .replace(/^export /gm, '')
   .replace(/^if \(globalThis\.document\) boot\(\);\s*$/m, '');
-const context = {};
+const context = { ...i18n };
 context.globalThis = context;
 vm.runInContext(`${js}\n;globalThis.__t = { request, desktop };`, vm.createContext(context));
 const { request, desktop } = context.__t;

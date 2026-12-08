@@ -31,9 +31,10 @@ function memory(items = {}) {
 // The Machines screen for machine `m` (named `pc`), whose server lists
 // `tree`, starting at `home`, and names `roots` as its drives (none: an older
 // server, or another system). `storage` is the page's `localStorage` (none:
-// the page has none); `missing` are folders the machine no longer has.
-async function machines({ tree = WINDOWS, home = 'C:/Users/x', roots = ['C:/', 'D:/'], sessions = [], storage, missing = [] } = {}) {
-  const p = page({});
+// the page has none); `missing` are folders the machine no longer has. Its
+// texts are in `language`, English unless set.
+async function machines({ tree = WINDOWS, home = 'C:/Users/x', roots = ['C:/', 'D:/'], sessions = [], storage, missing = [], language } = {}) {
+  const p = page({ language });
   await p.settle();
   p.view.leave();
   p.state.machines = [{ id: 'm', name: 'pc', os: 'windows', host: true, status: 'connected', sessions }];
@@ -145,6 +146,30 @@ test('the screen shows Projects, Favourites and This computer with their rows', 
   await p.tap(rowOf(p, 'Projects', 'D:/work').children[0]);
   assert.deepEqual(p.opened, [{ machine: 'm', cwd: 'D:/work' }]);
   assert.equal(p.location.hash, '#/s/m/new');
+});
+
+test('in Spanish the open-a-session screen reads in Spanish, and folder names and paths stay as they are', async () => {
+  const p = await machines({
+    language: 'es',
+    sessions: [{ id: 'a', title: 'A', cwd: 'C:/Users/x/proj', state: 'idle', since: 3000 }],
+    storage: memory({ [KEY]: JSON.stringify({ v: 1, favourites: ['C:/Users/x/docs'], opened: [] }) }),
+  });
+  assert.equal(p.screen.find((e) => e.tag === 'h1').textContent, 'Máquinas');
+  assert.ok(section(p, 'Iniciar una sesión en'));
+  assert.equal(p.screen.find((e) => e.attrs.id === 'm-m-d').textContent, 'Windows · En línea · 1 sesión');
+  assert.deepEqual(rows(p, 'Proyectos'), ['proj · C:/Users/x/proj']);
+  assert.deepEqual(rows(p, 'Favoritos'), ['docs · C:/Users/x/docs']);
+  assert.equal(star(rowOf(p, 'Proyectos', 'C:/Users/x/proj')).attrs['aria-label'], 'Favorito: proj');
+  assert.deepEqual(section(p, 'Esta computadora').children.map((b) => [b.textContent, b.attrs['aria-label']]), [['C:', 'Unidad C:'], ['D:', 'Unidad D:']]);
+  assert.ok(section(p, 'Carpeta en pc'));
+  assert.equal(where(p), 'C:/Users/x');
+  assert.equal(up(p).textContent, 'Subir');
+  assert.equal(startButton(p).textContent, 'Iniciar en x');
+  await p.tap(named(section(p, 'Esta computadora'), 'D:'));
+  await p.tap(up(p));
+  assert.equal(where(p), 'Esta computadora');
+  assert.equal(folderArea(p).find((e) => e.attrs['data-list'] === 'browse').attrs['aria-label'], 'Unidades');
+  assert.equal(startButton(p).textContent, 'Iniciar una sesión');
 });
 
 test('a drive tile browses that drive, and Up from a drive root shows the drives', async () => {

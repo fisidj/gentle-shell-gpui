@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
+import * as i18n from '../i18n.js';
 
 const test = pathToFileURL(process.argv[1] ?? '').href === import.meta.url ? nodeTest : () => {};
 
@@ -99,8 +100,10 @@ class ServerRefusal {
 // while not set). An answer may be a `Refusal`, a `ServerRefusal`, or an
 // `Error`: a read the session never answers (502, as the server says it). It
 // may also be a promise: the read waits for it. The phone asks for reduced
-// motion while `host.reducedMotion` is set.
+// motion while `host.reducedMotion` is set. Its texts are in `host.language`,
+// English unless set.
 export function page(host) {
+  i18n.setLanguage(host.language ?? 'en');
   const root = new FakeElement('html');
   const app = new FakeElement('div');
   const screen = new FakeElement('div');
@@ -114,7 +117,7 @@ export function page(host) {
   });
   const dispatch = (on, type, event) => { for (const fn of [...(listeners[on][type] || [])]) fn(event); };
   const document = {
-    title: 'Gentle Shell', activeElement: null,
+    title: 'Gentle Shell', activeElement: null, documentElement: root,
     getElementById: (id) => (id === 'screen' ? screen : id === 'banner' ? app.children[1] : null),
     querySelector: (selector) => (selector === '.app' ? app : null),
     ...listen('document'),
@@ -170,6 +173,7 @@ export function page(host) {
   // Stand-ins for app.js's imports (stripped above), then what the screen
   // asks of the page.
   const context = {
+    ...i18n,
     h, append, icon: () => new FakeElement('svg'), surface: () => null, snapshotOf: () => null,
     markdown: (text) => { const el = new FakeElement('div'); el.append(String(text)); return el; },
     eventMessage: () => '', kindName: () => '', diffBlock: () => new FakeElement('div'),
@@ -1002,4 +1006,44 @@ test('while the agent works, Stop stays open and stops it, and the composer stil
   assert.equal(Boolean(stop.disabled), false);
   assert.equal(p.field().placeholder, 'Steer the agent…');
   assert.equal(p.screen.find((e) => e.className === 'round send').attrs['aria-label'], 'Send to the running agent');
+});
+
+test('in Spanish the conversation’s own texts are Spanish, and what the reader and the agent wrote stays as it came', async () => {
+  const p = page({
+    language: 'es', model: MODELS.mythos, binding: { kind: 'inherited', profile: null, origin: null },
+    stats: { contextUsage: { percent: 15 }, tokens: { output: 3300 } },
+    permission: { mode: 'yolo', default_mode: 'normal' },
+    review: { effective: 'enabled', source: 'default', scopes: { global: 'unset', clone: 'unset' } },
+  });
+  p.snapshot({ state: { model: MODELS.opus, thinkingLevel: 'high' }, messages: [
+    { role: 'user', content: 'Fix the bug' },
+    { role: 'assistant', content: [{ type: 'thinking', thinking: 'hmm' }, { type: 'text', text: 'Done, the tests pass.' }, { type: 'toolCall', id: 'b1', name: 'bash', arguments: { command: 'cargo test' } }] },
+    { role: 'toolResult', toolCallId: 'b1', isError: true, content: [{ type: 'text', text: 'boom\nexited with code 2' }] },
+  ] });
+  await p.settle();
+  const text = (cls) => p.screen.find((e) => e.className === cls)?.textContent;
+  assert.equal(p.seen().transcript[0], 'you: Fix the bug');
+  assert.equal(text('tl'), 'Pensamiento');
+  assert.equal(text('md'), 'Done, the tests pass.');
+  assert.deepEqual(['name', 'arg', 'res bad'].map(text), ['Bash', 'cargo test', 'Código de salida 2']);
+  assert.equal(p.field().placeholder, 'Escribe al agente…');
+  assert.equal(p.screen.find((e) => e.className === 'round send').attrs['aria-label'], 'Enviar');
+  assert.equal(p.screen.find((e) => e.className === 'round attach').attrs['aria-label'], 'Adjuntar imágenes');
+  assert.equal(p.chip('Modelo: '), 'Claude Mythos 5.2');
+  assert.equal(p.chip('Contexto usado'), '15%');
+  assert.equal(p.chip('Perfiles'), 'Clau-Normal');
+  assert.equal(text('usage'), 'salida 3.3k');
+  assert.equal(p.document.title, 'T · Gentle Shell');
+  await p.open('Contexto usado');
+  assert.ok(p.sheet('Sesión'), 'the session panel is open');
+  assert.equal(p.row('Modo de permisos'), 'YOLO');
+  assert.equal(p.row('Modo de revisión'), 'Activada');
+  assert.equal(p.row('Contexto'), '15%');
+  assert.ok(p.button(p.sheet('Sesión'), 'Compactar el contexto ahora'));
+  p.record({ type: 'agent_start' });
+  await p.settle();
+  assert.equal(p.screen.find((e) => e.className === 'phase').textContent, '✻Pensando…');
+  assert.equal(p.screen.find((e) => e.className === 'stop').attrs['aria-label'], 'Detener al agente');
+  assert.equal(p.field().placeholder, 'Guía al agente…');
+  assert.equal(p.screen.find((e) => e.className === 'round send').attrs['aria-label'], 'Enviar al agente que está trabajando');
 });
