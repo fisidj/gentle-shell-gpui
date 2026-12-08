@@ -229,7 +229,9 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .place > .opt { flex: 1; min-width: 0 }
 .place .ol { grid-template-columns: minmax(0, 1fr) }
 .place .ol b { overflow-wrap: normal }
-.mid { display: flex; min-width: 0; white-space: nowrap }
+/* Each part keeps its spaces: as flex items they would drop those at their
+   edges, and a name cut there would lose its space. */
+.mid { display: flex; min-width: 0; white-space: pre }
 .mid .mh { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis }
 .mid .mt { flex: none }
 .opt .ol .nm { font-size: inherit; color: inherit; overflow-wrap: normal }
@@ -589,6 +591,7 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .chip-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .chip-btn:hover { background: var(--hover); color: var(--fg) }
 .chip-btn.warn { color: var(--warning) }
+.chip-btn.bad { color: var(--error) }
 .chip-btn.live { color: var(--petal) }
 .chip-btn svg { flex: none; width: .9rem; height: .9rem }
 .chip-btn:focus-visible { outline-offset: -2px }
@@ -630,7 +633,9 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .runs .rh b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .runs .d { font-size: var(--tab-size); overflow-wrap: anywhere }
 .runs .meta, .meta { font-size: var(--meta-size); color: var(--muted) }
-.runs .acts { display: flex; gap: var(--gap) }
+.runs .acts { display: flex; flex-wrap: wrap; gap: var(--gap) }
+/* Compact, as before, also where tool panels stretch their buttons. */
+.runs .acts .btn.small { flex: none; min-height: 44px }
 .runs .btn { justify-self: start }
 .defs { display: grid; gap: var(--gap) }
 .defs:empty { display: none }

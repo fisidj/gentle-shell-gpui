@@ -246,6 +246,34 @@ test('a snapshot ends the prompt on its way once it holds the message, and other
   assert.deepEqual(said(c), ['Hello', 'Fix the bug']);
 });
 
+test('a snapshot after a compaction, with fewer of the reader\u2019s messages than when the prompt was sent, ends the prompt once its last user message is the prompt\u2019s', () => {
+  const { c, loadSnapshot, outgoing } = transcriptModel();
+  const said3 = ['Hello', 'Second', 'Third'].flatMap((text) => [{ role: 'user', content: text }, { role: 'assistant', content: [{ type: 'text', text: 'ok' }] }]);
+  loadSnapshot({ messages: said3 });
+  const entry = outgoing({ text: 'Fix the bug' });
+  const summary = { role: 'compactionSummary', summary: 'Earlier work', tokensBefore: 90000 };
+  // Compacted before it came: still on its way.
+  loadSnapshot({ messages: [summary, { role: 'user', content: 'Third' }], state: { isStreaming: false } });
+  assert.deepEqual(c.outbox, [entry]);
+  // Compacted, and holding it: once, as the real message.
+  loadSnapshot({ messages: [summary, { role: 'user', content: 'Fix the bug' }], state: { isStreaming: true } });
+  assert.deepEqual(c.outbox, []);
+  assert.deepEqual(said(c), ['Fix the bug']);
+});
+
+test('a prompt sent before the transcript loaded is not taken for shown by a snapshot of earlier messages, and a wake-up\u2019s turn is not its turn', () => {
+  const { c, loadSnapshot, outgoing } = transcriptModel();
+  const entry = outgoing({ text: 'Fix the bug' });
+  loadSnapshot({ messages: [{ role: 'user', content: 'Hello' }], state: { isStreaming: false } });
+  assert.deepEqual(c.outbox, [entry]);
+  const wake = '[System-generated Gentle Agents notification, not written by the user] done';
+  loadSnapshot({ messages: [{ role: 'user', content: 'Hello' }, { role: 'user', content: wake }], state: { isStreaming: true } });
+  assert.deepEqual(c.outbox, [entry]);
+  assert.equal(entry.started, false);
+  loadSnapshot({ messages: [{ role: 'user', content: 'Hello' }, { role: 'user', content: 'Fix the bug' }], state: { isStreaming: true } });
+  assert.deepEqual(c.outbox, []);
+});
+
 test('a steer on its way ends when the queue lists it or once the host took it, and never enters the transcript', () => {
   const { c, loadSnapshot, applyRecord, outgoing } = transcriptModel();
   loadSnapshot({ messages: [], state: { isStreaming: true } });
@@ -532,6 +560,13 @@ test('only the lists scroll: the page stays put and the keyboard resizes the lay
   }
 });
 
+test('a subagent\u2019s buttons share one row that wraps only when they cannot fit, each a 44 px target', () => {
+  assert.match(rule('.runs .acts'), /display: flex/);
+  assert.match(rule('.runs .acts'), /flex-wrap: wrap/);
+  assert.match(rule('.runs .acts .btn.small'), /min-height: 44px/);
+  assert.match(rule('.runs .acts .btn.small'), /flex: none/);
+});
+
 test('toolLine gives each tool call one short line: name, subject and result', () => {
   const lines = (n) => Array.from({ length: n }, (_, i) => `line ${i}`).join('\n');
   assert.deepEqual(
@@ -673,6 +708,26 @@ test('tokenCount writes a token count as the desktop does: as is under a thousan
   assert.equal(tokenCount(2_000_000), '2M');
   assert.equal(tokenCount(1_240_000), '1.2M');
   for (const bad of [undefined, null, Number.NaN, -1, '3300']) assert.equal(tokenCount(bad), '', String(bad));
+});
+
+test('stepDuration never writes 60.0s: from 59 950 ms, which tenths would round to a minute, it writes minutes', () => {
+  assert.equal(stepDuration(59_900), '59.9s');
+  assert.equal(stepDuration(59_949), '59.9s');
+  assert.equal(stepDuration(59_950), '1m0s');
+  assert.equal(stepDuration(59_999), '1m0s');
+  assert.equal(stepDuration(60_000), '1m0s');
+  assert.equal(stepDuration(119_999), '1m59s');
+});
+
+test('tokenCount never writes 1000 or 1000k: a count that rounds up to the next unit is written in it', () => {
+  assert.equal(tokenCount(999.4), '999');
+  assert.equal(tokenCount(999.6), '1k');
+  assert.equal(tokenCount(999_949), '999.9k');
+  assert.equal(tokenCount(999_950), '1M');
+  assert.equal(tokenCount(999_999), '1M');
+  assert.equal(tokenCount(1_000_000), '1M');
+  assert.equal(tokenCount(1_049_999), '1M');
+  assert.equal(tokenCount(1_050_000), '1.1M');
 });
 
 test('contextTone colors the context ring as the desktop does: success below 70 %, warning from 70, danger from 90', () => {

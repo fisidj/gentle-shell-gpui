@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { page } from './conversation.test.mjs';
+import { page } from './harness.mjs';
 import { CATALOGS, translate, pickLanguage, phoneLanguages, readChoice, saveChoice, CHOICE_KEY, t, setLanguage, language, locale } from '../i18n.js';
 
 const source = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');

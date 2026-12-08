@@ -1,9 +1,10 @@
 // The open-a-session screen (Machines), driven through the same fake page as
-// conversation.test.mjs, with a fake host that lists a machine's folders and
+// conversation.test.mjs (harness.mjs), with a fake host that lists a machine's folders and
 // opens sessions: `node --test crates/server/web/tests/*.mjs`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { page } from './conversation.test.mjs';
+import { readFileSync } from 'node:fs';
+import { page } from './harness.mjs';
 
 // A Windows machine: each folder and the folders inside it. Its home is
 // C:/Users/x, and it has a second drive, D:.
@@ -261,4 +262,60 @@ test('a server answer without roots shows no drives, and Up stops at the drive r
   assert.equal('disabled' in up(p).attrs, true);
   const posix = await machines({ roots: [], home: '/home/x', tree: { '/': ['home'], '/home': ['x'], '/home/x': [] } });
   assert.equal(section(posix, 'This computer'), null);
+});
+
+test('a drive picked from the drives list that cannot be read leaves Up working, and Up shows the drives again', async () => {
+  const p = await machines({ missing: ['D:/'] });
+  await p.tap(up(p));
+  await p.tap(up(p));
+  await p.tap(up(p));
+  assert.equal(where(p), 'This computer');
+  await p.tap(folderArea(p).find((e) => e.attrs['data-list'] === 'browse').children[1].children[0]);
+  assert.deepEqual(errors(p), ["Couldn't read the folder: D:/: The system cannot find the path specified. (os error 3)"]);
+  assert.equal('disabled' in up(p).attrs, false, 'Up can be tapped');
+  await p.tap(up(p));
+  assert.equal(where(p), 'This computer');
+  assert.deepEqual(listed(p), ['C:/', 'D:/']);
+  assert.deepEqual(errors(p), []);
+  // From there, a drive that reads still opens.
+  await p.tap(folderArea(p).find((e) => e.attrs['data-list'] === 'browse').children[0].children[0]);
+  assert.equal(where(p), 'C:/');
+  assert.deepEqual(listed(p), ['Users']);
+});
+
+// How a browser shows a folder row's name: `.mid` draws it as two flex items
+// (the part that may be cut and the end kept whole), and each item drops its
+// leading and trailing spaces and folds runs of them unless the stylesheet
+// keeps white space there. The name read out from the row's content is the
+// same text.
+const css = readFileSync(new URL('../app.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const declared = (selector, property) => {
+  const found = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, sel]) => sel.split(',').map((s) => s.trim()).includes(selector));
+  const value = found.map(([, , body]) => new RegExp(`(?:^|;)\\s*${property}:\\s*([^;]+)`).exec(body)?.[1]?.trim()).filter(Boolean).at(-1);
+  return value || null;
+};
+const whiteSpace = (part) => declared(`.mid .${part}`, 'white-space') || declared('.mid', 'white-space') || 'normal';
+const keepsSpaces = (value) => ['pre', 'pre-wrap', 'break-spaces'].includes(value);
+const shownName = (row) => {
+  const mid = row.children[0].find((e) => e.tag === 'b').find((e) => e.classList.contains('mid'));
+  return mid.children.map((part) => {
+    const text = part.textContent;
+    return keepsSpaces(whiteSpace(part.className)) ? text : text.replace(/ +/g, ' ').trim();
+  }).join('');
+};
+
+test('a folder name with spaces reads as the folder is named, in its text and as the browser shows it, wherever the name is cut', async () => {
+  const names = ['AUTOMATIZAR VIDEO', 'Configuración local', 'abc defghi', 'Mis  proyectos  2024', ' lead', 'trail ', 'a b', 'one space here'];
+  const tree = { 'E:/': ['DEV'], 'E:/DEV': names };
+  for (const name of names) tree[`E:/DEV/${name}`] = [];
+  const p = await machines({
+    tree, home: 'E:/DEV', roots: ['E:/'],
+    sessions: [{ id: 'a', title: 'A', cwd: 'E:/DEV/AUTOMATIZAR VIDEO', state: 'idle', since: 1 }],
+  });
+  const browseRows = folderArea(p).find((e) => e.attrs['data-list'] === 'browse').children;
+  const seen = browseRows.map((li) => [li.children[0].find((e) => e.tag === 'b').textContent, shownName(li)]);
+  const sorted = [...names].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  assert.deepEqual(seen, sorted.map((name) => [name, name]));
+  const project = rowOf(p, 'Projects', 'E:/DEV/AUTOMATIZAR VIDEO');
+  assert.deepEqual([project.children[0].find((e) => e.tag === 'b').textContent, shownName(project)], ['AUTOMATIZAR VIDEO', 'AUTOMATIZAR VIDEO']);
 });

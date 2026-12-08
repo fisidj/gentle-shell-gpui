@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import * as i18n from '../i18n.js';
 
-// app.js without its imports, exports and boot, as conversation.test.mjs
+// app.js without its imports, exports and boot, as harness.mjs
 // loads it, with its texts' helper in English; `request` and `desktop` are
 // not exported.
 const js = readFileSync(new URL('../app.js', import.meta.url), 'utf8')

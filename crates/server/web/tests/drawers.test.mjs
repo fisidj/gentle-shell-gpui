@@ -1,9 +1,9 @@
 // The conversation's two drawers, the desktop's rails on the phone, driven
-// through the same fake page and host as conversation.test.mjs:
+// through the same fake page and host as conversation.test.mjs (harness.mjs):
 // `node --test crates/server/web/tests/*.mjs`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { page, MODELS } from './conversation.test.mjs';
+import { page, MODELS } from './harness.mjs';
 
 const INHERITED = { kind: 'inherited', profile: null, origin: null };
 
@@ -298,4 +298,53 @@ test('a sideways swipe from a narrow edge opens that side’s drawer; a scroll, 
   await swipe([60, 400], [160, 400]);
   await swipe([8, 700], [80, 700], p.screen.find((e) => e.className === 'cbar'));
   assert.deepEqual([isOpen(p, 'left'), isOpen(p, 'right')], [false, false]);
+});
+
+// The conversation opened from the Inbox: its entry in the history comes
+// after the Inbox's.
+const FROM_INBOX = { entries: [{ state: null, url: '#/' }, { state: null, url: '#/s/m/s' }], at: 1 };
+
+test('two closes before the history lands (scrim, Escape or Close tapped twice) close the drawer once and stay in the conversation', async () => {
+  const twice = {
+    scrim: (p) => { scrim(p).click(); scrim(p).click(); },
+    Escape: (p) => { p.key('Escape'); p.key('Escape'); },
+    Close: (p) => { const close = labelled(drawer(p, 'left'), 'Close'); close.click(); close.click(); },
+  };
+  const after = {};
+  for (const [how, tap] of Object.entries(twice)) {
+    const p = await conversation({ history: FROM_INBOX });
+    await p.tap(toggle(p, 'left'));
+    tap(p);
+    await p.settle();
+    const closed = { open: isOpen(p, 'left'), hash: p.location.hash, at: p.history.at, state: p.history.state };
+    // The drawer still opens, and one Back still leaves for the Inbox.
+    await p.tap(toggle(p, 'left'));
+    const reopened = isOpen(p, 'left');
+    await p.back();
+    await p.back();
+    after[how] = { ...closed, reopened, left: p.location.hash };
+  }
+  const once = { open: false, hash: '#/s/m/s', at: 1, state: null, reopened: true, left: '#/' };
+  assert.deepEqual(after, { scrim: once, Escape: once, Close: once });
+});
+
+test('a page reloaded with a tool open starts closed, and Back then leaves as it did before the drawer opened', async () => {
+  const p = await conversation({ history: { entries: [
+    ...FROM_INBOX.entries,
+    { state: { drawer: 'right', tool: null }, url: '#/s/m/s' },
+    { state: { drawer: 'right', tool: 'agents' }, url: '#/s/m/s' },
+  ], at: 3 } });
+  assert.deepEqual([isOpen(p, 'left'), isOpen(p, 'right')], [false, false]);
+  await p.back();
+  assert.deepEqual([isOpen(p, 'left'), isOpen(p, 'right')], [false, false]);
+  assert.equal(p.location.hash, '#/');
+  // A drawer opened before the Back works as before.
+  const q = await conversation({ history: { entries: [...FROM_INBOX.entries, { state: { drawer: 'left', tool: null }, url: '#/s/m/s' }], at: 2 } });
+  await q.tap(toggle(q, 'right'));
+  assert.equal(isOpen(q, 'right'), true);
+  await q.back();
+  assert.equal(isOpen(q, 'right'), false);
+  assert.equal(q.location.hash, '#/s/m/s');
+  await q.back();
+  assert.equal(q.location.hash, '#/');
 });

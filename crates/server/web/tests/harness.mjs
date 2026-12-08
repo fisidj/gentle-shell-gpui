@@ -1,0 +1,340 @@
+// The fake page and fake host the conversation, drawers, machines and i18n
+// tests drive the phone client through: app.js run in a fake DOM with a fake
+// `fetch`, history and clock. Not a test file: it registers no tests.
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import * as i18n from '../i18n.js';
+
+const js = readFileSync(new URL('../app.js', import.meta.url), 'utf8')
+  .replace(/^import .*$/gm, '')
+  .replace(/^export /gm, '')
+  .replace(/^if \(globalThis\.document\) boot\(\);\s*$/m, '');
+
+// Just enough of a DOM for the conversation screen: a tree, text, attributes,
+// classes, taps, focus, hiding, removal, and whether a node is still on the
+// page.
+class FakeText {
+  constructor(text) { this.text = text; this.parent = null; }
+  get textContent() { return this.text; }
+}
+export class FakeElement {
+  constructor(tag) {
+    Object.assign(this, { tag, children: [], parent: null, attrs: {}, className: '', style: {} });
+    if (tag === 'textarea' || tag === 'input') this.value = '';
+    const names = () => this.className.split(/\s+/).filter(Boolean);
+    this.classList = {
+      contains: (name) => names().includes(name),
+      toggle: (name, force) => {
+        const has = names().includes(name);
+        const want = force === undefined ? !has : Boolean(force);
+        if (want !== has) this.className = (want ? [...names(), name] : names().filter((n) => n !== name)).join(' ');
+        return want;
+      },
+    };
+  }
+  get tagName() { return this.tag.toUpperCase(); }
+  get lastElementChild() { return this.children.findLast((c) => c instanceof FakeElement) || null; }
+  get isConnected() { let n = this; while (n.parent) n = n.parent; return n.tag === 'html'; }
+  append(...nodes) { for (const c of nodes) { const n = typeof c === 'string' ? new FakeText(c) : c; n.parent?._rm(n); n.parent = this; this.children.push(n); } }
+  _rm(n) { this.children.splice(this.children.indexOf(n), 1); n.parent = null; }
+  replaceChildren(...nodes) { for (const c of this.children) c.parent = null; this.children = []; this.append(...nodes); }
+  set textContent(v) { this.replaceChildren(new FakeText(String(v))); }
+  get textContent() { return this.children.map((c) => c.textContent).join(''); }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  hasAttribute(k) { return k in this.attrs; }
+  get hidden() { return 'hidden' in this.attrs; }
+  set hidden(on) { if (on) this.attrs.hidden = ''; else delete this.attrs.hidden; }
+  remove() { this.parent?._rm(this); }
+  contains(n) { while (n && n !== this) n = n.parent; return n === this; }
+  // The nearest of this element and its ancestors that a selector list of
+  // tag names and `.class`es names.
+  closest(selectors) {
+    const names = selectors.split(',').map((s) => s.trim());
+    for (let n = this; n instanceof FakeElement; n = n.parent) {
+      if (names.some((s) => (s.startsWith('.') ? n.classList.contains(s.slice(1)) : n.tag === s))) return n;
+    }
+    return null;
+  }
+  addEventListener(type, fn) { ((this.listeners ||= {})[type] ||= []).push(fn); }
+  removeEventListener(type, fn) { const list = this.listeners?.[type]; if (list?.includes(fn)) list.splice(list.indexOf(fn), 1); }
+  click() { for (const fn of this.listeners?.click || []) fn({ type: 'click', currentTarget: this, target: this, preventDefault() {} }); }
+  // The page's focus, as `document.activeElement` reads it.
+  focus() { if (this.doc) this.doc.activeElement = this; }
+  blur() { if (this.doc?.activeElement === this) this.doc.activeElement = null; }
+  querySelector() { return null; }
+  getBoundingClientRect() { return { left: 0, top: 0, right: 390, bottom: 800, width: 390, height: 800 }; }
+  get scrollHeight() { return 0; }
+  find(pred) { for (const c of this.children) { if (!(c instanceof FakeElement)) continue; if (pred(c)) return c; const r = c.find(pred); if (r) return r; } return null; }
+}
+
+export const MODELS = {
+  opus: { provider: 'anthropic', id: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+  mythos: { provider: 'anthropic', id: 'claude-mythos-5-2', name: 'Claude Mythos 5.2' },
+};
+
+// A read the session's extension refuses, as its line says it: the host
+// server passes that line on as is, with HTTP 200.
+export class Refusal {
+  constructor(code, message) { Object.assign(this, { code, message }); }
+}
+// A request the host server itself refuses with `status`, before or without
+// asking the session (its allowlist answers 403).
+export class ServerRefusal {
+  constructor(status, message) { Object.assign(this, { status, message }); }
+}
+
+// A conversation on session `s` of machine `m`, through the client's own
+// `request` and a fake `fetch` that answers as the host server does. The host
+// answers `host.stats` for the session's stats when set, runs `host.model`, answers `host.binding` for the session's profile, and
+// `host.permission` and `host.review` for its modes (refused as
+// `unsupported_method`, as by a Gentle Shell too old for them, while either
+// is not set). Its subagents are `host.agents`, their threads `host.threads`
+// by id, and the agents defined `host.definitions` (refused the same way
+// while not set). An answer may be a `Refusal`, a `ServerRefusal`, or an
+// `Error`: a read the session never answers (502, as the server says it). It
+// may also be a promise: the read waits for it. The phone asks for reduced
+// motion while `host.reducedMotion` is set. Its texts are in `host.language`,
+// English unless set.
+export function page(host) {
+  i18n.setLanguage(host.language ?? 'en');
+  const root = new FakeElement('html');
+  const app = new FakeElement('div');
+  const screen = new FakeElement('div');
+  root.append(app);
+  app.append(screen, new FakeElement('div'));
+  // What the page listens for, on the document and on the window.
+  const listeners = { document: {}, window: {} };
+  const listen = (on) => ({
+    addEventListener: (type, fn) => { (listeners[on][type] ||= []).push(fn); },
+    removeEventListener: (type, fn) => { listeners[on][type] = (listeners[on][type] || []).filter((f) => f !== fn); },
+  });
+  const dispatch = (on, type, event) => { for (const fn of [...(listeners[on][type] || [])]) fn(event); };
+  const document = {
+    title: 'Gentle Shell', activeElement: null, documentElement: root,
+    getElementById: (id) => (id === 'screen' ? screen : id === 'banner' ? app.children[1] : null),
+    querySelector: (selector) => (selector === '.app' ? app : null),
+    ...listen('document'),
+  };
+  // The conversation's place in the browser's history: its entries, each with
+  // its state and address, and the one shown (`host.history`, when set,
+  // as a page reloaded on one of its entries). Going back or forward lands a
+  // moment later, as `popstate`, as in a browser: until then the history
+  // still stands where it was, and a second `go` asked for meanwhile is
+  // queued and goes on from where the first one lands.
+  const location = { hash: '#/s/m/s' };
+  const history = {
+    entries: [{ state: null, url: '#/s/m/s' }],
+    at: 0,
+    traversals: [],
+    get state() { return this.entries[this.at].state; },
+    pushState(state, _title, url) {
+      this.entries.splice(this.at + 1, Infinity, { state, url: url ?? this.entries[this.at].url });
+      this.at++;
+      location.hash = this.entries[this.at].url;
+    },
+    replaceState(state, _title, url) {
+      this.entries[this.at] = { state, url: url ?? this.entries[this.at].url };
+      location.hash = this.entries[this.at].url;
+    },
+    go(n) {
+      this.traversals.push(n);
+      if (this.traversals.length === 1) setImmediate(() => this.land());
+    },
+    land() {
+      const n = this.traversals.shift();
+      const to = this.at + n;
+      if (n !== 0 && to >= 0 && to < this.entries.length) {
+        this.at = to;
+        location.hash = this.entries[this.at].url;
+        dispatch('window', 'popstate', { state: this.state });
+      }
+      if (this.traversals.length) setImmediate(() => this.land());
+    },
+    back() { this.go(-1); },
+  };
+  if (host.history) {
+    history.entries = host.history.entries.map((entry) => ({ ...entry }));
+    history.at = host.history.at;
+    location.hash = history.entries[history.at].url;
+  }
+  const append = (el, children) => { for (const c of [children].flat(Infinity)) if (c != null && c !== false) el.append(c instanceof FakeElement ? c : String(c)); };
+  const h = (tag, attrs, ...children) => {
+    const el = new FakeElement(tag);
+    el.doc = document;
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
+      if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (k === 'class') el.className = v;
+      else el.setAttribute(k, v === true ? '' : String(v));
+    }
+    append(el, children);
+    return el;
+  };
+  const frames = [];
+  // The waits the screen set, by id, and the time `Date.now()` reads while
+  // `clock.now` is set.
+  const timers = new Map();
+  let timerId = 0;
+  const clock = { now: null };
+  class FakeDate extends Date { static now() { return clock.now ?? super.now(); } }
+  // Stand-ins for app.js's imports (stripped above), then what the screen
+  // asks of the page.
+  const context = {
+    ...i18n,
+    h, append, icon: () => new FakeElement('svg'), surface: () => null, snapshotOf: () => null,
+    markdown: (text) => { const el = new FakeElement('div'); el.append(String(text)); return el; },
+    eventMessage: () => '', kindName: () => '', diffBlock: () => new FakeElement('div'),
+    document, requestAnimationFrame: (f) => frames.push(f), cancelAnimationFrame() {}, ResizeObserver: class { observe() {} disconnect() {} },
+    setInterval: () => 1, clearInterval() {},
+    setTimeout: (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; },
+    clearTimeout: (id) => { timers.delete(id); },
+    Date: FakeDate,
+    location, history, ...listen('window'),
+    matchMedia: (query) => ({ matches: query === '(prefers-reduced-motion: reduce)' && Boolean(host.reducedMotion) }),
+  };
+  context.globalThis = context;
+  context.window = context;
+  vm.runInContext(`${js}\n;globalThis.__t = { conversation, state, setStream: (f) => { stream = f; }, setView: (v) => { view = v; } };`, vm.createContext(context));
+  const t = context.__t;
+  // A picked image, as the page reads it (named by its file).
+  context.readImage = async (file) => ({ type: 'image', mimeType: 'image/png', data: file.name, url: `data:image/png;base64,${file.name}` });
+  t.state.machines = [{ id: 'm', name: 'pc', status: 'connected', sessions: [{ id: 's', title: 'T', cwd: '/w', state: 'idle' }] }];
+  let handlers;
+  const asked = [];
+  const sent = []; // each Desktop request with its params
+  t.setStream((url, hs) => { handlers = hs; return { close() {}, revive() {} }; });
+  // An HTTP answer with a JSON body.
+  const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, statusText: status === 200 ? 'OK' : '', json: async () => body });
+  // Each prompt or steer sent, waiting until the test accepts it or fails it
+  // with the host's message.
+  const commands = [];
+  const ran = []; // the type of each command sent
+  context.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url === 'api/command') ran.push(body.command.type);
+    if (url === 'api/command' && (body.command.type === 'prompt' || body.command.type === 'steer')) {
+      return new Promise((resolve) => commands.push({
+        command: body.command,
+        accept: () => resolve(reply(200, { type: 'response', command: body.command.type, success: true, data: { disposition: 'started' } })),
+        fail: (message) => resolve(reply(502, { error: message })),
+      }));
+    }
+    if (url === 'api/command') {
+      if (body.command.type === 'get_state') {
+        await host.hold;
+        return reply(200, { type: 'response', command: 'get_state', success: true, data: { model: host.model, thinkingLevel: 'high' } });
+      }
+      if (body.command.type === 'get_session_stats' && host.stats) {
+        return reply(200, { type: 'response', command: 'get_session_stats', success: true, data: host.stats });
+      }
+      return reply(200, { type: 'response', command: body.command.type, success: true, data: {} });
+    }
+    asked.push(body.method);
+    sent.push({ method: body.method, params: body.params });
+    // The extension's line, as the host server passes it on.
+    const line = (answer) => reply(200, { schema: 'gentle-shell.desktop-rpc/v1', kind: 'response', requestId: `web-desktop-${sent.length}`, ...answer });
+    const answers = {
+      list_subagents: { agents: host.agents || [] }, list_jobs: { jobs: [] }, get_changes: { files: [], roots: [] },
+      get_config: { value: { active: 'Clau-Normal', profiles: { 'Clau-Normal': {}, 'Clau-Experto': {} } } },
+      get_profile_binding: host.binding,
+      get_permission_mode: host.permission,
+      get_review_mode: host.review,
+      list_agent_definitions: host.definitions,
+      get_subagent_thread: host.threads?.[body.params?.id],
+    };
+    const answer = await answers[body.method];
+    if (answer instanceof Error) return reply(502, { error: answer.message });
+    if (answer instanceof ServerRefusal) return reply(answer.status, { error: answer.message });
+    if (answer instanceof Refusal) return line({ ok: false, error: { code: answer.code, message: answer.message } });
+    // The extension's answer to a method it does not offer.
+    const offered = !body.method.endsWith('_mode') && body.method !== 'list_agent_definitions' && (body.method !== 'get_subagent_thread' || host.threads);
+    if (!offered && answer === undefined) {
+      return line({ ok: false, error: { code: 'unsupported_method', message: `${body.method} is not supported` } });
+    }
+    if (body.method === 'get_subagent_thread' && answer === undefined) {
+      return line({ ok: false, error: { code: 'not_found', message: 'No such subagent' } });
+    }
+    return line({ ok: true, data: answer ?? null });
+  };
+  const view = t.conversation('m', 's');
+  t.setView(view);
+  const settle = async () => { for (let i = 0; i < 50; i++) { await new Promise((r) => setImmediate(r)); while (frames.length) frames.shift()(); } };
+  const chipButton = (label) => screen.find((e) => e.className.startsWith('chip-btn') && String(e.attrs['aria-label']).startsWith(label));
+  const chip = (label) => chipButton(label)?.textContent;
+  // Tap the chip labelled `label` and let its sheet open.
+  const open = async (label) => { chipButton(label).click(); await settle(); };
+  const sheet = (title) => app.find((e) => e.attrs.role === 'dialog' && e.attrs['aria-label'] === title);
+  // The value of the open sheet's row named `label`, if it has one.
+  const row = (label) => app.find((e) => e.className === 'kv' && e.children[0]?.textContent === label)?.children[1]?.textContent;
+  // Every error the page shows.
+  const errors = () => { const found = []; app.find((e) => { if (e.className === 'err' && e.textContent) found.push(e.textContent); return false; }); return found; };
+  // The open Subagents sheet's row for the subagent named `name`, a button
+  // reading `text` within `el`, and a tap on one that lets what it reads land.
+  const run = (name) => app.find((e) => e.tag === 'li' && e.children.some((c) => c.className === 'rh' && c.children[0]?.textContent === name));
+  const button = (el, text) => el.find((e) => e.tag === 'button' && e.textContent === text);
+  const tap = async (el) => { el.click(); await settle(); };
+  // The Subagents sheet's section of the agents defined for the session.
+  const defined = () => app.find((e) => e.className === 'defs');
+  // The composer: its field, typing into it, picking images and tapping Send.
+  const field = () => screen.find((e) => e.tag === 'textarea');
+  const type = (text) => { field().value = text; };
+  const pick = async (...names) => {
+    const picker = screen.find((e) => e.tag === 'input' && e.attrs.type === 'file');
+    for (const fn of picker.listeners.change) fn({ target: { files: names.map((name) => ({ name, type: 'image/png' })), value: '' } });
+    await settle();
+  };
+  const send = async () => {
+    const form = screen.find((e) => e.tag === 'form' && e.className === 'composer');
+    for (const fn of form.listeners.submit) fn({ preventDefault() {} });
+    await settle();
+  };
+  // What the reader sees of the conversation: the field, the transcript (each
+  // message as `you` or `agent`, a message on its way or not sent marked so),
+  // the queued list, the working line, the images waiting, and whether Send
+  // and Stop can be tapped.
+  const said = (el) => {
+    if (!(el instanceof FakeElement) || el.hidden) return [];
+    if (el.className === 'outbox') return el.children.flatMap(said);
+    const images = (bubble) => bubble.find((e) => e.className === 'imgs')?.textContent;
+    const text = (bubble) => [bubble.children[0].textContent, images(bubble) && `[${images(bubble)}]`].filter(Boolean).join(' ');
+    if (el.className === 'prompt') return [`you: ${text(el)}`];
+    if (el.className === 'prompt pending') return [`you (sending): ${text(el)}`];
+    if (el.className === 'unsent') {
+      const bubble = el.find((e) => e.className === 'prompt failed');
+      const buttons = el.find((e) => e.className === 'acts').children.map((b) => b.textContent);
+      return [`you (${el.find((e) => e.className === 'fail').textContent}): ${text(bubble)} [${buttons.join(', ')}]`];
+    }
+    if (el.className === 'say') return [`agent: ${el.textContent}`];
+    return [el.className];
+  };
+  const seen = () => {
+    const thinking = screen.find((e) => e.className === 'thinking');
+    const phase = thinking.find((e) => e.className === 'phase');
+    return {
+      field: field().value,
+      transcript: screen.find((e) => e.className === 'tx').children.flatMap(said),
+      queued: screen.find((e) => e.className === 'queued').children.map((li) => li.textContent),
+      working: thinking.hidden ? '' : [thinking.children[0].textContent, phase.children[1].textContent].filter(Boolean).join(' '),
+      images: screen.find((e) => e.className === 'thumbs').children.length,
+      send: screen.find((e) => e.className === 'round send').disabled ? 'blocked' : 'open',
+      stop: thinking.hidden ? '' : thinking.find((e) => e.attrs['aria-label'] === 'Stop the agent').disabled ? 'blocked' : 'open',
+    };
+  };
+  // Run the waits of `ms` the screen set.
+  const wait = async (ms) => {
+    for (const [id, timer] of [...timers]) if (timer.ms === ms) { timers.delete(id); timer.fn(); }
+    await settle();
+  };
+  return {
+    document, view, screen, settle, chip, open, sheet, row, errors, asked, sent, run, button, tap, defined,
+    context, commands, ran, timers, clock, field, type, pick, send, seen, wait,
+    snapshot: (snap) => handlers.snapshot(snap),
+    record: (r) => handlers.record(r),
+    where: () => screen.find((e) => e.className === 'where').textContent,
+    app, state: t.state, history, location,
+    // A key pressed on the page, and the system's Back.
+    key: async (key) => { dispatch('document', 'keydown', { key, preventDefault() {} }); await settle(); },
+    back: async () => { history.back(); await settle(); },
+  };
+}

@@ -326,6 +326,17 @@ async function readImage(file) {
 
 // Whether a subagent or a background process is still going.
 const isLiveAgent = (a) => /run|queue|start|active/i.test(String(a?.status || ''));
+// A subagent's state in the reader's language; one the phone doesn't know
+// shows as the extension wrote it.
+const AGENT_STATES = {
+  running: () => t('agents.status.running'),
+  queued: () => t('agents.status.queued'),
+  waiting: () => t('agents.status.waiting'),
+  completed: () => t('agents.status.completed'),
+  failed: () => t('agents.status.failed'),
+  cancelled: () => t('agents.status.cancelled'),
+};
+const agentState = (status) => (Object.hasOwn(AGENT_STATES, status) ? AGENT_STATES[status]() : status);
 const isLiveJob = (j) => /run/i.test(String(j?.status || ''));
 
 const percentText = (p) => (typeof p === 'number' && Number.isFinite(p) ? `${Math.round(p)}%` : '—');
@@ -628,6 +639,10 @@ function drawerControl({ left, right, scrim, covered, area }) {
   const here = location.hash;
   let at = { side: null, tool: null };
   let opener = null;
+  // A `history.go` asked for and not landed yet. Browsers queue a second one
+  // and apply both, so a close tapped twice would go back past the
+  // conversation: nothing moves the drawers until it lands.
+  let landing = false;
   const depth = (s) => (s.side ? (s.tool ? 2 : 1) : 0);
 
   function show(next, fresh = false) {
@@ -668,11 +683,16 @@ function drawerControl({ left, right, scrim, covered, area }) {
   // Deeper levels add entries to the history, a level beside replaces its
   // own, and going back pops them: the drawers follow when it lands.
   function go(next, fresh = false) {
+    if (landing) return;
     const from = depth(at);
     const to = depth(next);
     if (to < from) {
-      if (history.state?.drawer === at.side) history.go(to - from);
-      else show(next);
+      if (history.state?.drawer === at.side) {
+        landing = true;
+        history.go(to - from);
+      } else {
+        show(next);
+      }
       return;
     }
     const levels = [{ side: next.side, tool: null }, next];
@@ -685,6 +705,7 @@ function drawerControl({ left, right, scrim, covered, area }) {
   }
 
   function onPop() {
+    landing = false;
     if (location.hash !== here) return;
     const s = history.state;
     const side = s?.drawer === 'left' || s?.drawer === 'right' ? s.drawer : null;
@@ -717,8 +738,11 @@ function drawerControl({ left, right, scrim, covered, area }) {
     swipe = null;
   }
 
-  // A page reloaded with a drawer open starts with it closed.
-  if (history.state?.drawer) history.replaceState(null, '');
+  // A page reloaded with a drawer open starts with it closed, back on the
+  // conversation's own entry: the drawer's entries are left ahead, so Back
+  // goes where it went before the drawer opened instead of reopening it.
+  // Nothing waits for it to land: were it never to, the drawers still work.
+  if (history.state?.drawer) history.go(-depth({ side: history.state.drawer, tool: history.state.tool }));
   window.addEventListener('popstate', onPop);
   document.addEventListener('keydown', onKey);
   const touches = [['touchstart', onTouchStart], ['touchmove', onTouchMove], ['touchend', onTouchEnd], ['touchcancel', onTouchEnd]];
@@ -809,19 +833,25 @@ export function toolLine(item) {
 
 // A step's time as the desktop app writes it (`ui::format_duration`): tenths
 // of a second under a minute, then minutes and seconds; none for no time.
+// A time the tenths would round up to a minute (from 59 950 ms) is written
+// as one, never as 60.0s.
 export function stepDuration(ms) {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
-  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
-  return `${Math.floor(ms / 60000)}m${Math.floor((ms % 60000) / 1000)}s`;
+  if (Math.round(ms / 100) < 600) return `${(ms / 1000).toFixed(1)}s`;
+  const at = Math.max(ms, 60000);
+  return `${Math.floor(at / 60000)}m${Math.floor((at % 60000) / 1000)}s`;
 }
 
 // A token count as the desktop app writes it (`format_tokens`): as is under
-// a thousand, then k and M with one decimal.
+// a thousand, then k and M with one decimal. A count that rounds up to the
+// next unit is written in it: never 1000 or 1000k.
 export function tokenCount(n) {
   if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return '';
-  if (n < 1000) return String(Math.round(n));
-  if (n < 1e6) return `${(n / 1e3).toFixed(1)}k`.replace('.0k', 'k');
-  return `${(n / 1e6).toFixed(1)}M`.replace('.0M', 'M');
+  const whole = Math.round(n);
+  if (whole < 1000) return String(whole);
+  const k = (whole / 1e3).toFixed(1);
+  if (Number(k) < 1000) return `${k}k`.replace('.0k', 'k');
+  return `${(whole / 1e6).toFixed(1)}M`.replace('.0M', 'M');
 }
 
 // The context ring's color, as the desktop app's: success below 70 %,
@@ -1401,17 +1431,39 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
   }
 
   const userCount = () => c.items.filter((item) => item.kind === 'user').length;
+  const lastUserText = () => c.items.findLast((item) => item.kind === 'user')?.text;
   // The prompt on its way: sent, not failed, not shown yet. One at a time.
   const sendingPrompt = () => c.outbox.find((e) => !e.steer && !e.failed) || null;
+  // The latest prompt the host did not take, as far as the phone knows.
+  const failedPrompt = () => c.outbox.findLast((e) => !e.steer && e.failed) || null;
   function unsend(gone) {
     c.outbox = c.outbox.filter((e) => !gone(e));
   }
+  // The turn running began with a wake-up (a subagent's notice the agent
+  // gets on its own): its records are no prompt's.
+  let wakeTurn = false;
+  // What the transcript showed when each prompt was sent, once it was
+  // loaded: the text of its last user message.
+  const shownAtSend = new WeakMap();
 
   // A message the reader just sent: waiting for the session to show it.
   function outgoing({ text, images = [], steer = false, at = Date.now() }) {
     const entry = { id: ++outboxSeq, text, images, steer, at, users: userCount(), acked: false, started: false, failed: '' };
+    if (c.loaded) shownAtSend.set(entry, { last: lastUserText() });
     c.outbox.push(entry);
     return entry;
+  }
+
+  // Whether the snapshot just loaded holds the reader's prompt `entry`: its
+  // last user message has the prompt's text and is not the one already last
+  // when it was sent, which holds after a compaction too. A prompt on its
+  // way sent once the transcript showed also counts as there once the
+  // snapshot holds more of the reader's messages than were shown then.
+  function inSnapshot(entry) {
+    const sent = shownAtSend.get(entry);
+    const last = lastUserText();
+    if (last === entry.text && last !== sent?.last) return true;
+    return !entry.failed && sent !== undefined && userCount() > entry.users;
   }
 
   function assistantError(message) {
@@ -1485,12 +1537,16 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     for (const q of Array.isArray(snap?.questions) ? snap.questions : []) addQuestion(q, kept);
     c.loaded = true;
     c.ended = null;
-    // The prompt on its way is in this snapshot once it holds more of the
-    // reader's messages than were shown when it was sent; its turn started
-    // when the agent streams.
+    // A turn still running is a wake-up's when its last user message is one.
+    const lastUser = messages.findLast((m) => m?.role === 'user');
+    wakeTurn = streaming && Boolean(lastUser) && userText(lastUser) == null;
+    // The prompt on its way ends once this snapshot holds it; its turn
+    // started when the agent streams, unless for a wake-up. A prompt not
+    // sent that the snapshot holds was taken after all.
     const prompt = sendingPrompt();
-    if (prompt && userCount() > prompt.users) unsend((e) => e === prompt);
-    else if (prompt && streaming) prompt.started = true;
+    if (prompt && inSnapshot(prompt)) unsend((e) => e === prompt);
+    else if (prompt && streaming && !wakeTurn) prompt.started = true;
+    unsend((e) => !e.steer && e.failed && inSnapshot(e));
     // The latest action, for the inbox card.
     for (let i = c.items.length - 1; i >= 0; i--) {
       const item = c.items[i];
@@ -1514,9 +1570,13 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     switch (r?.type) {
       case 'agent_start': {
         c.working = true;
-        // The turn of the prompt on its way, timed from the tap.
+        wakeTurn = false;
+        // The turn of the prompt on its way, timed from the tap. With none,
+        // it may be the turn of the latest one whose request failed: the
+        // host may have taken it after all, which its message tells.
         const prompt = sendingPrompt();
         if (prompt) prompt.started = true;
+        else if (failedPrompt()) failedPrompt().started = true;
         if (c.startedAt == null) c.startedAt = prompt?.at ?? Date.now();
         break;
       }
@@ -1529,21 +1589,33 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
         settleTools();
         if (c.startedAt != null) push({ kind: 'worked', ms: Date.now() - c.startedAt });
         c.startedAt = null;
-        unsend((e) => !e.steer && !e.failed && e.started);
+        if (!wakeTurn) unsend((e) => !e.steer && !e.failed && e.started);
+        wakeTurn = false;
+        // A prompt not sent whose message this turn did not bring stays so.
+        for (const e of c.outbox) if (e.failed) e.started = false;
         break;
       case 'message_start': {
         const m = r.message || {};
         if (m.role === 'user') {
           const text = userText(m);
           if (text != null) {
-            // The real message takes the place of the one on its way.
+            wakeTurn = false;
+            // The real message takes the place of the one on its way, or of
+            // the one not sent whose turn this is: the host took it after all.
             const prompt = sendingPrompt();
             if (prompt) unsend((e) => e === prompt);
+            unsend((e) => !e.steer && e.failed && e.started && e.text === text);
+            for (const e of c.outbox) if (e.failed) e.started = false;
             push({ kind: 'user', text });
+          } else {
+            // A wake-up: the turn is the agent's own, not a prompt's.
+            wakeTurn = true;
+            for (const e of c.outbox) if (!e.steer) e.started = false;
           }
         } else if (m.role === 'assistant') {
-          // The agent answers: the prompt it answers is no longer on its way.
-          unsend((e) => !e.steer && !e.failed);
+          // The agent answers: the prompt it answers is no longer on its way,
+          // unless it answers a wake-up.
+          if (!wakeTurn) unsend((e) => !e.steer && !e.failed);
           closeStream();
           push({ kind: 'assistant', blocks: blocksOf(m.content), streaming: true, error: null });
           c.streamIx = c.items.length - 1;
@@ -2011,7 +2083,9 @@ function conversation(machineId, sessionId) {
       }, pendingGrace(text));
       graceWaits.add(wait);
     } catch (error) {
-      if (steer) {
+      // A steer, or a prompt with no transcript to show it in yet: its text
+      // and images go back in the field, with the error.
+      if (steer || !c.loaded) {
         c.outbox = c.outbox.filter((e) => e !== entry);
         restore(text, sent);
         sendError.textContent = error.message;
@@ -2040,6 +2114,8 @@ function conversation(machineId, sessionId) {
 
   function retry(id) {
     if (blockedSend() || input.disabled) return;
+    // Not while a turn that may be its own has started: its message tells.
+    if (c.outbox.some((e) => e.id === id && e.started)) return;
     const entry = takeFailed(id);
     if (entry) dispatch(entry.text, entry.images);
   }
@@ -2167,8 +2243,10 @@ function conversation(machineId, sessionId) {
     }
     if (thinking) items.push(chip(null, thinking, t('bar.effort', { level: thinking }), showLevels));
     const used = Math.min(100, Math.max(0, Number(bar.percent) || 0));
-    const ring = h('span', { class: `ring ${contextTone(bar.percent)}`.trim(), style: `--p: ${used}`, 'aria-hidden': 'true' });
-    items.push(chip(ring, percentText(bar.percent), t('bar.context', { percent: percentText(bar.percent) }), openTool('session'), bar.percent >= 80 ? 'warn' : ''));
+    // The chip warns by the ring's rule: from 70 %, danger from 90.
+    const tone = contextTone(bar.percent);
+    const ring = h('span', { class: `ring ${tone}`.trim(), style: `--p: ${used}`, 'aria-hidden': 'true' });
+    items.push(chip(ring, percentText(bar.percent), t('bar.context', { percent: percentText(bar.percent) }), openTool('session'), tone === 'ok' ? '' : tone));
     const out = tokenCount(bar.stats?.tokens?.output);
     if (out) items.push(h('span', { class: 'usage' }, t('bar.out', { tokens: out })));
     {
@@ -2431,19 +2509,22 @@ function conversation(machineId, sessionId) {
             }
           } }, t('agents.thread'));
           return h('li', { class: live ? 'live' : '' },
-            h('div', { class: 'rh' }, h('b', {}, a.agent || a.id), h('span', { class: `st ${live ? 'wait' : a.status === 'failed' ? 'off' : 'on'}` }, a.status)),
+            h('div', { class: 'rh' }, h('b', {}, a.agent || a.id), h('span', { class: `st ${live ? 'wait' : a.status === 'failed' ? 'off' : 'on'}` }, agentState(a.status))),
             h('p', { class: 'd' }, [a.lastStep?.label || a.lastStep?.text || a.label, a.activeTool ? t('agents.running_tool', { tool: a.activeTool }) : ''].filter(Boolean).join(' · ')),
             h('p', { class: 'meta' }, [a.model, a.thinking, a.turns != null ? t('count.turns', { n: a.turns }) : '', a.toolCalls != null ? t('count.tools', { n: a.toolCalls }) : '', money(a.usage?.cost)].filter(Boolean).join(' · ')),
-            live ? h('button', { class: 'btn sec small', type: 'button', onclick: async (e) => {
-              e.currentTarget.disabled = true;
-              try {
-                await ask('cancel_subagent', { id: a.id });
-              } catch (error) {
-                sheet.body.append(h('p', { class: 'err' }, error.message));
-              }
-              draw();
-            } }, t('common.cancel')) : null,
-            threadsOffered ? [threadButton, thread] : null);
+            // Cancel and Thread side by side, the thread under them.
+            live || threadsOffered ? h('div', { class: 'acts' },
+              live ? h('button', { class: 'btn sec small', type: 'button', onclick: async (e) => {
+                e.currentTarget.disabled = true;
+                try {
+                  await ask('cancel_subagent', { id: a.id });
+                } catch (error) {
+                  sheet.body.append(h('p', { class: 'err' }, error.message));
+                }
+                draw();
+              } }, t('common.cancel')) : null,
+              threadsOffered ? threadButton : null) : null,
+            threadsOffered ? thread : null);
         })) : h('p', { class: 'hint' }, t('agents.none')), defined]);
       } catch (error) {
         refill(sheet.body, h('p', { class: 'err' }, error.message));
@@ -3013,8 +3094,9 @@ function machinesScreen() {
       return;
     }
     const parent = parentPath(pick.path);
-    // Up from a drive's root shows the drives.
-    const toDrives = !parent && Boolean(pick.path) && pick.roots.some((root) => samePlace(root, pick.path));
+    // Up from a drive's root shows the drives, and so does Up from a drive
+    // picked there that could not be read.
+    const toDrives = !parent && ((Boolean(pick.path) && pick.roots.some((root) => samePlace(root, pick.path))) || (pick.drives && Boolean(pick.error)));
     const favourites = memory().favourites;
     const pinned = (path) => favourites.some((f) => samePlace(f, path));
     const star = (path, rowKey) => h('button', {
