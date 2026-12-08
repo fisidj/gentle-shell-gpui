@@ -947,8 +947,10 @@ fn desktop_allowed(method: &str, params: &Value) -> Result<(), (u16, String)> {
         ));
     }
     // A thread is read by the subagent's id alone, as `list_subagents` names
-    // it: no paging, no other key, and no id shaped like a path, so the
-    // session's extension is asked for one of its subagents and nothing else.
+    // it: no paging and no other key, and an id that is empty or holds `/`
+    // or `\` is refused. The extension resolves the id in its own in-memory
+    // registry of this session's subagents (gentle-pi 5.2.0), so refusing
+    // those characters is defense in depth.
     if method == "get_subagent_thread" {
         let id_only = params.as_object().is_some_and(|keys| keys.len() == 1)
             && params["id"]

@@ -44,13 +44,26 @@ const MODELS = {
   mythos: { provider: 'anthropic', id: 'claude-mythos-5-2', name: 'Claude Mythos 5.2' },
 };
 
-// A conversation on session `s` of machine `m`; the host runs `host.model`,
-// answers `host.binding` for the session's profile, and `host.permission` and
-// `host.review` for its modes (refused, as by a Gentle Shell too old for
-// them, while either is not set). Its subagents are `host.agents`, their
-// threads `host.threads` by id, and the agents defined `host.definitions`
-// (refused the same way while not set; an `Error` is a read the session
-// never answers).
+// A read the session's extension refuses, as its line says it: the host
+// server passes that line on as is, with HTTP 200.
+class Refusal {
+  constructor(code, message) { Object.assign(this, { code, message }); }
+}
+// A request the host server itself refuses with `status`, before or without
+// asking the session (its allowlist answers 403).
+class ServerRefusal {
+  constructor(status, message) { Object.assign(this, { status, message }); }
+}
+
+// A conversation on session `s` of machine `m`, through the client's own
+// `request` and a fake `fetch` that answers as the host server does. The host
+// runs `host.model`, answers `host.binding` for the session's profile, and
+// `host.permission` and `host.review` for its modes (refused as
+// `unsupported_method`, as by a Gentle Shell too old for them, while either
+// is not set). Its subagents are `host.agents`, their threads `host.threads`
+// by id, and the agents defined `host.definitions` (refused the same way
+// while not set). An answer may be a `Refusal`, a `ServerRefusal`, or an
+// `Error`: a read the session never answers (502, as the server says it).
 function page(host) {
   const root = new FakeElement('html');
   const app = new FakeElement('div');
@@ -86,20 +99,28 @@ function page(host) {
     setInterval: () => 1, clearInterval() {},
   };
   context.globalThis = context;
-  vm.runInContext(`${js}\n;globalThis.__t = { conversation, state, setStream: (f) => { stream = f; }, setRequest: (f) => { request = f; } };`, vm.createContext(context));
+  vm.runInContext(`${js}\n;globalThis.__t = { conversation, state, setStream: (f) => { stream = f; } };`, vm.createContext(context));
   const t = context.__t;
   t.state.machines = [{ id: 'm', name: 'pc', status: 'connected', sessions: [{ id: 's', title: 'T', cwd: '/w', state: 'idle' }] }];
   let handlers;
   const asked = [];
-  const sent = []; // each Desktop request with its params, copied out of the page's realm
+  const sent = []; // each Desktop request with its params
   t.setStream((url, hs) => { handlers = hs; return { close() {}, revive() {} }; });
-  t.setRequest(async (url, body) => {
+  // An HTTP answer with a JSON body.
+  const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, statusText: status === 200 ? 'OK' : '', json: async () => body });
+  context.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
     if (url === 'api/command') {
-      if (body.command.type === 'get_state') { await host.hold; return { data: { model: host.model, thinkingLevel: 'high' } }; }
-      return { data: {} };
+      if (body.command.type === 'get_state') {
+        await host.hold;
+        return reply(200, { type: 'response', command: 'get_state', success: true, data: { model: host.model, thinkingLevel: 'high' } });
+      }
+      return reply(200, { type: 'response', command: body.command.type, success: true, data: {} });
     }
     asked.push(body.method);
-    sent.push({ method: body.method, params: structuredClone(body.params) });
+    sent.push({ method: body.method, params: body.params });
+    // The extension's line, as the host server passes it on.
+    const line = (answer) => reply(200, { schema: 'gentle-shell.desktop-rpc/v1', kind: 'response', requestId: `web-desktop-${sent.length}`, ...answer });
     const answers = {
       list_subagents: { agents: host.agents || [] }, list_jobs: { jobs: [] }, get_changes: { files: [], roots: [] },
       get_config: { value: { active: 'Clau-Normal', profiles: { 'Clau-Normal': {}, 'Clau-Experto': {} } } },
@@ -110,18 +131,19 @@ function page(host) {
       get_subagent_thread: host.threads?.[body.params?.id],
     };
     const answer = answers[body.method];
-    // The session never answers this read.
-    if (answer instanceof Error) throw answer;
+    if (answer instanceof Error) return reply(502, { error: answer.message });
+    if (answer instanceof ServerRefusal) return reply(answer.status, { error: answer.message });
+    if (answer instanceof Refusal) return line({ ok: false, error: { code: answer.code, message: answer.message } });
     // The extension's answer to a method it does not offer.
     const offered = !body.method.endsWith('_mode') && body.method !== 'list_agent_definitions' && (body.method !== 'get_subagent_thread' || host.threads);
     if (!offered && answer === undefined) {
-      return { ok: false, error: { code: 'unsupported_method', message: `${body.method} is not supported` } };
+      return line({ ok: false, error: { code: 'unsupported_method', message: `${body.method} is not supported` } });
     }
     if (body.method === 'get_subagent_thread' && answer === undefined) {
-      return { ok: false, error: { code: 'not_found', message: 'No such subagent' } };
+      return line({ ok: false, error: { code: 'not_found', message: 'No such subagent' } });
     }
-    return { ok: true, data: answer ?? null };
-  });
+    return line({ ok: true, data: answer ?? null });
+  };
   const view = t.conversation('m', 's');
   const settle = async () => { for (let i = 0; i < 50; i++) { await new Promise((r) => setImmediate(r)); while (frames.length) frames.shift()(); } };
   const chipButton = (label) => screen.find((e) => e.className.startsWith('chip-btn') && String(e.attrs['aria-label']).startsWith(label));
@@ -358,6 +380,44 @@ test('a thread read that fails after one that worked keeps the thread last shown
   assert.equal(thread.children[0].className, 'err');
   assert.equal(thread.children[0].textContent, 'the session did not answer the request');
   assert.match(thread.textContent, /Mapping the repository layout\..*The allowlist lives in web\.rs\./);
+});
+
+test('a thread the extension refuses as not found shows the extension’s message and keeps the thread last shown', async () => {
+  const host = { model: MODELS.mythos, binding: INHERITED, agents: AGENTS, threads: { a1: THREAD }, definitions: DEFINITIONS };
+  const p = page(host);
+  p.snapshot({ state: { model: MODELS.opus }, messages: [] });
+  await p.settle();
+  await p.open('Subagents');
+  const row = p.run('gentle-ai-worker');
+  await p.tap(p.button(row, 'Thread'));
+  await p.tap(p.button(row, 'Thread'));
+  // Opened again, the extension no longer knows it.
+  host.threads.a1 = new Refusal('not_found', 'No subagent a1 in this session.');
+  await p.tap(p.button(row, 'Thread'));
+  const thread = row.find((e) => e.className === 'tool-detail');
+  assert.deepEqual([thread.children[0].className, thread.children[0].textContent], ['err', 'No subagent a1 in this session.']);
+  assert.match(thread.textContent, /Mapping the repository layout\..*The allowlist lives in web\.rs\./);
+  assert.deepEqual(p.errors(), ['No subagent a1 in this session.']);
+  // Only a Gentle Shell too old for threads takes the button away.
+  assert.ok(p.button(row, 'Thread'));
+});
+
+test('a read the host server refuses shows the server’s own message, as before', async () => {
+  const host = {
+    model: MODELS.mythos, binding: INHERITED, agents: AGENTS,
+    threads: { a1: new ServerRefusal(403, 'the phone reads a subagent’s thread by its id only') },
+    definitions: new ServerRefusal(403, 'list_agent_definitions is not offered to the phone'),
+  };
+  const p = page(host);
+  p.snapshot({ state: { model: MODELS.opus }, messages: [] });
+  await p.settle();
+  await p.open('Subagents');
+  assert.deepEqual(p.defined().children.map((c) => [c.className, c.textContent]), [['eyebrow', 'Defined agents'], ['err', 'list_agent_definitions is not offered to the phone']]);
+  const row = p.run('gentle-ai-worker');
+  await p.tap(p.button(row, 'Thread'));
+  const thread = row.find((e) => e.className === 'tool-detail');
+  assert.deepEqual(thread.children.map((c) => [c.className, c.textContent]), [['err', 'the phone reads a subagent’s thread by its id only']]);
+  assert.ok(p.button(row, 'Thread'));
 });
 
 test('a Gentle Shell too old for threads and definitions leaves the Subagents sheet as it is today, with no Thread button left', async () => {

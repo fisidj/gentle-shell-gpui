@@ -238,17 +238,21 @@ async function request(url, body) {
     // An empty or non-JSON body; the status says the rest.
   }
   if (!response.ok || data?.success === false || data?.error || data?.type === 'error') {
+    // A Desktop request the session's extension refused comes back as its
+    // line, as is, with `error` as `{ code, message }`: its message and code
+    // are the error's. The host's own refusals say why as text.
+    const refusal = data?.error && typeof data.error === 'object' ? data.error : null;
+    if (refusal) throw Object.assign(new Error(refusal.message || refusal.code || `${hostName()} answered ${response.status} ${response.statusText}`.trim()), { code: refusal.code });
     throw new Error(data?.error || data?.message || `${hostName()} answered ${response.status} ${response.statusText}`.trim());
   }
   return data;
 }
 
 // A Desktop request (`method`, `params`) to Gentle Shell's extension in a
-// session: its `data`, or the extension's refusal as the error, with the
-// refusal's `code` on it.
+// session: its `data`, or the extension's refusal as the error.
 async function desktop(machine, session, method, params = {}) {
   const answer = await request('api/desktop', { machine, session, method, params });
-  if (answer?.ok === false) throw Object.assign(new Error(answer.error?.message || answer.error?.code || `${method} failed`), { code: answer.error?.code });
+  if (answer?.ok === false) throw new Error(answer.error?.message || answer.error?.code || `${method} failed`);
   return answer?.data ?? null;
 }
 
