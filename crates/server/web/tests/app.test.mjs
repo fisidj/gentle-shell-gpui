@@ -6,16 +6,21 @@ import {
   agentDefinitions,
   ago,
   appBox,
+  badgeInitials,
   boundProfile,
   contextTone,
   currentModel,
   diffRows,
+  drawerStep,
+  drawerTools,
+  edgeSwipe,
   groupOf,
   isSlash,
   joinPath,
   parentPath,
   pendingGrace,
   permissionMode,
+  projectGroups,
   PROMPT_GRACE_MS,
   renderItem,
   reviewMode,
@@ -709,4 +714,101 @@ test('the backdrop is drawn in the page, still, and reaches nothing outside it',
   assert.doesNotMatch(backdrop, /<(script|image|animate|set|use)\b|href=|url\((?!#bd-)/);
   assert.doesNotMatch(rule('.backdrop'), /animation|transition/);
   assert.match(rule('.backdrop'), /pointer-events: none/);
+});
+
+// The drawers: the desktop's workspace rail and tool rail on the phone.
+
+test('badgeInitials writes a workspace badge as the desktop does: the first letters of two words, else a word’s first two', () => {
+  assert.equal(badgeInitials('gentle-shell-gpui'), 'GS');
+  assert.equal(badgeInitials('egdev-dashboard'), 'ED');
+  assert.equal(badgeInitials('my app'), 'MA');
+  assert.equal(badgeInitials('élan vital'), 'ÉV');
+  assert.equal(badgeInitials('2024_notes'), '2N');
+  assert.equal(badgeInitials('foo'), 'Fo');
+  assert.equal(badgeInitials('x'), 'X');
+  assert.equal(badgeInitials('--'), '·');
+  assert.equal(badgeInitials(''), '·');
+});
+
+test('projectGroups groups each machine’s sessions by their folder, counts them and marks the current one', () => {
+  const machines = [
+    { id: 'pc', name: 'pc', status: 'connected', sessions: [
+      { id: 'a', title: 'Landing', cwd: 'E:\\DEV\\egdev-dashboard', state: 'idle' },
+      { id: 'b', title: 'Phone parity', cwd: 'E:\\DEV\\gentle-shell-gpui', state: 'working' },
+      { id: 'c', title: '', cwd: 'E:\\DEV\\gentle-shell-gpui\\', state: 'waiting' },
+      { id: 'd', title: 'Scratch', state: 'idle' },
+    ] },
+    { id: 'mac', name: 'mac', status: 'unreachable', sessions: [{ id: 'e', title: 'Labels', cwd: '/Users/me/gentle-shell-gpui', state: 'error' }] },
+    { id: 'idle', name: 'nas', status: 'connected', sessions: [] },
+  ];
+  const shape = (groups) => groups.map((g) => ({ machine: g.machine.id, name: g.name, path: g.path, initials: g.initials, sessions: g.sessions.map((x) => x.session.id), current: g.current }));
+  assert.deepEqual(shape(projectGroups(machines, { machine: 'pc', session: 'b' })), [
+    { machine: 'pc', name: 'egdev-dashboard', path: 'E:\\DEV\\egdev-dashboard', initials: 'ED', sessions: ['a'], current: false },
+    { machine: 'pc', name: 'gentle-shell-gpui', path: 'E:\\DEV\\gentle-shell-gpui', initials: 'GS', sessions: ['b', 'c'], current: true },
+    { machine: 'pc', name: '', path: '', initials: '·', sessions: ['d'], current: false },
+    { machine: 'mac', name: 'gentle-shell-gpui', path: '/Users/me/gentle-shell-gpui', initials: 'GS', sessions: ['e'], current: false },
+  ]);
+  // No session open, or none listed yet: nothing current, no groups.
+  assert.equal(projectGroups(machines).some((g) => g.current), false);
+  assert.deepEqual(projectGroups(null), []);
+  assert.deepEqual(projectGroups([{ id: 'x', name: 'x' }]), []);
+});
+
+test('drawerTools lists the tools of the tool drawer in the desktop rail’s order, the plan only while the agent has one', () => {
+  assert.deepEqual(drawerTools({ plan: false }), ['changes', 'agents', 'jobs', 'session', 'stats', 'profiles', 'settings']);
+  assert.deepEqual(drawerTools({ plan: true }), ['changes', 'agents', 'jobs', 'plan', 'session', 'stats', 'profiles', 'settings']);
+});
+
+test('drawerStep opens one drawer at a time, opens a tool in the right one, and goes back one level', () => {
+  const closed = { side: null, tool: null };
+  const left = { side: 'left', tool: null };
+  const right = { side: 'right', tool: null };
+  const agents = { side: 'right', tool: 'agents' };
+  assert.deepEqual(drawerStep(closed, { type: 'open', side: 'left' }), left);
+  assert.deepEqual(drawerStep(closed, { type: 'open', side: 'right' }), right);
+  // One open: the other stays shut.
+  assert.deepEqual(drawerStep(left, { type: 'open', side: 'right' }), left);
+  assert.deepEqual(drawerStep(agents, { type: 'open', side: 'left' }), agents);
+  // A tool opens in the right drawer from anywhere, and replaces another.
+  assert.deepEqual(drawerStep(closed, { type: 'tool', tool: 'agents' }), agents);
+  assert.deepEqual(drawerStep(left, { type: 'tool', tool: 'agents' }), agents);
+  assert.deepEqual(drawerStep(agents, { type: 'tool', tool: 'jobs' }), { side: 'right', tool: 'jobs' });
+  // Back: from a tool to the list, from a list to closed.
+  assert.deepEqual(drawerStep(agents, { type: 'back' }), right);
+  assert.deepEqual(drawerStep(right, { type: 'back' }), closed);
+  assert.deepEqual(drawerStep(left, { type: 'back' }), closed);
+  assert.deepEqual(drawerStep(closed, { type: 'back' }), closed);
+  assert.deepEqual(drawerStep(agents, { type: 'close' }), closed);
+});
+
+test('the drawers keep the floors: 44 px targets, laid out in the shell, a strip of the conversation in sight, and sliding only by class', () => {
+  for (const target of ['.sess', '.dtool', '.fbtn', '.dback', '.phead']) assert.match(rule(target), /min-height: 44px/, target);
+  // In the screen, inside the shell the keyboard sizes: no fixed layer of their own.
+  assert.match(rule('.screen'), /position: relative/);
+  for (const layer of ['.drawer', '.scrim']) assert.match(rule(layer), /position: absolute/, layer);
+  assert.match(rule('.drawer'), /width: min\(20rem, calc\(100% - 3\.5rem\)\)/);
+  assert.match(rule('.drawer.wide'), /width: calc\(100% - 2 \* var\(--gutter\)\)/);
+  assert.match(rule('.dbody'), /overflow-y: auto/);
+  assert.match(rule('.dbody'), /overscroll-behavior: contain/);
+  assert.doesNotMatch(rule('.drawer'), /transition/);
+  assert.match(rule('.drawer.slide'), /transition: transform/);
+});
+
+test('edgeSwipe opens a drawer only from a narrow edge, on a mostly sideways move toward the middle, and gives up on a scroll', () => {
+  const box = { left: 0, right: 390 };
+  const at = (x, y = 300) => ({ x, y });
+  assert.equal(edgeSwipe(at(10), at(60, 305), box), 'left');
+  assert.equal(edgeSwipe(at(380), at(330, 296), box), 'right');
+  // Not far enough yet.
+  assert.equal(edgeSwipe(at(10), at(30), box), null);
+  // Away from the edges, or outward.
+  assert.equal(edgeSwipe(at(40), at(140), box), null);
+  assert.equal(edgeSwipe(at(10), at(-40), box), null);
+  assert.equal(edgeSwipe(at(380), at(430), box), null);
+  // Diagonal: not yet sideways enough.
+  assert.equal(edgeSwipe(at(10), at(60, 330), box), null);
+  // Mostly down or up: a scroll, given up.
+  assert.equal(edgeSwipe(at(10), at(14, 330), box), 'cancel');
+  // The box is the shell's, wherever it sits on a wide screen.
+  assert.equal(edgeSwipe(at(210), at(260), { left: 200, right: 840 }), 'left');
 });

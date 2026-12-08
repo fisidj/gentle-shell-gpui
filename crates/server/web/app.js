@@ -400,6 +400,18 @@ export function groupOf(sessionState) {
 
 const sinceOf = (session) => (validTime(session.since) ? session.since : 0);
 
+// Every session the host lists, with its machine, in the machines' order:
+// the list the Inbox sorts by state and the workspace drawer by project.
+function sessionEntries(machines) {
+  const all = [];
+  for (const machine of machines || []) for (const session of machine.sessions || []) all.push({ machine, session });
+  return all;
+}
+
+function sessionTitle(session) {
+  return session.title?.trim() || basename(session.cwd) || 'Untitled session';
+}
+
 const STATE_WORDS = {
   waiting: 'Waiting for you',
   working: 'Working…',
@@ -429,8 +441,7 @@ function inbox() {
       refill(list, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading sessions…'));
       return;
     }
-    const all = [];
-    for (const machine of state.machines) for (const session of machine.sessions || []) all.push({ machine, session });
+    const all = sessionEntries(state.machines);
     const need = all.filter((x) => x.session.state === 'waiting').length;
     badge.hidden = need === 0;
     badge.textContent = String(need);
@@ -486,7 +497,7 @@ function inbox() {
 function card({ machine, session }) {
   const off = machine.status === 'unreachable';
   const group = groupOf(session.state);
-  const title = session.title?.trim() || basename(session.cwd) || 'Untitled session';
+  const title = sessionTitle(session);
   return h('a', { class: `card ${group}${off ? ' off' : ''}`, href: sessionHref(machine.id, session.id), 'data-key': key(machine.id, session.id) },
     h('span', { class: 'ct' }, title),
     h('span', { class: 'ca' }, actionLine(machine, session)),
@@ -515,6 +526,227 @@ function actionLine(machine, session) {
   if (latest) return [latest.lead, latest.lead && latest.code ? ' ' : '', latest.code ? h('code', {}, latest.code) : ''];
   if (session.state === 'idle' && session.restored) return 'Restored after a restart';
   return STATE_WORDS[session.state] || session.state || '';
+}
+
+// ---------------------------------------------------------------------------
+// 2 · The drawers: the desktop's two rails over a session's conversation
+
+// A workspace's badge as the desktop writes it (`badge::initials`): the first
+// letters of its first two words, uppercase; one word gives its first two
+// letters (`Fo`); none, a dot.
+export function badgeInitials(name) {
+  const words = String(name || '').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (!words.length) return '·';
+  const out = words.slice(0, 2).map((word) => [...word][0].toUpperCase()).join('');
+  return words.length > 1 ? out : out + ([...words[0]][1] || '').toLowerCase();
+}
+
+// The sessions as the desktop's workspace rail groups them. The computer's
+// own workspaces don't reach the host yet, so for now a group is the folder
+// its sessions run in on one machine; the computer's workspaces would take
+// the folder's place here. Each group has its machine, folder, name and
+// badge, its sessions in the list's order, and whether it holds `current`
+// (`{ machine, session }`, the session open on the phone).
+export function projectGroups(machines, current = null) {
+  const groups = new Map();
+  for (const { machine, session } of sessionEntries(machines)) {
+    const path = String(session.cwd || '').replace(/(.)[\\/]+$/, '$1');
+    const id = key(machine.id, path);
+    let group = groups.get(id);
+    if (!group) {
+      const name = path ? basename(path) : '';
+      group = { key: id, machine, path, name, initials: badgeInitials(name), sessions: [], current: false };
+      groups.set(id, group);
+    }
+    group.sessions.push({ machine, session });
+    if (current?.machine === machine.id && current?.session === session.id) group.current = true;
+  }
+  return [...groups.values()];
+}
+
+// The tool drawer's list in the desktop rail's order (Git, Agents, Usage,
+// Profiles, Configuration): the tools the phone has, the plan only while the
+// agent keeps one, and Stats and Settings, which are screens of their own.
+export function drawerTools({ plan = false } = {}) {
+  return ['changes', 'agents', 'jobs', ...(plan ? ['plan'] : []), 'session', 'stats', 'profiles', 'settings'];
+}
+
+// What the drawers show (`side`: none, `left` or `right`; `tool`: the one open
+// in the right drawer) after `action`: `open` a side while none is, open a
+// `tool` (always in the right drawer), go `back` one level (a tool to its
+// list, a list to closed), or `close`.
+export function drawerStep(at, action) {
+  switch (action.type) {
+    case 'open': return at.side ? at : { side: action.side, tool: null };
+    case 'tool': return { side: 'right', tool: action.tool };
+    case 'back': return at.tool ? { side: at.side, tool: null } : { side: null, tool: null };
+    case 'close': return { side: null, tool: null };
+    default: return at;
+  }
+}
+
+// An edge swipe starts this close to a side of the shell, goes this far
+// toward the middle, and stops counting once the finger moved this far up
+// or down more than sideways.
+const EDGE_ZONE = 20;
+const EDGE_TRAVEL = 40;
+const EDGE_SLOP = 10;
+
+// What a finger that went down at `start` and is at `now` asks of the
+// drawers, in `box` (the shell's left and right): `left` or `right` to open
+// that one, `cancel` once it scrolls instead, null while it can still go
+// either way or was never at an edge. It opens only from a narrow strip at a
+// side, on a move mostly sideways toward the middle, so the chips row, code
+// blocks and the system's own edge gestures keep theirs.
+export function edgeSwipe(start, now, box) {
+  const side = start.x - box.left <= EDGE_ZONE ? 'left' : box.right - start.x <= EDGE_ZONE ? 'right' : null;
+  if (!side) return null;
+  const dx = now.x - start.x;
+  const dy = now.y - start.y;
+  if (Math.abs(dy) > EDGE_SLOP && Math.abs(dy) > Math.abs(dx)) return 'cancel';
+  const toward = side === 'left' ? dx : -dx;
+  return toward >= EDGE_TRAVEL && Math.abs(dx) > 2 * Math.abs(dy) ? side : null;
+}
+
+// Where an edge swipe never starts: what scrolls sideways or takes text.
+const NO_SWIPE = '.cbar, pre, .tbl, .kanban, .thumbs, .graph-wrap, textarea, input';
+
+// The conversation's two drawers, `left` and `right` (`{ button, el, draw }`),
+// one open at a time over `scrim`, with what they cover (`covered`) inert
+// meanwhile, and edge swipes on `area`. Each level opened (a drawer, a tool
+// in it) is an entry in the browser's history, so the system's Back, the iOS
+// back swipe and Escape close them one level at a time before anything
+// leaves the conversation; what the history lands on is what is shown.
+// `draw(at)` fills the drawer opened or changed and answers its heading,
+// which takes the focus; the focus goes back to what opened the drawer (its
+// button) when it closes. The keyboard goes down when one opens.
+function drawerControl({ left, right, scrim, covered, area }) {
+  const sides = { left, right };
+  const here = location.hash;
+  let at = { side: null, tool: null };
+  let opener = null;
+  const depth = (s) => (s.side ? (s.tool ? 2 : 1) : 0);
+
+  function show(next, fresh = false) {
+    const was = at;
+    at = next;
+    const slide = !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    for (const [side, d] of Object.entries(sides)) {
+      const open = next.side === side;
+      d.el.classList.toggle('slide', slide);
+      d.el.classList.toggle('open', open);
+      d.el.classList.toggle('wide', open && Boolean(next.tool));
+      if (open) d.el.removeAttribute('inert');
+      else d.el.setAttribute('inert', '');
+      d.button.setAttribute('aria-expanded', String(open));
+    }
+    scrim.hidden = !next.side;
+    for (const el of covered) {
+      if (next.side) el.setAttribute('inert', '');
+      else el.removeAttribute('inert');
+    }
+    if (!was.side && next.side) {
+      sheetOpen?.();
+      const focused = document.activeElement;
+      if (focused && (focused.tagName === 'TEXTAREA' || focused.tagName === 'INPUT')) focused.blur();
+    }
+    // No scrolling to them: a drawer still sliding in is off the screen.
+    if (next.side && (fresh || next.side !== was.side || next.tool !== was.tool)) sides[next.side].draw(next)?.focus({ preventScroll: true });
+    if (was.side && !next.side) {
+      // Unless something else took the focus meanwhile.
+      const focused = document.activeElement;
+      if (!focused || focused === document.body || sides[was.side].el.contains(focused)) {
+        (opener?.isConnected ? opener : sides[was.side].button).focus({ preventScroll: true });
+      }
+      opener = null;
+    }
+  }
+
+  // Deeper levels add entries to the history, a level beside replaces its
+  // own, and going back pops them: the drawers follow when it lands.
+  function go(next, fresh = false) {
+    const from = depth(at);
+    const to = depth(next);
+    if (to < from) {
+      if (history.state?.drawer === at.side) history.go(to - from);
+      else show(next);
+      return;
+    }
+    const levels = [{ side: next.side, tool: null }, next];
+    for (let d = Math.max(from, 1); d <= to; d++) {
+      const entry = { drawer: levels[d - 1].side, tool: levels[d - 1].tool };
+      if (d === from) history.replaceState(entry, '');
+      else history.pushState(entry, '');
+    }
+    show(next, fresh);
+  }
+
+  function onPop() {
+    if (location.hash !== here) return;
+    const s = history.state;
+    const side = s?.drawer === 'left' || s?.drawer === 'right' ? s.drawer : null;
+    show({ side, tool: side === 'right' && typeof s.tool === 'string' ? s.tool : null });
+  }
+
+  function onKey(e) {
+    if (e.key !== 'Escape' || !at.side) return;
+    e.preventDefault();
+    go(drawerStep(at, { type: 'back' }));
+  }
+
+  let swipe = null;
+  function onTouchStart(e) {
+    swipe = null;
+    if (at.side || e.touches?.length !== 1 || e.target?.closest?.(NO_SWIPE)) return;
+    swipe = { start: { x: e.touches[0].clientX, y: e.touches[0].clientY }, box: area.getBoundingClientRect() };
+  }
+  function onTouchMove(e) {
+    const touch = e.touches?.[0];
+    if (!swipe || !touch) return;
+    const intent = edgeSwipe(swipe.start, { x: touch.clientX, y: touch.clientY }, swipe.box);
+    if (intent === 'cancel') swipe = null;
+    else if (intent) {
+      swipe = null;
+      go(drawerStep(at, { type: 'open', side: intent }));
+    }
+  }
+  function onTouchEnd() {
+    swipe = null;
+  }
+
+  // A page reloaded with a drawer open starts with it closed.
+  if (history.state?.drawer) history.replaceState(null, '');
+  window.addEventListener('popstate', onPop);
+  document.addEventListener('keydown', onKey);
+  const touches = [['touchstart', onTouchStart], ['touchmove', onTouchMove], ['touchend', onTouchEnd], ['touchcancel', onTouchEnd]];
+  for (const [type, fn] of touches) area.addEventListener(type, fn, { passive: true });
+
+  return {
+    at: () => at,
+    open(side, from) {
+      if (at.side) return;
+      opener = from || null;
+      go(drawerStep(at, { type: 'open', side }));
+    },
+    tool(id, from) {
+      if (!at.side) opener = from || null;
+      go(drawerStep(at, { type: 'tool', tool: id }), true);
+    },
+    back: () => go(drawerStep(at, { type: 'back' })),
+    close: () => go(drawerStep(at, { type: 'close' })),
+    leave() {
+      window.removeEventListener('popstate', onPop);
+      document.removeEventListener('keydown', onKey);
+      for (const [type, fn] of touches) area.removeEventListener(type, fn);
+    },
+  };
+}
+
+// Go to `href` from a drawer, in place of the drawer's entry in the history:
+// Back then returns to where the drawer was opened, not to the drawer.
+function navigate(href) {
+  history.replaceState(null, '', href);
+  route();
 }
 
 // ---------------------------------------------------------------------------
@@ -1482,7 +1714,9 @@ function conversation(machineId, sessionId) {
   const attachButton = h('button', { class: 'round attach', type: 'button', 'aria-label': 'Attach images', onclick: () => picker.click() }, icon('clip'));
   const thumbs = h('ul', { class: 'thumbs', 'aria-label': 'Images to send' });
   const chips = h('div', { class: 'cbar', role: 'toolbar', 'aria-label': 'Session' });
-  const todoBar = h('button', { class: 'todo-pill', type: 'button', hidden: true, onclick: showTodo });
+  // A chip's or the task pill's tool, opened in the tool drawer.
+  const openTool = (id) => (e) => drawers.tool(id, e?.currentTarget);
+  const todoBar = h('button', { class: 'todo-pill', type: 'button', hidden: true, onclick: openTool('plan') });
   const sendButton = h('button', { class: 'round send', type: 'submit', 'aria-label': 'Send' }, icon('up'));
   const sendError = h('p', { class: 'err', role: 'alert' });
   // The composer card: the text on top; under it attach, the session's chips
@@ -1494,16 +1728,31 @@ function conversation(machineId, sessionId) {
   h('div', { class: 'ctrls' }, attachButton, chips, sendButton), sendError, picker);
 
   const closeButton = h('button', { class: 'iconbtn close', type: 'button', 'aria-label': 'Close this session', onclick: askClose }, icon('x'));
-  // The desktop's title bar: the session's badge and name, back to the Inbox
-  // (the phone's list of sessions), then Close. The drawers' toggles go at
-  // either end later.
+  // The desktop's title bar: the workspaces drawer's button, the session's
+  // badge and name, back to the Inbox (the phone's list of sessions), Close,
+  // and the tools drawer's button.
+  const leftButton = h('button', { class: 'iconbtn', type: 'button', 'aria-label': 'Workspaces', 'aria-controls': 'drawer-left', 'aria-expanded': 'false', onclick: (e) => drawers.open('left', e.currentTarget) }, icon('panel-l'));
+  const rightButton = h('button', { class: 'iconbtn', type: 'button', 'aria-label': 'Tools', 'aria-controls': 'drawer-right', 'aria-expanded': 'false', onclick: (e) => drawers.open('right', e.currentTarget) }, icon('panel-r'));
   const panel = h('main', { class: 'panel' }, todoBar, tx, ended, asks, h('div', { class: 'thinkwrap' }, thinking, stopError), queued, form);
-  screen.replaceChildren(
-    h('header', { class: 'convhead' },
-      h('a', { class: 'wschip', href: '#/', 'aria-label': 'Back to Inbox' }, avatar, h('span', { class: 'tw' }, title, where), icon('chevd', 'cd')),
-      closeButton),
-    panel,
-  );
+  const head = h('header', { class: 'convhead' },
+    leftButton,
+    h('a', { class: 'wschip', href: '#/', 'aria-label': 'Back to Inbox' }, avatar, h('span', { class: 'tw' }, title, where), icon('chevd', 'cd')),
+    closeButton,
+    rightButton);
+  // The drawers, the desktop's rails: the workspaces from the left, the
+  // tools from the right, over a scrim that closes them.
+  const closeDrawer = () => h('button', { class: 'iconbtn', type: 'button', 'aria-label': 'Close', onclick: () => drawers.close() }, icon('x'));
+  const scrim = h('div', { class: 'scrim', hidden: true, 'aria-hidden': 'true', onclick: () => drawers.close() });
+  const leftHeading = h('h2', { tabindex: '-1' }, 'Workspaces');
+  const leftBody = h('div', { class: 'dbody' });
+  const leftDrawer = h('section', { class: 'drawer left', id: 'drawer-left', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Workspaces', inert: true },
+    h('header', { class: 'dhead' }, leftHeading, closeDrawer()),
+    leftBody,
+    // The Inbox's sections; the Machines screen starts a new session.
+    h('nav', { class: 'dfoot', 'aria-label': 'Sections' }, [['#/', 'inbox', 'Inbox'], ['#/machines', 'plus', 'New session'], ['#/stats', 'chart', 'Stats'], ['#/settings', 'gear', 'Settings']]
+      .map(([href, name, text]) => h('a', { class: 'fbtn', href, onclick: (e) => { e.preventDefault(); navigate(href); } }, icon(name), text))));
+  const rightDrawer = h('section', { class: 'drawer right', id: 'drawer-right', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Tools', inert: true });
+  screen.replaceChildren(head, panel, scrim, leftDrawer, rightDrawer);
   tx.append(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading the conversation…'));
   const follow = () => {
     if (c.stick) tx.scrollTop = tx.scrollHeight;
@@ -1872,7 +2121,7 @@ function conversation(machineId, sessionId) {
 
   function showTodo() {
     const mark = { done: '✓', in_progress: '◐', blocked: '!', dropped: '–', pending: '' };
-    openSheet('Plan', h('ol', { class: 'plan' }, (c.todo || []).map((x) => h('li', { class: x.status },
+    toolPanel('Plan', h('ol', { class: 'plan' }, (c.todo || []).map((x) => h('li', { class: x.status },
       h('span', { class: 'ck' }, mark[x.status] || ''),
       h('span', { class: 'pt' }, x.title, x.note ? h('span', { class: 'pn' }, x.note) : null),
       h('span', { class: 'ps' }, x.status.replace('_', ' '))))));
@@ -1898,19 +2147,19 @@ function conversation(machineId, sessionId) {
     if (thinking) items.push(chip(null, thinking, `Effort: ${thinking}. Change it`, showLevels));
     const used = Math.min(100, Math.max(0, Number(bar.percent) || 0));
     const ring = h('span', { class: `ring ${contextTone(bar.percent)}`.trim(), style: `--p: ${used}`, 'aria-hidden': 'true' });
-    items.push(chip(ring, percentText(bar.percent), `Context used: ${percentText(bar.percent)}. Session stats`, showStats, bar.percent >= 80 ? 'warn' : ''));
+    items.push(chip(ring, percentText(bar.percent), `Context used: ${percentText(bar.percent)}. Session stats`, openTool('session'), bar.percent >= 80 ? 'warn' : ''));
     const out = tokenCount(bar.stats?.tokens?.output);
     if (out) items.push(h('span', { class: 'usage' }, `out ${out}`));
     {
-      items.push(chip('profile', bar.profile || 'Profile', 'Profiles', showProfiles));
+      items.push(chip('profile', bar.profile || 'Profile', 'Profiles', openTool('profiles')));
       const running = (bar.agents || []).filter(isLiveAgent).length;
-      items.push(chip('agents', bar.agents ? `${running || bar.agents.length}` : '…', `Subagents: ${bar.agents ? bar.agents.length : 'loading'}`, showAgents, running ? 'live' : ''));
+      items.push(chip('agents', bar.agents ? `${running || bar.agents.length}` : '…', `Subagents: ${bar.agents ? bar.agents.length : 'loading'}`, openTool('agents'), running ? 'live' : ''));
       const jobsRunning = (bar.jobs || []).filter(isLiveJob).length;
-      items.push(chip('jobs', bar.jobs ? `${jobsRunning || bar.jobs.length}` : '…', `Background processes: ${bar.jobs ? bar.jobs.length : 'loading'}`, showJobs, jobsRunning ? 'live' : ''));
+      items.push(chip('jobs', bar.jobs ? `${jobsRunning || bar.jobs.length}` : '…', `Background processes: ${bar.jobs ? bar.jobs.length : 'loading'}`, openTool('jobs'), jobsRunning ? 'live' : ''));
       const files = bar.changes?.files || [];
       const added = files.reduce((a, f) => a + (Number(f.added) || 0), 0);
       const deleted = files.reduce((a, f) => a + (Number(f.deleted) || 0), 0);
-      items.push(chip('diff', bar.changes ? (files.length ? `${files.length} · +${added} −${deleted}` : '0') : '…', `Changes: ${files.length} files`, showChanges));
+      items.push(chip('diff', bar.changes ? (files.length ? `${files.length} · +${added} −${deleted}` : '0') : '…', `Changes: ${files.length} files`, openTool('changes')));
     }
     const focused = document.activeElement?.closest?.('.cbar') ? [...chips.children].indexOf(document.activeElement) : -1;
     chips.replaceChildren(...items);
@@ -1939,6 +2188,8 @@ function conversation(machineId, sessionId) {
   // sheet says why when opened.
   // A refresh asked for while one runs is not lost: one more pass follows it,
   // so the last pass starts after what changed meanwhile (an applied profile).
+  // The reads of a pass go out together and the bar is drawn as each lands,
+  // so a slow one (the review mode can take seconds) holds back no other.
   let desktopBusy = false;
   let desktopAgain = false;
   async function refreshDesktop() {
@@ -1946,25 +2197,30 @@ function conversation(machineId, sessionId) {
     if (desktopBusy || c.ended || c.gone) return;
     desktopBusy = true;
     const read = (method, params) => ask(method, params).catch(() => undefined);
-    const agents = await read('list_subagents');
-    if (agents !== undefined) bar.agents = Array.isArray(agents?.agents) ? agents.agents : [];
-    const jobs = await read('list_jobs');
-    if (jobs !== undefined) bar.jobs = Array.isArray(jobs?.jobs) ? jobs.jobs : [];
-    const changes = await read('get_changes');
-    if (changes !== undefined) bar.changes = changes || { files: [], roots: [] };
-    const profiles = await read('get_config', { store: 'profiles' });
-    if (profiles !== undefined) bar.profiles = profileList(profiles);
-    // A failed read keeps the profile last shown, the default one if none.
-    const binding = await read('get_profile_binding');
-    if (binding !== undefined || !bar.profile) bar.profile = boundProfile(binding, bar.profiles);
-    // The modes the session sheet shows. An extension too old for them
-    // refuses both, and the sheet shows neither.
-    const permission = await read('get_permission_mode');
-    if (permission !== undefined) bar.permission = permissionMode(permission);
-    const review = await read('get_review_mode');
-    if (review !== undefined) bar.review = reviewMode(review);
+    const land = (answer, use) => answer.then((value) => {
+      if (value !== undefined) use(value);
+      drawBar();
+    });
+    const profiles = read('get_config', { store: 'profiles' });
+    const binding = read('get_profile_binding');
+    await Promise.all([
+      land(read('list_subagents'), (agents) => { bar.agents = Array.isArray(agents?.agents) ? agents.agents : []; }),
+      land(read('list_jobs'), (jobs) => { bar.jobs = Array.isArray(jobs?.jobs) ? jobs.jobs : []; }),
+      land(read('get_changes'), (changes) => { bar.changes = changes || { files: [], roots: [] }; }),
+      // The binding decides the profile, the profiles' default one standing
+      // in; a failed binding read keeps the profile last shown, the default
+      // one if none.
+      Promise.all([profiles, binding]).then(([list, bound]) => {
+        if (list !== undefined) bar.profiles = profileList(list);
+        if (bound !== undefined || !bar.profile) bar.profile = boundProfile(bound, bar.profiles);
+        drawBar();
+      }),
+      // The modes the session sheet shows. An extension too old for them
+      // refuses both, and the sheet shows neither.
+      land(read('get_permission_mode'), (permission) => { bar.permission = permissionMode(permission); }),
+      land(read('get_review_mode'), (review) => { bar.review = reviewMode(review); }),
+    ]);
     desktopBusy = false;
-    drawBar();
     if (desktopAgain) {
       desktopAgain = false;
       refreshDesktop();
@@ -2036,7 +2292,7 @@ function conversation(machineId, sessionId) {
     const tokens = st.tokens || {};
     const usage = st.contextUsage || {};
     const row = (k, v) => (v === '' || v == null ? null : h('div', { class: 'kv' }, h('span', {}, k), h('b', {}, v)));
-    const sheet = openSheet('Session', [
+    const sheet = toolPanel('Session', [
       h('div', { class: 'meter', role: 'meter', 'aria-valuenow': String(Math.round(usage.percent || 0)), 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': 'Context used' },
         h('span', { style: `width:${Math.min(100, usage.percent || 0)}%` })),
       h('div', { class: 'kvs' },
@@ -2062,7 +2318,7 @@ function conversation(machineId, sessionId) {
   }
 
   async function showProfiles() {
-    const sheet = openSheet('Profiles', h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading profiles…'));
+    const sheet = toolPanel('Profiles', h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading profiles…'));
     try {
       const list = profileList(await ask('get_config', { store: 'profiles' }));
       bar.profiles = list;
@@ -2102,7 +2358,7 @@ function conversation(machineId, sessionId) {
   }
 
   async function showAgents() {
-    const sheet = openSheet('Subagents', h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading…'));
+    const sheet = toolPanel('Subagents', h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading…'));
     // The agents defined for the session, read each time the sheet opens. A
     // Gentle Shell too old to answer leaves the section out.
     const defined = h('div', { class: 'defs' });
@@ -2176,7 +2432,7 @@ function conversation(machineId, sessionId) {
   }
 
   async function showJobs() {
-    const sheet = openSheet('Background processes', h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading…'));
+    const sheet = toolPanel('Background processes', h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading…'));
     const draw = async () => {
       try {
         const jobs = (await ask('list_jobs'))?.jobs || [];
@@ -2219,7 +2475,7 @@ function conversation(machineId, sessionId) {
   }
 
   async function showChanges() {
-    const sheet = openSheet('Changes', h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading changes…'));
+    const sheet = toolPanel('Changes', h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading changes…'));
     try {
       const changes = (await ask('get_changes')) || { roots: [], files: [] };
       bar.changes = changes;
@@ -2262,6 +2518,101 @@ function conversation(machineId, sessionId) {
       refill(sheet.body, h('p', { class: 'err' }, error.message));
     }
   }
+
+  // -- the drawers
+
+  // The tools of the tool drawer: each opens there with what its sheet
+  // showed; Stats and Settings are screens of their own.
+  const TOOLS = {
+    changes: { title: 'Changes', icon: 'diff', show: showChanges },
+    agents: { title: 'Subagents', icon: 'agents', show: showAgents },
+    jobs: { title: 'Background processes', icon: 'jobs', show: showJobs },
+    plan: { title: 'Plan', icon: 'list', show: showTodo },
+    session: { title: 'Session', icon: 'gauge', show: showStats },
+    stats: { title: 'Stats', icon: 'chart', href: '#/stats' },
+    profiles: { title: 'Profiles', icon: 'profile', show: showProfiles },
+    settings: { title: 'Settings', icon: 'gear', href: '#/settings' },
+  };
+  let toolBody = null; // where the tool open in the drawer draws
+
+  // A tool's content in the tool drawer, as its sheet had it: its body and
+  // `close`, which closes the drawer. A tool the drawer no longer shows (the
+  // reader went back meanwhile) draws nowhere.
+  function toolPanel(title, content) {
+    const body = toolBody && TOOLS[drawers.at().tool]?.title === title ? toolBody : h('div', {});
+    body.replaceChildren();
+    append(body, content);
+    return { body, close: () => { if (body.isConnected) drawers.close(); } };
+  }
+
+  // The workspace drawer: each machine's sessions by project, each with its
+  // state, the one open here marked; a session tapped opens in its place.
+  function drawWorkspaces() {
+    if (!state.machines) {
+      refill(leftBody, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading sessions…'));
+      return leftHeading;
+    }
+    const groups = projectGroups(state.machines, { machine: machineId, session: sessionId });
+    const sessionLink = ({ machine, session }) => {
+      const current = machine.id === machineId && session.id === sessionId;
+      const off = machine.status === 'unreachable';
+      const group = groupOf(session.state);
+      const href = sessionHref(machine.id, session.id);
+      return h('li', {}, h('a', {
+        class: `sess ${group}${off ? ' off' : ''}`, href, 'aria-current': current ? 'page' : null, 'data-key': `d-${key(machine.id, session.id)}`,
+        onclick: (e) => {
+          e.preventDefault();
+          if (current) drawers.close();
+          else navigate(href);
+        },
+      },
+      h('span', { class: 'sm', 'aria-hidden': 'true' }, stateMark(group, off)),
+      h('span', { class: 't' }, sessionTitle(session)),
+      h('span', { class: 'sw' }, off ? 'Not reachable' : GROUPS.find((g) => g.id === group).label)));
+    };
+    refill(leftBody, state.machines.map((machine) => [
+      h('h3', { class: 'eyebrow dmach' }, h('span', {}, machine.name), h('span', { class: 'dcount' }, machine.status === 'unreachable' ? 'Not reachable' : sessionCounts(machine))),
+      h('ul', { class: 'projs' }, groups.filter((g) => g.machine === machine).map((g) => h('li', { class: 'proj', 'aria-current': g.current ? 'true' : null },
+        h('div', { class: 'phead' },
+          h('span', { class: g.current ? 'tile cur' : 'tile', 'aria-hidden': 'true' }, g.initials),
+          h('span', { class: 'pcol' }, h('b', {}, g.name || 'No folder'), h('span', { class: 'meta' }, plural(g.sessions.length, 'session')))),
+        h('ul', {}, g.sessions.map(sessionLink))))),
+    ]));
+    return leftHeading;
+  }
+
+  // The tool drawer: its list of tools, or the one open, with Back to the
+  // list and Close.
+  function drawTools(at) {
+    const tool = TOOLS[at.tool]?.show ? TOOLS[at.tool] : null;
+    const heading = h('h2', { tabindex: '-1' }, tool ? tool.title : 'Tools');
+    rightDrawer.setAttribute('aria-label', tool ? tool.title : 'Tools');
+    if (!tool) {
+      toolBody = null;
+      rightDrawer.replaceChildren(h('header', { class: 'dhead' }, heading, closeDrawer()),
+        h('nav', { class: 'dbody', 'aria-label': 'Tools' }, drawerTools({ plan: Boolean(c.todo?.length) }).map((id) => {
+          const t = TOOLS[id];
+          return t.href
+            ? h('a', { class: 'dtool', href: t.href, onclick: (e) => { e.preventDefault(); navigate(t.href); } }, icon(t.icon), t.title)
+            : h('button', { class: 'dtool', type: 'button', onclick: () => drawers.tool(id) }, icon(t.icon), t.title);
+        })));
+      return heading;
+    }
+    toolBody = h('div', { class: 'dbody tbody' }, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading…'));
+    rightDrawer.replaceChildren(h('header', { class: 'dhead' },
+      h('button', { class: 'dback', type: 'button', onclick: () => drawers.back() }, icon('back'), 'Tools'),
+      heading, closeDrawer()), toolBody);
+    tool.show();
+    return heading;
+  }
+
+  const drawers = drawerControl({
+    left: { button: leftButton, el: leftDrawer, draw: drawWorkspaces },
+    right: { button: rightButton, el: rightDrawer, draw: drawTools },
+    scrim,
+    covered: [head, panel],
+    area: screen,
+  });
 
   // -- live stream
 
@@ -2333,11 +2684,13 @@ function conversation(machineId, sessionId) {
     machines() {
       drawChrome();
       checkGone();
+      if (drawers.at().side === 'left') drawWorkspaces();
     },
     revive: () => live.revive(),
     streamDown: () => !c.linked,
     leave() {
       live.close();
+      drawers.leave();
       stopTick();
       stopPoll();
       for (const wait of graceWaits) clearTimeout(wait);

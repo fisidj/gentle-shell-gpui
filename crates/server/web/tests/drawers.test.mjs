@@ -1,0 +1,277 @@
+// The conversation's two drawers, the desktop's rails on the phone, driven
+// through the same fake page and host as conversation.test.mjs:
+// `node --test crates/server/web/tests/*.mjs`.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { page, MODELS } from './conversation.test.mjs';
+
+const INHERITED = { kind: 'inherited', profile: null, origin: null };
+
+// A conversation on session `s`, its snapshot loaded and its reads landed.
+async function conversation(host = {}, messages = []) {
+  const p = page({ model: MODELS.mythos, binding: INHERITED, ...host });
+  p.snapshot({ state: { model: MODELS.opus }, messages });
+  await p.settle();
+  return p;
+}
+
+const classes = (el) => el.className.split(/\s+/);
+// The header's button for the drawer on `side`, the drawer, and whether it is
+// open: shown and not inert.
+const toggle = (p, side) => p.screen.find((e) => e.tag === 'button' && e.attrs['aria-controls'] === `drawer-${side}`);
+const drawer = (p, side) => p.screen.find((e) => e.attrs.id === `drawer-${side}`);
+const isOpen = (p, side) => classes(drawer(p, side)).includes('open') && !drawer(p, side).hasAttribute('inert');
+const scrim = (p) => p.screen.find((e) => classes(e).includes('scrim'));
+// Whether what the drawers cover (the header and the conversation panel) is inert.
+const covered = (p) => ['convhead', 'panel'].map((c) => p.screen.find((e) => classes(e)[0] === c).hasAttribute('inert'));
+// A button or link in `el` that reads `text`, or is labelled `label`.
+const named = (el, text) => el.find((e) => (e.tag === 'button' || e.tag === 'a') && e.textContent === text);
+const labelled = (el, label) => el.find((e) => (e.tag === 'button' || e.tag === 'a') && e.attrs['aria-label'] === label);
+const heading = (el) => el.find((e) => e.tag === 'h2');
+const sheets = (p) => p.app.find((e) => classes(e).includes('sheet-back'));
+const focusIn = (p, el) => Boolean(p.document.activeElement) && el.contains(p.document.activeElement);
+
+test('each header button opens its drawer as a labelled dialog, sets aria-expanded, and only one drawer is open', async () => {
+  const p = await conversation();
+  for (const side of ['left', 'right']) {
+    assert.equal(toggle(p, side).attrs['aria-expanded'], 'false', side);
+    assert.equal(isOpen(p, side), false, side);
+  }
+  assert.equal(scrim(p).hidden, true);
+  await p.tap(toggle(p, 'left'));
+  assert.equal(isOpen(p, 'left'), true);
+  assert.equal(isOpen(p, 'right'), false);
+  assert.equal(toggle(p, 'left').attrs['aria-expanded'], 'true');
+  assert.equal(toggle(p, 'right').attrs['aria-expanded'], 'false');
+  const left = drawer(p, 'left');
+  assert.deepEqual([left.attrs.role, left.attrs['aria-modal'], left.attrs['aria-label']], ['dialog', 'true', 'Workspaces']);
+  assert.equal(focusIn(p, left), true, 'the focus moves into the drawer');
+  assert.equal(scrim(p).hidden, false);
+  assert.deepEqual(covered(p), [true, true]);
+  // The other button, under the scrim, opens nothing more.
+  await p.tap(toggle(p, 'right'));
+  assert.deepEqual([isOpen(p, 'left'), isOpen(p, 'right')], [true, false]);
+  await p.key('Escape');
+  await p.tap(toggle(p, 'right'));
+  assert.deepEqual([isOpen(p, 'left'), isOpen(p, 'right')], [false, true]);
+  assert.deepEqual([toggle(p, 'left').attrs['aria-expanded'], toggle(p, 'right').attrs['aria-expanded']], ['false', 'true']);
+  assert.equal(drawer(p, 'right').attrs['aria-label'], 'Tools');
+  assert.equal(focusIn(p, drawer(p, 'right')), true);
+});
+
+test('a scrim tap, Escape and the system Back close the drawer one level at a time and give the focus back to its button', async () => {
+  const p = await conversation();
+  const closedAgain = (side) => {
+    assert.equal(isOpen(p, side), false, side);
+    assert.equal(toggle(p, side).attrs['aria-expanded'], 'false', side);
+    assert.equal(p.document.activeElement, toggle(p, side), side);
+    assert.deepEqual(covered(p), [false, false]);
+    assert.equal(scrim(p).hidden, true);
+    // Nothing of the drawer is left in the history: Back now leaves the conversation.
+    assert.equal(p.history.state, null);
+    assert.equal(p.history.at, 0);
+  };
+  await p.tap(toggle(p, 'left'));
+  assert.deepEqual({ ...p.history.state }, { drawer: 'left', tool: null });
+  await p.tap(scrim(p));
+  closedAgain('left');
+  await p.tap(toggle(p, 'right'));
+  await p.key('Escape');
+  closedAgain('right');
+  await p.tap(toggle(p, 'left'));
+  await p.back();
+  closedAgain('left');
+  // A tool: Back and Escape go back to the list first, then close.
+  await p.tap(toggle(p, 'right'));
+  await p.tap(named(drawer(p, 'right'), 'Subagents'));
+  assert.deepEqual({ ...p.history.state }, { drawer: 'right', tool: 'agents' });
+  await p.back();
+  assert.equal(isOpen(p, 'right'), true);
+  assert.equal(drawer(p, 'right').attrs['aria-label'], 'Tools');
+  assert.equal(focusIn(p, drawer(p, 'right')), true);
+  await p.tap(named(drawer(p, 'right'), 'Subagents'));
+  await p.key('Escape');
+  assert.equal(drawer(p, 'right').attrs['aria-label'], 'Tools');
+  await p.key('Escape');
+  closedAgain('right');
+  // Close in a tool closes the whole drawer.
+  await p.tap(toggle(p, 'right'));
+  await p.tap(named(drawer(p, 'right'), 'Changes'));
+  await p.tap(labelled(drawer(p, 'right'), 'Close'));
+  closedAgain('right');
+});
+
+test('the workspace drawer lists the sessions by project with their state and count, and a tapped session opens and closes the drawer', async () => {
+  const p = await conversation();
+  p.state.machines = [{ id: 'm', name: 'pc', status: 'connected', sessions: [
+    { id: 's', title: 'T', cwd: 'E:\\DEV\\gentle-shell-gpui', state: 'idle' },
+    { id: 's2', title: 'Release notes', cwd: 'E:\\DEV\\gentle-shell-gpui', state: 'waiting' },
+    { id: 's3', title: 'Pricing page', cwd: 'E:\\DEV\\egdev-dashboard', state: 'working' },
+  ] }];
+  p.view.machines();
+  await p.settle();
+  await p.tap(toggle(p, 'left'));
+  const left = drawer(p, 'left');
+  // One group per project folder: its badge, its name and its count; the
+  // current one marked.
+  const groups = [];
+  left.find((e) => {
+    if (classes(e).includes('proj')) groups.push(e);
+    return false;
+  });
+  const shape = groups.map((g) => ({
+    badge: g.find((e) => classes(e).includes('tile')).textContent,
+    name: g.find((e) => e.tag === 'b').textContent,
+    count: g.find((e) => classes(e).includes('meta')).textContent,
+    current: g.attrs['aria-current'] === 'true',
+    sessions: g.find((e) => e.tag === 'ul').children.map((li) => {
+      const a = li.children[0];
+      return [a.attrs.href, a.textContent, a.attrs['aria-current'] || '', classes(a).includes('need')];
+    }),
+  }));
+  assert.deepEqual(shape, [
+    { badge: 'GS', name: 'gentle-shell-gpui', count: '2 sessions', current: true, sessions: [['#/s/m/s', 'TOpen', 'page', false], ['#/s/m/s2', 'Release notesNeeds you', '', true]] },
+    { badge: 'ED', name: 'egdev-dashboard', count: '1 session', current: false, sessions: [['#/s/m/s3', 'Pricing pageWorking', '', false]] },
+  ]);
+  // The Inbox's and the Machines screen's entries.
+  for (const [text, href] of [['Inbox', '#/'], ['New session', '#/machines'], ['Stats', '#/stats'], ['Settings', '#/settings']]) {
+    assert.equal(named(left, text)?.attrs.href, href, text);
+  }
+  // The current session only closes the drawer.
+  await p.tap(named(left, 'TOpen'));
+  assert.equal(isOpen(p, 'left'), false);
+  assert.equal(p.location.hash, '#/s/m/s');
+  // Another opens in place of the drawer's entry: Back comes back here.
+  await p.tap(toggle(p, 'left'));
+  await p.tap(named(drawer(p, 'left'), 'Pricing pageWorking'));
+  assert.equal(p.location.hash, '#/s/m/s3');
+  assert.deepEqual(p.history.entries, [{ state: null, url: '#/s/m/s' }, { state: null, url: '#/s/m/s3' }]);
+  assert.equal(p.screen.find((e) => e.tag === 'h1').textContent, 'Pricing page');
+  assert.equal(isOpen(p, 'left'), false);
+});
+
+test('every tool opens in the tool drawer at full width, with Back to the list and Close; the plan is listed only while there is one', async () => {
+  const p = await conversation({ agents: [] });
+  await p.tap(toggle(p, 'right'));
+  const right = drawer(p, 'right');
+  const list = () => right.find((e) => e.tag === 'nav').children.map((e) => [e.tag, e.textContent, e.attrs.href || '']);
+  assert.deepEqual(list(), [
+    ['button', 'Changes', ''], ['button', 'Subagents', ''], ['button', 'Background processes', ''],
+    ['button', 'Session', ''], ['a', 'Stats', '#/stats'], ['button', 'Profiles', ''], ['a', 'Settings', '#/settings'],
+  ]);
+  assert.equal(classes(right).includes('wide'), false);
+  const content = {
+    Changes: 'No uncommitted changes.',
+    Subagents: 'No subagents in this session.',
+    'Background processes': 'No background processes in this session.',
+    Session: 'Compact the context now',
+    Profiles: 'Clau-Experto',
+  };
+  for (const [tool, text] of Object.entries(content)) {
+    await p.tap(named(right, tool));
+    assert.equal(right.attrs['aria-label'], tool, tool);
+    assert.equal(heading(right).textContent, tool, tool);
+    assert.equal(classes(right).includes('wide'), true, tool);
+    assert.ok(labelled(right, 'Close'), tool);
+    assert.ok(right.textContent.includes(text), tool);
+    assert.equal(focusIn(p, right), true, tool);
+    await p.tap(named(right, 'Tools'));
+    assert.equal(right.attrs['aria-label'], 'Tools', tool);
+    assert.equal(classes(right).includes('wide'), false, tool);
+    assert.equal(p.history.state.tool, null, tool);
+  }
+  assert.equal(sheets(p), null, 'no tool opened a sheet');
+
+  // With a plan, the drawer lists it, and the task pill opens it there.
+  const plan = await conversation({}, [
+    { role: 'assistant', content: [{ type: 'toolCall', id: 't1', name: 'todo', arguments: { action: 'write' } }] },
+    { role: 'toolResult', toolCallId: 't1', content: [], details: { gentleTodo: { tasks: [{ title: 'Draw the drawers', status: 'in_progress' }, { title: 'Test them', status: 'pending' }] } } },
+  ]);
+  await plan.tap(toggle(plan, 'right'));
+  assert.ok(named(drawer(plan, 'right'), 'Plan'));
+  await plan.key('Escape');
+  await plan.tap(plan.screen.find((e) => e.className === 'todo-pill'));
+  assert.equal(drawer(plan, 'right').attrs['aria-label'], 'Plan');
+  assert.match(drawer(plan, 'right').textContent, /Draw the drawers.*Test them/);
+  assert.equal(sheets(plan), null);
+});
+
+test('a chip opens its tool in the drawer, the same panel the list opens; the model and effort still open their sheets', async () => {
+  const p = await conversation({ agents: [] });
+  const chip = (label) => p.screen.find((e) => e.className.startsWith('chip-btn') && String(e.attrs['aria-label']).startsWith(label));
+  for (const [label, tool] of [['Subagents', 'Subagents'], ['Background processes', 'Background processes'], ['Changes', 'Changes'], ['Profiles', 'Profiles'], ['Context used', 'Session']]) {
+    await p.tap(chip(label));
+    const right = drawer(p, 'right');
+    assert.equal(isOpen(p, 'right'), true, label);
+    assert.equal(right.attrs['aria-label'], tool, label);
+    const fromChip = right.textContent;
+    // Back goes to the list; the list opens the same panel.
+    await p.back();
+    assert.equal(right.attrs['aria-label'], 'Tools', label);
+    await p.tap(named(right, tool));
+    assert.equal(right.textContent, fromChip, label);
+    await p.key('Escape');
+    await p.key('Escape');
+    assert.equal(isOpen(p, 'right'), false, label);
+  }
+  assert.equal(sheets(p), null);
+  await p.tap(chip('Model'));
+  assert.ok(sheets(p), 'the model sheet');
+  assert.equal(isOpen(p, 'right'), false);
+});
+
+test('while a drawer is open the conversation keeps drawing records, and the typed text and the keyboard stay as they were', async () => {
+  const p = await conversation({}, [{ role: 'user', content: 'Hello' }]);
+  p.type('half a thought');
+  // The field has the focus (the keyboard is up): opening a drawer takes it away.
+  p.field().focus();
+  await p.tap(toggle(p, 'left'));
+  assert.notEqual(p.document.activeElement, p.field());
+  assert.equal(focusIn(p, drawer(p, 'left')), true);
+  p.record({ type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: 'From the computer' }] } });
+  p.record({ type: 'message_start', message: { role: 'assistant', content: [] } });
+  p.record({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'On it.' }] } });
+  await p.settle();
+  assert.deepEqual(p.seen().transcript, ['you: Hello', 'you: From the computer', 'agent: On it.']);
+  await p.key('Escape');
+  // Closed, the focus goes to the button, not the field: the keyboard stays down.
+  assert.equal(p.document.activeElement, toggle(p, 'left'));
+  assert.equal(p.field().value, 'half a thought');
+  await p.tap(toggle(p, 'right'));
+  await p.tap(named(drawer(p, 'right'), 'Changes'));
+  await p.back();
+  await p.back();
+  assert.equal(p.field().value, 'half a thought');
+  assert.deepEqual(p.seen().transcript, ['you: Hello', 'you: From the computer', 'agent: On it.']);
+});
+
+test('the drawers slide in, except with reduced motion, where no transition class is used', async () => {
+  const p = await conversation();
+  await p.tap(toggle(p, 'left'));
+  assert.equal(classes(drawer(p, 'left')).includes('slide'), true);
+  const still = await conversation({ reducedMotion: true });
+  await still.tap(toggle(still, 'left'));
+  assert.equal(isOpen(still, 'left'), true);
+  for (const el of [drawer(still, 'left'), drawer(still, 'right'), scrim(still)]) assert.equal(classes(el).includes('slide'), false);
+});
+
+test('a sideways swipe from a narrow edge opens that side’s drawer; a scroll, a start away from the edge or in the chips row does not', async () => {
+  const p = await conversation();
+  const swipe = async (from, to, target = p.screen) => {
+    const fire = (type, touches) => { for (const fn of p.screen.listeners?.[type] || []) fn({ touches, target }); };
+    fire('touchstart', [{ clientX: from[0], clientY: from[1] }]);
+    fire('touchmove', [{ clientX: to[0], clientY: to[1] }]);
+    fire('touchend', []);
+    await p.settle();
+  };
+  await swipe([8, 400], [80, 404]);
+  assert.equal(isOpen(p, 'left'), true);
+  await p.key('Escape');
+  await swipe([384, 400], [300, 396]);
+  assert.equal(isOpen(p, 'right'), true);
+  await p.key('Escape');
+  await swipe([8, 400], [12, 460]);
+  await swipe([60, 400], [160, 400]);
+  await swipe([8, 700], [80, 700], p.screen.find((e) => e.className === 'cbar'));
+  assert.deepEqual([isOpen(p, 'left'), isOpen(p, 'right')], [false, false]);
+});

@@ -1,9 +1,14 @@
 // The conversation screen's header and chips, run against a fake page and a
-// fake host: `node --test crates/server/web/tests/*.mjs`.
-import test from 'node:test';
+// fake host: `node --test crates/server/web/tests/*.mjs`. drawers.test.mjs
+// drives the same page: it imports `page` from here, and these tests run
+// only when this file is the one run.
+import nodeTest from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
+
+const test = pathToFileURL(process.argv[1] ?? '').href === import.meta.url ? nodeTest : () => {};
 
 const js = readFileSync(new URL('../app.js', import.meta.url), 'utf8')
   .replace(/^import .*$/gm, '')
@@ -11,17 +16,28 @@ const js = readFileSync(new URL('../app.js', import.meta.url), 'utf8')
   .replace(/^if \(globalThis\.document\) boot\(\);\s*$/m, '');
 
 // Just enough of a DOM for the conversation screen: a tree, text, attributes,
-// taps, focus, hiding, removal, and whether a node is still on the page.
+// classes, taps, focus, hiding, removal, and whether a node is still on the
+// page.
 class FakeText {
   constructor(text) { this.text = text; this.parent = null; }
   get textContent() { return this.text; }
 }
-class FakeElement {
+export class FakeElement {
   constructor(tag) {
     Object.assign(this, { tag, children: [], parent: null, attrs: {}, className: '', style: {} });
     if (tag === 'textarea' || tag === 'input') this.value = '';
-    this.classList = { toggle() {} };
+    const names = () => this.className.split(/\s+/).filter(Boolean);
+    this.classList = {
+      contains: (name) => names().includes(name),
+      toggle: (name, force) => {
+        const has = names().includes(name);
+        const want = force === undefined ? !has : Boolean(force);
+        if (want !== has) this.className = (want ? [...names(), name] : names().filter((n) => n !== name)).join(' ');
+        return want;
+      },
+    };
   }
+  get tagName() { return this.tag.toUpperCase(); }
   get lastElementChild() { return this.children.findLast((c) => c instanceof FakeElement) || null; }
   get isConnected() { let n = this; while (n.parent) n = n.parent; return n.tag === 'html'; }
   append(...nodes) { for (const c of nodes) { const n = typeof c === 'string' ? new FakeText(c) : c; n.parent?._rm(n); n.parent = this; this.children.push(n); } }
@@ -30,18 +46,34 @@ class FakeElement {
   set textContent(v) { this.replaceChildren(new FakeText(String(v))); }
   get textContent() { return this.children.map((c) => c.textContent).join(''); }
   setAttribute(k, v) { this.attrs[k] = v; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  hasAttribute(k) { return k in this.attrs; }
   get hidden() { return 'hidden' in this.attrs; }
   set hidden(on) { if (on) this.attrs.hidden = ''; else delete this.attrs.hidden; }
   remove() { this.parent?._rm(this); }
+  contains(n) { while (n && n !== this) n = n.parent; return n === this; }
+  // The nearest of this element and its ancestors that a selector list of
+  // tag names and `.class`es names.
+  closest(selectors) {
+    const names = selectors.split(',').map((s) => s.trim());
+    for (let n = this; n instanceof FakeElement; n = n.parent) {
+      if (names.some((s) => (s.startsWith('.') ? n.classList.contains(s.slice(1)) : n.tag === s))) return n;
+    }
+    return null;
+  }
   addEventListener(type, fn) { ((this.listeners ||= {})[type] ||= []).push(fn); }
-  click() { for (const fn of this.listeners?.click || []) fn({ type: 'click', currentTarget: this, target: this }); }
-  focus() {}
+  removeEventListener(type, fn) { const list = this.listeners?.[type]; if (list?.includes(fn)) list.splice(list.indexOf(fn), 1); }
+  click() { for (const fn of this.listeners?.click || []) fn({ type: 'click', currentTarget: this, target: this, preventDefault() {} }); }
+  // The page's focus, as `document.activeElement` reads it.
+  focus() { if (this.doc) this.doc.activeElement = this; }
+  blur() { if (this.doc?.activeElement === this) this.doc.activeElement = null; }
   querySelector() { return null; }
+  getBoundingClientRect() { return { left: 0, top: 0, right: 390, bottom: 800, width: 390, height: 800 }; }
   get scrollHeight() { return 0; }
   find(pred) { for (const c of this.children) { if (!(c instanceof FakeElement)) continue; if (pred(c)) return c; const r = c.find(pred); if (r) return r; } return null; }
 }
 
-const MODELS = {
+export const MODELS = {
   opus: { provider: 'anthropic', id: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
   mythos: { provider: 'anthropic', id: 'claude-mythos-5-2', name: 'Claude Mythos 5.2' },
 };
@@ -66,22 +98,59 @@ class ServerRefusal {
 // by id, and the agents defined `host.definitions` (refused the same way
 // while not set). An answer may be a `Refusal`, a `ServerRefusal`, or an
 // `Error`: a read the session never answers (502, as the server says it). It
-// may also be a promise: the read waits for it.
-function page(host) {
+// may also be a promise: the read waits for it. The phone asks for reduced
+// motion while `host.reducedMotion` is set.
+export function page(host) {
   const root = new FakeElement('html');
   const app = new FakeElement('div');
   const screen = new FakeElement('div');
   root.append(app);
   app.append(screen, new FakeElement('div'));
+  // What the page listens for, on the document and on the window.
+  const listeners = { document: {}, window: {} };
+  const listen = (on) => ({
+    addEventListener: (type, fn) => { (listeners[on][type] ||= []).push(fn); },
+    removeEventListener: (type, fn) => { listeners[on][type] = (listeners[on][type] || []).filter((f) => f !== fn); },
+  });
+  const dispatch = (on, type, event) => { for (const fn of [...(listeners[on][type] || [])]) fn(event); };
   const document = {
     title: 'Gentle Shell', activeElement: null,
     getElementById: (id) => (id === 'screen' ? screen : id === 'banner' ? app.children[1] : null),
     querySelector: (selector) => (selector === '.app' ? app : null),
-    addEventListener() {}, removeEventListener() {},
+    ...listen('document'),
+  };
+  // The conversation's place in the browser's history: its entries, each with
+  // its state and address, and the one shown. Going back or forward lands a
+  // moment later, as `popstate`.
+  const location = { hash: '#/s/m/s' };
+  const history = {
+    entries: [{ state: null, url: '#/s/m/s' }],
+    at: 0,
+    get state() { return this.entries[this.at].state; },
+    pushState(state, _title, url) {
+      this.entries.splice(this.at + 1, Infinity, { state, url: url ?? this.entries[this.at].url });
+      this.at++;
+      location.hash = this.entries[this.at].url;
+    },
+    replaceState(state, _title, url) {
+      this.entries[this.at] = { state, url: url ?? this.entries[this.at].url };
+      location.hash = this.entries[this.at].url;
+    },
+    go(n) {
+      const to = Math.max(0, Math.min(this.entries.length - 1, this.at + n));
+      if (to === this.at) return;
+      this.at = to;
+      Promise.resolve().then(() => {
+        location.hash = this.entries[this.at].url;
+        dispatch('window', 'popstate', { state: this.state });
+      });
+    },
+    back() { this.go(-1); },
   };
   const append = (el, children) => { for (const c of [children].flat(Infinity)) if (c != null && c !== false) el.append(c instanceof FakeElement ? c : String(c)); };
   const h = (tag, attrs, ...children) => {
     const el = new FakeElement(tag);
+    el.doc = document;
     for (const [k, v] of Object.entries(attrs || {})) {
       if (v == null || v === false) continue;
       if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
@@ -109,9 +178,12 @@ function page(host) {
     setTimeout: (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; },
     clearTimeout: (id) => { timers.delete(id); },
     Date: FakeDate,
+    location, history, ...listen('window'),
+    matchMedia: (query) => ({ matches: query === '(prefers-reduced-motion: reduce)' && Boolean(host.reducedMotion) }),
   };
   context.globalThis = context;
-  vm.runInContext(`${js}\n;globalThis.__t = { conversation, state, setStream: (f) => { stream = f; } };`, vm.createContext(context));
+  context.window = context;
+  vm.runInContext(`${js}\n;globalThis.__t = { conversation, state, setStream: (f) => { stream = f; }, setView: (v) => { view = v; } };`, vm.createContext(context));
   const t = context.__t;
   // A picked image, as the page reads it (named by its file).
   context.readImage = async (file) => ({ type: 'image', mimeType: 'image/png', data: file.name, url: `data:image/png;base64,${file.name}` });
@@ -174,6 +246,7 @@ function page(host) {
     return line({ ok: true, data: answer ?? null });
   };
   const view = t.conversation('m', 's');
+  t.setView(view);
   const settle = async () => { for (let i = 0; i < 50; i++) { await new Promise((r) => setImmediate(r)); while (frames.length) frames.shift()(); } };
   const chipButton = (label) => screen.find((e) => e.className.startsWith('chip-btn') && String(e.attrs['aria-label']).startsWith(label));
   const chip = (label) => chipButton(label)?.textContent;
@@ -247,6 +320,10 @@ function page(host) {
     snapshot: (snap) => handlers.snapshot(snap),
     record: (r) => handlers.record(r),
     where: () => screen.find((e) => e.className === 'where').textContent,
+    app, state: t.state, history, location,
+    // A key pressed on the page, and the system's Back.
+    key: async (key) => { dispatch('document', 'keydown', { key, preventDefault() {} }); await settle(); },
+    back: async () => { history.back(); await settle(); },
   };
 }
 
@@ -419,6 +496,44 @@ test('a refresh asked for while a mode read is pending is not lost: one more pas
   assert.equal(reads(), 3);
   await p.open('Context used');
   assert.equal(p.row('Permission mode'), 'Super YOLO');
+  assert.deepEqual(p.errors(), []);
+});
+
+test('a slow review mode read no longer holds the chips: the profile, subagents and changes show as their reads land', async () => {
+  let release;
+  let bind;
+  const host = {
+    model: MODELS.mythos,
+    binding: new Promise((resolve) => { bind = resolve; }),
+    agents: AGENTS,
+    permission: { mode: 'auto', default_mode: 'normal' },
+    review: new Promise((resolve) => { release = resolve; }),
+  };
+  const p = page(host);
+  p.snapshot({ state: { model: MODELS.opus }, messages: [] });
+  await p.settle();
+  // Every read was asked at once, and those that landed are shown.
+  assert.deepEqual([...p.asked].sort(), ['get_changes', 'get_config', 'get_permission_mode', 'get_profile_binding', 'get_review_mode', 'list_jobs', 'list_subagents']);
+  assert.equal(p.chip('Subagents'), '1');
+  assert.equal(p.chip('Changes'), '0');
+  // The binding lands while the review mode is still out: the chip names it
+  // at once, with nothing else to redraw the bar.
+  bind({ kind: 'explicit', profile: 'Clau-Experto', origin: 'session' });
+  await p.settle();
+  assert.equal(p.chip('Profiles'), 'Clau-Experto');
+  await p.open('Context used');
+  assert.equal(p.row('Permission mode'), 'Auto');
+  assert.equal(p.row('Review mode'), undefined);
+  // The pass is still running: a refresh asked now waits for it, then runs once.
+  p.record({ type: 'agent_settled' });
+  p.record({ type: 'agent_settled' });
+  await p.settle();
+  assert.equal(p.asked.filter((m) => m === 'get_review_mode').length, 1);
+  release({ effective: 'enabled', source: 'default', scopes: { global: 'unset', clone: 'unset' } });
+  await p.settle();
+  assert.equal(p.asked.filter((m) => m === 'get_review_mode').length, 2);
+  await p.open('Context used');
+  assert.equal(p.row('Review mode'), 'On');
   assert.deepEqual(p.errors(), []);
 });
 
