@@ -1727,7 +1727,9 @@ impl Server {
                 session.generation,
             )
         };
+        let guard = StartGuard { server: self, id };
         let spawned = (self.spawn)(&cwd, launch.as_ref(), resume.as_deref());
+        drop(guard);
         let incoming = {
             let mut state = self.state.lock().unwrap();
             let stopping = state.stopping;
@@ -1828,7 +1830,9 @@ impl Server {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
+        let guard = StartGuard { server: self, id };
         let spawned = (self.spawn)(&cwd, launch.as_ref(), resume.as_deref());
+        drop(guard);
         let mut state = self.state.lock().unwrap();
         if let Some(session) = state.session(id) {
             session.starting = false;
@@ -2178,6 +2182,30 @@ fn saved_conversation(path: &str) -> Option<Vec<Value>> {
         return None;
     }
     gentle_core::sessions::branch::messages(&String::from_utf8_lossy(&bytes))
+}
+
+/// Clears session `id`'s [`Session::starting`] and wakes its waiters if the
+/// start panics before it clears it itself, so later opens don't hang.
+struct StartGuard<'a> {
+    server: &'a Server,
+    id: &'a str,
+}
+
+impl Drop for StartGuard<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let mut state = self
+            .server
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(session) = state.session(self.id) {
+            session.starting = false;
+        }
+        self.server.started.notify_all();
+    }
 }
 
 /// What a session in `cwd` is called until its conversation says more: the
@@ -3333,6 +3361,32 @@ mod tests {
             listed(&server, number, &client),
             json!([{"id": "a1", "title": "Fix the bug", "cwd": cwd, "state": "idle", "restored": true}])
         );
+        assert!(server.handle(number, &json!({"type": "close", "session": "a1"})));
+        wait_until(|| server.state.lock().unwrap().sessions.is_empty());
+    }
+
+    #[test]
+    fn a_start_that_panics_leaves_the_session_openable() {
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        fn panicking_once(cwd: &std::path::Path, _: Option<&Launch>, _: Option<&str>) -> Spawned {
+            if CALLS.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("the spawn crashed");
+            }
+            quiet_agent(cwd)
+        }
+        let files = Files::new("lazy-panic");
+        let project = files.project();
+        let saved = vec![saved_session("a1", "Fix the bug", &project, None)];
+        let server = restored_server(&files.0.join("state"), panicking_once, &saved);
+        let crashed =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.ensure_started("a1")));
+        assert!(crashed.is_err());
+        assert!(!server.state.lock().unwrap().sessions[0].starting);
+        // The next open is not stuck behind the crashed start.
+        let (number, client) = connect(&server);
+        assert!(server.handle(number, &json!({"type": "attach", "session": "a1"})));
+        assert_eq!(received_of(&client, "snapshot")["session"], "a1");
+        assert_eq!(CALLS.load(Ordering::SeqCst), 2);
         assert!(server.handle(number, &json!({"type": "close", "session": "a1"})));
         wait_until(|| server.state.lock().unwrap().sessions.is_empty());
     }
