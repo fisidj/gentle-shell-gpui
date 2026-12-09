@@ -1052,6 +1052,82 @@ export function reviewMode(answer) {
   return REVIEW_MODES.get(answer?.effective)?.() ?? null;
 }
 
+// The permission modes the phone offers for this session, in the desktop's
+// order and words; YOLO and Super YOLO ask first.
+const PERMISSION_CHOICES = [
+  ['normal', () => t('permission.normal'), false],
+  ['auto', () => t('permission.auto'), false],
+  ['yolo', () => t('permission.yolo'), true],
+  ['super-yolo', () => t('permission.super_yolo'), true],
+];
+
+export function permissionChoices() {
+  return PERMISSION_CHOICES.map(([mode, detail, risky]) => ({ mode, name: PERMISSION_MODES.get(mode), detail: detail(), risky }));
+}
+
+// What decides the review switch, in the desktop's words, by the switch in
+// effect and its source (`get_review_mode`'s `source`).
+const REVIEW_SUMMARIES = new Map([
+  ['enabled', new Map([
+    ['default', () => t('review.summary_on_default')],
+    ['clone', () => t('review.summary_on_clone')],
+    ['global', () => t('review.summary_on_global')],
+  ])],
+  ['disabled', new Map([
+    ['default', () => t('review.summary_off_default')],
+    ['clone', () => t('review.summary_off_clone')],
+    ['global', () => t('review.summary_off_global')],
+  ])],
+]);
+
+// This repository's review switch: on while reviews run, whether Gentle Shell
+// could read it (one it couldn't can't be switched) and what decides it; none
+// for a value the desktop doesn't name, or no answer.
+export function reviewSwitch(answer) {
+  if (!REVIEW_MODES.has(answer?.effective)) return null;
+  const on = answer.effective === 'enabled';
+  const summary = REVIEW_SUMMARIES.get(answer.effective)?.get(answer.source);
+  if (!summary) return { on, known: false, summary: t('review.summary_unknown') };
+  return { on, known: true, summary: summary() };
+}
+
+// What decided the background-subagents policy, in the desktop's words.
+const BACKGROUND_SOURCES = new Map([
+  ['global', () => t('background.global_file')],
+  ['project', () => t('background.project_file')],
+  ['environment', () => t('background.environment')],
+  ['default', () => t('background.default')],
+]);
+
+// The background-subagents policy (`get_background_subagents` answers
+// `{ effective, source, malformed, ... }`) as the desktop says it; none for a
+// value it doesn't name, or no answer.
+export function backgroundPolicy(answer) {
+  const effective = answer?.effective;
+  if (effective !== 'on' && effective !== 'off') return null;
+  const on = effective === 'on';
+  const source = BACKGROUND_SOURCES.get(answer.source)?.();
+  const malformed = answer.malformed === true ? ` (${t('background.malformed')})` : '';
+  const state = on ? t('background.on') : t('background.off');
+  return { on, text: source ? `${state} · ${source}${malformed}` : state };
+}
+
+// The profile chosen for this session alone (`get_profile_binding`), the one
+// `clear_profile_binding` undoes; none when the session follows another.
+export function explicitProfile(binding) {
+  return binding?.kind === 'explicit' && typeof binding.profile === 'string' && binding.profile ? binding.profile : null;
+}
+
+// The extension's confirmation from an answer that asks for one: its title,
+// message and token, resent once the person approves; none otherwise.
+export function confirmationOf(answer) {
+  if (answer?.status !== 'confirmation_required') return null;
+  const asked = answer.confirmation;
+  if (typeof asked?.token !== 'string' || !asked.token) return null;
+  const text = (value) => (typeof value === 'string' ? value : '');
+  return { title: text(asked.title), message: text(asked.message), token: asked.token };
+}
+
 // The most items of a subagent's thread drawn: the window Gentle Shell sends.
 const THREAD_ITEMS = 40;
 
@@ -2400,18 +2476,30 @@ function conversation(machineId, sessionId) {
       Promise.all([profiles, binding]).then(([list, bound]) => {
         if (list !== undefined) bar.profiles = profileList(list);
         if (bound !== undefined || !bar.profile) bar.profile = boundProfile(bound, bar.profiles);
+        if (bound !== undefined) bar.explicit = explicitProfile(bound);
         drawBar();
       }),
       // The modes the session sheet shows. An extension too old for them
       // refuses both, and the sheet shows neither.
-      land(read('get_permission_mode'), (permission) => { bar.permission = permissionMode(permission); }),
-      land(read('get_review_mode'), (review) => { bar.review = reviewMode(review); }),
+      land(read('get_permission_mode'), usePermission),
+      land(read('get_review_mode'), useReview),
     ]);
     desktopBusy = false;
     if (desktopAgain) {
       desktopAgain = false;
       refreshDesktop();
     }
+  }
+
+  // The modes as read: the names the session sheet shows, and what the phone
+  // may change (the mode it offers, this repository's switch).
+  function usePermission(answer) {
+    bar.permission = permissionMode(answer);
+    bar.permissionMode = bar.permission ? answer.mode : null;
+  }
+  function useReview(answer) {
+    bar.review = reviewMode(answer);
+    bar.reviewSwitch = reviewSwitch(answer);
   }
 
   function refreshAll() {
@@ -2479,17 +2567,23 @@ function conversation(machineId, sessionId) {
     const tokens = st.tokens || {};
     const usage = st.contextUsage || {};
     const row = (k, v) => (v === '' || v == null ? null : h('div', { class: 'kv' }, h('span', {}, k), h('b', {}, v)));
+    const kvs = h('div', { class: 'kvs' });
+    const drawRows = () => refill(kvs, [
+      row(t('stats.context'), usage.tokens != null ? t('stats.context_of', { used: count(usage.tokens), window: count(usage.contextWindow), percent: percentText(usage.percent) }) : percentText(usage.percent)),
+      row(t('stats.input'), count(tokens.input)), row(t('stats.output'), count(tokens.output)),
+      row(t('stats.cache_read'), count(tokens.cacheRead)), row(t('stats.cache_write'), count(tokens.cacheWrite)),
+      row(t('stats.cost'), money(st.cost)),
+      row(t('stats.messages'), st.totalMessages != null ? count(st.totalMessages) : ''),
+      row(t('stats.tool_calls'), st.toolCalls != null ? count(st.toolCalls) : ''),
+      row(t('stats.permission'), bar.permission), row(t('stats.review'), bar.review),
+    ]);
+    drawRows();
+    const modes = h('div', { class: 'modes' });
     const sheet = toolPanel(t('tools.session'), [
       h('div', { class: 'meter', role: 'meter', 'aria-valuenow': String(Math.round(usage.percent || 0)), 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': t('stats.context_used') },
         h('span', { style: `width:${Math.min(100, usage.percent || 0)}%` })),
-      h('div', { class: 'kvs' },
-        row(t('stats.context'), usage.tokens != null ? t('stats.context_of', { used: count(usage.tokens), window: count(usage.contextWindow), percent: percentText(usage.percent) }) : percentText(usage.percent)),
-        row(t('stats.input'), count(tokens.input)), row(t('stats.output'), count(tokens.output)),
-        row(t('stats.cache_read'), count(tokens.cacheRead)), row(t('stats.cache_write'), count(tokens.cacheWrite)),
-        row(t('stats.cost'), money(st.cost)),
-        row(t('stats.messages'), st.totalMessages != null ? count(st.totalMessages) : ''),
-        row(t('stats.tool_calls'), st.toolCalls != null ? count(st.toolCalls) : ''),
-        row(t('stats.permission'), bar.permission), row(t('stats.review'), bar.review)),
+      kvs,
+      modes,
       h('button', { class: 'btn sec', type: 'button', onclick: async (e) => {
         e.currentTarget.disabled = true;
         e.currentTarget.textContent = t('stats.compacting');
@@ -2502,6 +2596,103 @@ function conversation(machineId, sessionId) {
         }
       } }, t('stats.compact')),
     ]);
+    sessionModes(modes, drawRows);
+  }
+
+  // What the phone may change of this session (S13): its permission mode,
+  // this repository's review switch, the background-subagents policy and the
+  // profile chosen for this session alone; the computer's defaults stay there.
+  // YOLO and Super YOLO ask here first; a write the extension wants confirmed
+  // shows its confirmation and is resent with its token once approved. A
+  // write that fails says why and keeps what was shown.
+  function sessionModes(region, drawRows) {
+    let background = null;
+    let pending = null; // { title, message, label, run }: a confirmation open
+    let busy = false;
+    let error = '';
+    const reread = (method, use) => ask(method).then(use, () => { /* keeps what was shown */ });
+    // `tokenKey` names the param the confirmation's token is resent in; a
+    // method without one is never asked to confirm.
+    const write = async (method, params, after, tokenKey = null) => {
+      busy = true;
+      error = '';
+      pending = null;
+      draw();
+      try {
+        const answer = await ask(method, params);
+        const asked = tokenKey ? confirmationOf(answer) : null;
+        if (asked) {
+          pending = {
+            title: asked.title || t('modes.confirm_title'), message: asked.message, label: t('modes.confirm'),
+            run: () => write(method, { ...params, [tokenKey]: asked.token }, after, tokenKey),
+          };
+        } else {
+          await after();
+          drawBar();
+        }
+      } catch (failure) {
+        error = failure.message;
+      }
+      busy = false;
+      draw();
+    };
+    const toggle = (on, onclick) => h('button', { class: 'btn sec', type: 'button', disabled: busy, onclick }, on ? t('modes.turn_off') : t('modes.turn_on'));
+    function draw() {
+      drawRows();
+      const failed = error ? h('p', { class: 'err', role: 'alert' }, error) : null;
+      if (pending) {
+        const { run } = pending;
+        refill(region, [failed, h('div', { class: 'confirm' },
+          h('p', { class: 'msg' }, h('b', {}, pending.title), pending.message ? [h('br', {}), h('span', {}, pending.message)] : null),
+          h('div', { class: 'acts' },
+            h('button', { class: 'btn sec', type: 'button', onclick: () => { pending = null; draw(); } }, t('common.cancel')),
+            h('button', { class: 'btn primary', type: 'button', onclick: run }, pending.label)))]);
+        return;
+      }
+      const parts = [];
+      if (bar.permissionMode) {
+        parts.push(h('h3', { class: 'eyebrow' }, t('stats.permission')), h('ul', { class: 'opts' }, permissionChoices().map((choice) => {
+          const on = choice.mode === bar.permissionMode;
+          const run = () => write('set_permission_mode', { mode: choice.mode }, () => reread('get_permission_mode', usePermission));
+          return h('li', {}, h('button', {
+            class: `opt compact${on ? ' on' : ''}`, type: 'button', disabled: busy, 'aria-pressed': String(on),
+            onclick: () => {
+              if (on) return;
+              if (!choice.risky) return run();
+              pending = { title: choice.name, message: t('modes.risky', { name: choice.name }), label: t('modes.switch'), run };
+              draw();
+            },
+          }, h('span', { class: 'ol' }, h('b', {}, choice.name), h('span', { class: 'd' }, choice.detail)), on ? icon('check', 'go') : null));
+        })));
+      }
+      const review = bar.reviewSwitch;
+      if (review) {
+        const button = toggle(review.on, () => write('set_review_mode', { enabled: !review.on, scope: 'clone' }, () => reread('get_review_mode', useReview), 'confirmationToken'));
+        // One Gentle Shell could not read can't be switched.
+        if (!review.known) button.disabled = true;
+        parts.push(h('h3', { class: 'eyebrow' }, t('modes.review')), h('p', { class: 'hint' }, review.summary), button);
+      }
+      if (background) {
+        parts.push(h('h3', { class: 'eyebrow' }, t('modes.background')), h('p', { class: 'hint' }, background.text),
+          toggle(background.on, () => write('set_background_subagents', { policy: background.on ? 'off' : 'on' }, () => reread('get_background_subagents', (answer) => { background = backgroundPolicy(answer); }), 'confirmationToken')));
+      }
+      if (bar.explicit) {
+        parts.push(h('h3', { class: 'eyebrow' }, t('tools.profiles')), h('p', { class: 'hint' }, t('modes.profile', { name: bar.explicit })),
+          h('button', { class: 'btn sec', type: 'button', disabled: busy, onclick: () => write('clear_profile_binding', undefined, () => reread('get_profile_binding', (bound) => {
+            bar.explicit = explicitProfile(bound);
+            bar.profile = boundProfile(bound, bar.profiles);
+          })) }, t('modes.profile_clear')));
+      }
+      if (busy) parts.push(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('modes.saving')));
+      refill(region, parts.length ? [h('h3', { class: 'eyebrow' }, t('modes.title')), failed, ...parts] : failed);
+    }
+    draw();
+    // The policy is read when the sheet opens; a Gentle Shell too old to
+    // answer leaves its section out.
+    reread('get_background_subagents', (answer) => {
+      background = backgroundPolicy(answer);
+      draw();
+    });
   }
 
   async function showProfiles() {

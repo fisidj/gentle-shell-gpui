@@ -52,7 +52,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
-use pi_rpc::desktop_rpc::{MAX_SESSION_ID_UNITS, MAX_SESSIONS_LIMIT};
+use pi_rpc::desktop_rpc::{
+    BackgroundPolicy, MAX_SESSION_ID_UNITS, MAX_SESSIONS_LIMIT, PermissionMode, ReviewScope,
+};
 use serde_json::{Value, json};
 
 use crate::hub::{Failure, Hub};
@@ -79,11 +81,15 @@ static LARGE_READING: AtomicUsize = AtomicUsize::new(0);
 
 /// The Desktop requests the phone may make of a session: what it reads, and
 /// the few changes the composer offers (cancel a subagent or a job, refresh
-/// the subscription usage, apply a profile). Of the saved sessions, the phone
-/// lists the conversations of the session's own project and resumes one of
-/// them in the session, by its id; nothing else about sessions. Settings,
-/// telemetry and credentials stay with the computer.
-const DESKTOP_METHODS: [&str; 20] = [
+/// the subscription usage, apply a profile to the session, clear the
+/// session's profile). Of the modes, the phone changes this session's
+/// permission mode (never the default), this repository's review mode (never
+/// the machine-wide one) and the background-subagents policy. Of the saved
+/// sessions, the phone lists the conversations of the session's own project
+/// and resumes one of them in the session, by its id; nothing else about
+/// sessions. Settings (`set_config`), telemetry and credentials stay with the
+/// computer.
+const DESKTOP_METHODS: [&str; 25] = [
     "get_subscription_usage",
     "refresh_subscription_usage",
     "get_usage_stats",
@@ -104,12 +110,23 @@ const DESKTOP_METHODS: [&str; 20] = [
     "list_agent_definitions",
     "list_sessions",
     "switch_session",
+    "set_permission_mode",
+    "set_review_mode",
+    "get_background_subagents",
+    "set_background_subagents",
+    "clear_profile_binding",
 ];
 
 /// The longest `list_sessions` cursor the phone may pass on, in bytes. The
 /// extension's cursor is opaque and short (an encoded time and session id);
 /// this bounds it with room for the longest id the protocol allows.
 const CURSOR_LIMIT: usize = 4096;
+
+/// The longest profile name and confirmation token the phone may pass on, in
+/// UTF-16 units: the 1 to 128 the protocol documents for `apply_profile`'s
+/// `profile` and `confirmation` and the `confirmationToken` of
+/// `set_review_mode` and `set_background_subagents`.
+const CONFIRMATION_UNITS: usize = 128;
 
 /// The most headers a request may have.
 const HEADERS: usize = 64;
@@ -941,7 +958,9 @@ fn push_change(auth: &Auth, request: &Request) -> Answer {
 /// `POST /api/desktop`: one of [`DESKTOP_METHODS`] for a session, answered
 /// with the extension's answer. `get_config` reads the profiles only,
 /// `get_subagent_thread` a subagent by its id alone, `list_sessions` the
-/// project's conversations and `switch_session` one by its id alone.
+/// project's conversations and `switch_session` one by its id alone; the
+/// mode setters change this session and this repository only, and a profile
+/// applies to the session only (see [`desktop_allowed`]).
 fn desktop(hub: &Hub, request: &Request) -> Answer {
     let body = body(request)?;
     let (machine, session) = (text(&body, "machine")?, text(&body, "session")?);
@@ -955,6 +974,26 @@ fn desktop(hub: &Hub, request: &Request) -> Answer {
         .or_else(failed)
 }
 
+/// Whether `params`, an object or none, holds no key but `keys`.
+fn only_keys(params: &Value, keys: &[&str]) -> bool {
+    params
+        .as_object()
+        .is_none_or(|object| object.keys().all(|key| keys.contains(&key.as_str())))
+}
+
+/// Whether `params` has no `key`, or a confirmation token within
+/// [`CONFIRMATION_UNITS`] there.
+fn token(params: &Value, key: &str) -> bool {
+    params
+        .get(key)
+        .is_none_or(|token| token.as_str().is_some_and(within_units))
+}
+
+/// Whether `text` is 1 to [`CONFIRMATION_UNITS`] UTF-16 units.
+fn within_units(text: &str) -> bool {
+    (1..=CONFIRMATION_UNITS).contains(&text.encode_utf16().count())
+}
+
 /// Whether the phone may make the Desktop request `method` with `params`.
 fn desktop_allowed(method: &str, params: &Value) -> Result<(), (u16, String)> {
     if !DESKTOP_METHODS.contains(&method) {
@@ -966,12 +1005,68 @@ fn desktop_allowed(method: &str, params: &Value) -> Result<(), (u16, String)> {
     if method == "get_config" && params["store"] != "profiles" {
         return Err((403, "the phone reads only the profiles".into()));
     }
-    // A profile applies to this session only, never as the default.
-    if method == "apply_profile" && params["mode"] != "session" {
-        return Err((
-            403,
-            "the phone applies a profile to its session only".into(),
-        ));
+    // A profile applies to this session only, never as the default: its
+    // name, `mode: "session"` and, when resent after the person approved the
+    // extension's confirmation, its token (`confirmation`); nothing else.
+    if method == "apply_profile" {
+        let session = only_keys(params, &["profile", "mode", "confirmation"])
+            && params["mode"] == "session"
+            && params["profile"].as_str().is_some_and(within_units)
+            && token(params, "confirmation");
+        if !session {
+            return Err((
+                403,
+                "the phone applies a profile to its session only".into(),
+            ));
+        }
+    }
+    // This session's permission mode, one of the four, and never `persist`:
+    // the default a new session starts from stays the computer's.
+    if method == "set_permission_mode" {
+        let session = only_keys(params, &["mode"])
+            && params["mode"]
+                .as_str()
+                .is_some_and(|mode| mode.parse::<PermissionMode>().is_ok());
+        if !session {
+            return Err((
+                403,
+                "the phone changes this session's permission mode only".into(),
+            ));
+        }
+    }
+    // This repository's review mode (`scope: "clone"`), never the
+    // machine-wide one, with the token of an approved confirmation.
+    if method == "set_review_mode" {
+        let clone = only_keys(params, &["enabled", "scope", "confirmationToken"])
+            && params["enabled"].is_boolean()
+            && params["scope"] == ReviewScope::Clone.as_str()
+            && token(params, "confirmationToken");
+        if !clone {
+            return Err((
+                403,
+                "the phone changes this repository's review mode only".into(),
+            ));
+        }
+    }
+    // The background-subagents policy, on or off, with the token of an
+    // approved confirmation; the extension takes no scope or path for it.
+    if method == "set_background_subagents" {
+        let policy = only_keys(params, &["policy", "confirmationToken"])
+            && params["policy"]
+                .as_str()
+                .is_some_and(|policy| policy.parse::<BackgroundPolicy>().is_ok())
+            && token(params, "confirmationToken");
+        if !policy {
+            return Err((
+                403,
+                "the phone sets the background-subagents policy only".into(),
+            ));
+        }
+    }
+    if matches!(method, "get_background_subagents" | "clear_profile_binding")
+        && !only_keys(params, &[])
+    {
+        return Err((403, format!("the phone asks {method} with no params")));
     }
     // A thread is read by the subagent's id alone, as `list_subagents` names
     // it: no paging and no other key, and an id that is empty or holds `/`
@@ -1642,11 +1737,14 @@ mod tests {
             ("set_telemetry", json!({})),
             ("reload_credentials", json!({})),
             ("switch_session", json!({})),
-            ("clear_profile_binding", json!({})),
-            ("set_permission_mode", json!({"mode": "yolo"})),
+            ("clear_profile_binding", json!({"profile": "deep"})),
+            (
+                "set_permission_mode",
+                json!({"mode": "yolo", "persist": true}),
+            ),
             (
                 "set_review_mode",
-                json!({"enabled": false, "scope": "clone"}),
+                json!({"enabled": false, "scope": "global"}),
             ),
             ("get_config", json!({"store": "settings"})),
             ("get_config", json!({})),
@@ -1704,6 +1802,9 @@ mod tests {
             "get_subagent_thread" => json!({"id": "a1"}),
             "list_sessions" => json!({"scope": "project"}),
             "switch_session" => json!({"id": "a1"}),
+            "set_permission_mode" => json!({"mode": "normal"}),
+            "set_review_mode" => json!({"enabled": true, "scope": "clone"}),
+            "set_background_subagents" => json!({"policy": "on"}),
             _ => json!({}),
         };
         let methods = DesktopMethod::ALL.map(DesktopMethod::as_str);
@@ -1712,9 +1813,9 @@ mod tests {
             .filter(|method| desktop_allowed(method, &needs(method)).is_ok())
             .collect();
         assert_eq!(accepted, BTreeSet::from(DESKTOP_METHODS));
-        assert_eq!(accepted.len(), 20);
-        // Changing a mode stays with the computer.
-        for method in ["set_permission_mode", "set_review_mode"] {
+        assert_eq!(accepted.len(), 25);
+        // The machine-wide settings stay with the computer.
+        for method in ["set_config", "set_telemetry", "reload_credentials"] {
             assert!(!accepted.contains(method), "{method}");
         }
         // Every other method is refused, with no params and with params that
@@ -1844,5 +1945,154 @@ mod tests {
         assert_eq!(status("list_sessions", &Value::Null), Err(403));
         assert_eq!(status("switch_session", &Value::Null), Err(403));
         assert_eq!(status("list_sessions", &json!([1])), Err(400));
+    }
+
+    #[test]
+    fn the_phone_changes_this_sessions_modes_but_never_the_computers_defaults() {
+        let status =
+            |method: &str, params: &Value| desktop_allowed(method, params).map_err(|e| e.0);
+        let token = "t".repeat(CONFIRMATION_UNITS);
+        let long = "t".repeat(CONFIRMATION_UNITS + 1);
+        let check = |method: &str, cases: Vec<(Value, bool)>| {
+            for (params, passes) in cases {
+                let expected = if passes { Ok(()) } else { Err(403) };
+                assert_eq!(status(method, &params), expected, "{method} {params}");
+            }
+            assert_eq!(status(method, &Value::Null), status(method, &json!({})));
+            assert_eq!(status(method, &json!([1])), Err(400), "{method}");
+        };
+        // The session's permission mode, one of the four, and never `persist`:
+        // the default a new session starts from stays the computer's.
+        check(
+            "set_permission_mode",
+            vec![
+                (json!({"mode": "normal"}), true),
+                (json!({"mode": "auto"}), true),
+                (json!({"mode": "yolo"}), true),
+                (json!({"mode": "super-yolo"}), true),
+                (json!({"mode": "yolo", "persist": true}), false),
+                (json!({"mode": "yolo", "persist": false}), false),
+                (json!({"mode": "yolo", "persist": null}), false),
+                (json!({"mode": "YOLO"}), false),
+                (json!({"mode": "super_yolo"}), false),
+                (json!({"mode": ""}), false),
+                (json!({"mode": null}), false),
+                (json!({"mode": ["yolo"]}), false),
+                (json!({"mode": "normal", "session": "other"}), false),
+                (json!({}), false),
+            ],
+        );
+        // This repository's review mode only, with the token of a confirmation
+        // the person approved; never the machine-wide switch.
+        check(
+            "set_review_mode",
+            vec![
+                (json!({"enabled": true, "scope": "clone"}), true),
+                (json!({"enabled": false, "scope": "clone"}), true),
+                (
+                    json!({"enabled": false, "scope": "clone", "confirmationToken": "c1"}),
+                    true,
+                ),
+                (
+                    json!({"enabled": true, "scope": "clone", "confirmationToken": token}),
+                    true,
+                ),
+                (json!({"enabled": true, "scope": "global"}), false),
+                (
+                    json!({"enabled": true, "scope": "global", "confirmationToken": "c1"}),
+                    false,
+                ),
+                (json!({"enabled": true}), false),
+                (json!({"scope": "clone"}), false),
+                (json!({"enabled": "true", "scope": "clone"}), false),
+                (json!({"enabled": 1, "scope": "clone"}), false),
+                (json!({"enabled": true, "scope": "CLONE"}), false),
+                (
+                    json!({"enabled": true, "scope": "clone", "confirmationToken": ""}),
+                    false,
+                ),
+                (
+                    json!({"enabled": true, "scope": "clone", "confirmationToken": long}),
+                    false,
+                ),
+                (
+                    json!({"enabled": true, "scope": "clone", "confirmationToken": 7}),
+                    false,
+                ),
+                (
+                    json!({"enabled": true, "scope": "clone", "confirmation": "c1"}),
+                    false,
+                ),
+                (json!({}), false),
+            ],
+        );
+        // The background-subagents policy, on or off, with an approved token.
+        check(
+            "set_background_subagents",
+            vec![
+                (json!({"policy": "on"}), true),
+                (json!({"policy": "off"}), true),
+                (json!({"policy": "on", "confirmationToken": "c1"}), true),
+                (json!({"policy": "off", "confirmationToken": token}), true),
+                (json!({"policy": "ON"}), false),
+                (json!({"policy": true}), false),
+                (json!({"policy": null}), false),
+                (json!({"policy": "on", "confirmationToken": ""}), false),
+                (json!({"policy": "on", "confirmationToken": long}), false),
+                (json!({"policy": "on", "scope": "project"}), false),
+                (json!({"policy": "on", "path": "/home/me/.pi"}), false),
+                (json!({}), false),
+            ],
+        );
+        // Reading the policy and clearing this session's profile take nothing.
+        for method in ["get_background_subagents", "clear_profile_binding"] {
+            check(
+                method,
+                vec![
+                    (json!({}), true),
+                    (json!({"profile": "deep"}), false),
+                    (json!({"session": "other"}), false),
+                ],
+            );
+        }
+        // A profile applies to this session, with the token of a confirmation
+        // the person approved; never as the default.
+        check(
+            "apply_profile",
+            vec![
+                (json!({"profile": "deep", "mode": "session"}), true),
+                (
+                    json!({"profile": "deep", "mode": "session", "confirmation": "c1"}),
+                    true,
+                ),
+                (
+                    json!({"profile": "deep", "mode": "session", "confirmation": token}),
+                    true,
+                ),
+                (
+                    json!({"profile": "deep", "mode": "default", "confirmation": "c1"}),
+                    false,
+                ),
+                (
+                    json!({"profile": "deep", "mode": "session", "confirmation": ""}),
+                    false,
+                ),
+                (
+                    json!({"profile": "deep", "mode": "session", "confirmation": long}),
+                    false,
+                ),
+                (
+                    json!({"profile": "deep", "mode": "session", "confirmationToken": "c1"}),
+                    false,
+                ),
+                (
+                    json!({"profile": "deep", "mode": "session", "scope": "global"}),
+                    false,
+                ),
+                (json!({"profile": "", "mode": "session"}), false),
+                (json!({"profile": 7, "mode": "session"}), false),
+                (json!({"mode": "session"}), false),
+            ],
+        );
     }
 }

@@ -1000,3 +1000,124 @@ test('in Spanish each thumbnail is named “Imagen n de N”', async () => {
   assert.deepEqual(tiles(visto).map((x) => x.name), ['Imagen 1 de 2', 'Imagen 2 de 2']);
   assert.deepEqual(tiles(bmp), [{ tag: 'div', name: 'Imagen 1 de 1', placeholder: 'Imagen 1' }]);
 });
+
+// The session sheet's controls for what the phone may change (S13).
+const modesHost = (more) => ({
+  model: MODELS.mythos,
+  binding: { kind: 'inherited', profile: null, origin: null },
+  permission: { mode: 'normal', default_mode: 'normal' },
+  review: { effective: 'enabled', source: 'default', scopes: { global: 'unset', clone: 'unset' } },
+  ...more,
+});
+const openModes = async (host) => {
+  const p = page(host);
+  p.snapshot({ state: { model: MODELS.opus }, messages: [] });
+  await p.settle();
+  await p.open('Context used');
+  return p;
+};
+// The permission choice named `name`, a text the page shows, and the requests
+// sent by `method`.
+const choice = (p, name) => p.app.find((e) => e.tag === 'button' && e.className.startsWith('opt') && e.children[0]?.children[0]?.textContent === name);
+const shows = (p, text) => Boolean(p.app.find((e) => e.textContent === text));
+const sentBy = (p, method) => p.sent.filter((m) => m.method === method).map((m) => m.params);
+
+test('the session sheet switches this session’s permission mode, never persisting it; YOLO asks first and sends nothing when cancelled', async () => {
+  const host = modesHost({
+    setPermission: (params) => {
+      host.permission = { mode: params.mode, default_mode: 'normal' };
+      return { mode: params.mode };
+    },
+  });
+  const p = await openModes(host);
+  const sheet = p.sheet('Session');
+  await p.tap(choice(p, 'Auto'));
+  assert.deepEqual(sentBy(p, 'set_permission_mode'), [{ mode: 'auto' }]);
+  assert.equal(p.row('Permission mode'), 'Auto');
+  await p.tap(choice(p, 'YOLO'));
+  assert.ok(shows(p, 'With YOLO, the agent acts without asking first. Switch this session to YOLO?'));
+  assert.deepEqual(sentBy(p, 'set_permission_mode'), [{ mode: 'auto' }], 'nothing is sent before the confirmation');
+  await p.tap(p.button(sheet, 'Cancel'));
+  assert.deepEqual(sentBy(p, 'set_permission_mode'), [{ mode: 'auto' }]);
+  assert.equal(p.row('Permission mode'), 'Auto');
+  await p.tap(choice(p, 'Super YOLO'));
+  await p.tap(p.button(sheet, 'Switch'));
+  assert.deepEqual(sentBy(p, 'set_permission_mode'), [{ mode: 'auto' }, { mode: 'super-yolo' }]);
+  assert.equal(p.row('Permission mode'), 'Super YOLO');
+  assert.deepEqual(p.errors(), []);
+});
+
+test('turning this repository’s reviews off shows the extension’s confirmation and resends with its token once confirmed', async () => {
+  const host = modesHost({
+    setReview: (params) => {
+      if (!params.confirmationToken) return { status: 'confirmation_required', confirmation: { title: 'Turn off review mode?', message: 'Reviews stop in this repository.', token: 'c1' } };
+      host.review = { effective: 'disabled', source: 'clone', scopes: { global: 'unset', clone: 'disabled' } };
+      return { status: 'applied', changed: true };
+    },
+  });
+  const p = await openModes(host);
+  const sheet = p.sheet('Session');
+  assert.ok(shows(p, 'On: nothing turned it off.'));
+  await p.tap(p.button(sheet, 'Turn off'));
+  assert.deepEqual(sentBy(p, 'set_review_mode'), [{ enabled: false, scope: 'clone' }]);
+  assert.ok(shows(p, 'Turn off review mode?'));
+  assert.equal(p.row('Review mode'), 'On', 'nothing changes before the confirmation');
+  await p.tap(p.button(sheet, 'Confirm'));
+  assert.deepEqual(sentBy(p, 'set_review_mode'), [{ enabled: false, scope: 'clone' }, { enabled: false, scope: 'clone', confirmationToken: 'c1' }]);
+  assert.equal(p.row('Review mode'), 'Off');
+  assert.ok(shows(p, 'Off for this repository.'));
+  assert.deepEqual(p.errors(), []);
+});
+
+test('a review mode Gentle Shell could not read can’t be switched', async () => {
+  const p = await openModes(modesHost({ review: { effective: 'unknown', source: 'unknown', scopes: { global: 'unknown', clone: 'unknown' } } }));
+  assert.ok(shows(p, 'Gentle Shell could not read the review mode; nothing is assumed.'));
+  assert.equal(p.button(p.sheet('Session'), 'Turn on').disabled, true);
+});
+
+test('a refused mode change says why and keeps the mode shown', async () => {
+  const host = modesHost({ setPermission: new Refusal('denied', 'Gentle Shell refused the change') });
+  const p = await openModes(host);
+  await p.tap(choice(p, 'Auto'));
+  assert.deepEqual(sentBy(p, 'set_permission_mode'), [{ mode: 'auto' }]);
+  assert.deepEqual(p.errors(), ['Gentle Shell refused the change']);
+  assert.equal(p.row('Permission mode'), 'Normal');
+  assert.equal(choice(p, 'Normal').attrs['aria-pressed'], 'true');
+});
+
+test('the background-subagents policy is switched after its confirmation, and a profile chosen for the session alone can be cleared', async () => {
+  const host = modesHost({
+    binding: { kind: 'explicit', profile: 'Clau-Experto', origin: 'session' },
+    background: { effective: 'off', source: 'default', malformed: false, projectFile: 'absent', globalFile: 'absent', capability: 'ready' },
+    setBackground: (params) => {
+      if (!params.confirmationToken) return { status: 'confirmation_required', confirmation: { title: 'Send helpers to the background?', message: '', token: 'b1' } };
+      host.background = { ...host.background, effective: params.policy, source: 'global', globalFile: 'present' };
+      return { status: 'applied', changed: true };
+    },
+    cleared: () => {
+      host.binding = { kind: 'inherited', profile: 'Clau-Normal', origin: 'global' };
+      return { status: 'cleared' };
+    },
+  });
+  const p = await openModes(host);
+  const sheet = p.sheet('Session');
+  assert.ok(shows(p, 'off · default'));
+  await p.tap(p.button(sheet, 'Turn on'));
+  assert.ok(shows(p, 'Send helpers to the background?'));
+  await p.tap(p.button(sheet, 'Confirm'));
+  assert.deepEqual(sentBy(p, 'set_background_subagents'), [{ policy: 'on' }, { policy: 'on', confirmationToken: 'b1' }]);
+  assert.ok(shows(p, 'on · global file'));
+  assert.ok(shows(p, 'Profile chosen for this session: “Clau-Experto”'));
+  await p.tap(p.button(sheet, 'Use the default profile again'));
+  assert.deepEqual(sentBy(p, 'clear_profile_binding'), [{}]);
+  assert.ok(!p.button(sheet, 'Use the default profile again'), 'nothing left to clear');
+  assert.equal(p.chip('Profiles'), 'Clau-Normal');
+  assert.deepEqual(p.errors(), []);
+});
+
+test('a Gentle Shell too old for the background policy leaves its control out and shows no error', async () => {
+  const p = await openModes(modesHost());
+  assert.ok(p.asked.includes('get_background_subagents'));
+  assert.equal(shows(p, 'Background subagents'), false);
+  assert.deepEqual(p.errors(), []);
+});

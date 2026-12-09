@@ -7,7 +7,9 @@ import {
   ago,
   appBox,
   badgeInitials,
+  backgroundPolicy,
   boundProfile,
+  confirmationOf,
   contextTone,
   currentModel,
   diffRows,
@@ -15,6 +17,7 @@ import {
   drawerTools,
   driveRoots,
   edgeSwipe,
+  explicitProfile,
   folderKey,
   folderMemory,
   folderMemoryText,
@@ -26,6 +29,7 @@ import {
   middleSplit,
   parentPath,
   pendingGrace,
+  permissionChoices,
   permissionMode,
   projectGroups,
   pinFolder,
@@ -34,6 +38,7 @@ import {
   rememberFolder,
   renderItem,
   reviewMode,
+  reviewSwitch,
   routeParts,
   SLASH_GRACE_MS,
   stepDuration,
@@ -454,6 +459,60 @@ test('reviewMode names the review switch in effect as the desktop app does, and 
   assert.equal(reviewMode({}), null);
   assert.equal(reviewMode(null), null);
   assert.equal(reviewMode(undefined), null);
+});
+
+test('permissionChoices offers the four permission modes with the desktop’s names and words, YOLO and Super YOLO marked as asking first', () => {
+  assert.deepEqual(permissionChoices(), [
+    { mode: 'normal', name: 'Normal', detail: 'Asks before risky actions', risky: false },
+    { mode: 'auto', name: 'Auto', detail: 'A classifier decides with the conversation’s context', risky: false },
+    { mode: 'yolo', name: 'YOLO', detail: 'Ordinary work runs freely; destructive confirmations remain', risky: true },
+    { mode: 'super-yolo', name: 'Super YOLO', detail: 'No permission prompts; private paths stay blocked', risky: true },
+  ]);
+});
+
+test('reviewSwitch reads this repository’s switch as the desktop does: on while reviews run, with what decides it; unknown can’t be switched; nothing for no answer', () => {
+  const mode = (effective, source, global = 'unset', clone = 'unset') => ({ effective, source, scopes: { global, clone } });
+  assert.deepEqual(reviewSwitch(mode('enabled', 'default')), { on: true, known: true, summary: 'On: nothing turned it off.' });
+  assert.deepEqual(reviewSwitch(mode('enabled', 'clone', 'unset', 'enabled')), { on: true, known: true, summary: 'On: turned on for this repository.' });
+  assert.deepEqual(reviewSwitch(mode('enabled', 'global', 'enabled')), { on: true, known: true, summary: 'On: turned on machine-wide.' });
+  assert.deepEqual(reviewSwitch(mode('disabled', 'global', 'disabled')), { on: false, known: true, summary: 'Off machine-wide, which wins over this repository’s setting.' });
+  assert.deepEqual(reviewSwitch(mode('disabled', 'clone', 'unset', 'disabled')), { on: false, known: true, summary: 'Off for this repository.' });
+  assert.deepEqual(reviewSwitch(mode('disabled', 'default')), { on: false, known: true, summary: 'Off.' });
+  const unknown = { on: false, known: false, summary: 'Gentle Shell could not read the review mode; nothing is assumed.' };
+  assert.deepEqual(reviewSwitch(mode('unknown', 'unknown', 'unknown', 'unknown')), unknown);
+  assert.deepEqual(reviewSwitch(mode('enabled', 'unknown')), { ...unknown, on: true });
+  assert.equal(reviewSwitch(mode('maybe', 'default')), null);
+  assert.equal(reviewSwitch({}), null);
+  assert.equal(reviewSwitch(null), null);
+});
+
+test('backgroundPolicy reads the background-subagents policy with what decided it, in the desktop’s words; nothing for no answer', () => {
+  const state = (effective, source, malformed = false) => ({ effective, source, malformed, projectFile: 'absent', globalFile: 'present', capability: 'ready' });
+  assert.deepEqual(backgroundPolicy(state('on', 'global')), { on: true, text: 'on · global file' });
+  assert.deepEqual(backgroundPolicy(state('off', 'default')), { on: false, text: 'off · default' });
+  assert.deepEqual(backgroundPolicy(state('on', 'project')), { on: true, text: 'on · project file' });
+  assert.deepEqual(backgroundPolicy(state('off', 'environment')), { on: false, text: 'off · environment variable' });
+  assert.deepEqual(backgroundPolicy(state('off', 'project', true)), { on: false, text: 'off · project file (malformed)' });
+  assert.equal(backgroundPolicy(state('maybe', 'global')), null);
+  assert.equal(backgroundPolicy({}), null);
+  assert.equal(backgroundPolicy(undefined), null);
+});
+
+test('explicitProfile names the profile chosen for this session alone, the one a clear undoes', () => {
+  assert.equal(explicitProfile({ kind: 'explicit', profile: 'Clau-Experto', origin: 'session' }), 'Clau-Experto');
+  assert.equal(explicitProfile({ kind: 'inherited', profile: 'Clau-Normal', origin: 'global' }), null);
+  assert.equal(explicitProfile({ kind: 'follow', profile: 'Clau-Normal', origin: 'repo' }), null);
+  assert.equal(explicitProfile({ kind: 'explicit', profile: null, origin: null }), null);
+  assert.equal(explicitProfile(undefined), null);
+});
+
+test('confirmationOf takes the extension’s confirmation, its title, message and token, from a confirmation_required answer only', () => {
+  const confirmation = { title: 'Turn off review mode?', message: 'Reviews stop in this repository.', token: 'c1' };
+  assert.deepEqual(confirmationOf({ status: 'confirmation_required', confirmation }), confirmation);
+  assert.deepEqual(confirmationOf({ status: 'confirmation_required', confirmation: { token: 'c1' } }), { title: '', message: '', token: 'c1' });
+  assert.equal(confirmationOf({ status: 'confirmation_required', confirmation: { ...confirmation, token: '' } }), null);
+  assert.equal(confirmationOf({ status: 'applied', changed: true, confirmation }), null);
+  assert.equal(confirmationOf(null), null);
 });
 
 test('subagentThread turns a subagent’s thread into the messages, tool calls and notices the conversation draws', () => {

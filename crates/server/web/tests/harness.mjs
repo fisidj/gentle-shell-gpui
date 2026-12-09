@@ -94,6 +94,11 @@ export class ServerRefusal {
 // while not set). The project's conversations are `host.sessions`, an answer
 // or a function of the `list_sessions` params that gives one, and a switch
 // answers `host.switched` (each refused the same way while not set). The
+// mode changes answer `host.setPermission`, `host.setReview`,
+// `host.setBackground` and `host.cleared` (`clear_profile_binding`), the
+// background policy reads `host.background`, and a profile applied answers
+// `host.applied`: each an answer or a function of the params that gives one,
+// the setters and the policy refused the same way while not set. The
 // screen's session stream reopened (to read the session anew) is counted in
 // `reopens`. An answer may be a `Refusal`, a `ServerRefusal`, or an
 // `Error`: a read the session never answers (502, as the server says it). It
@@ -239,6 +244,7 @@ export function page(host) {
     sent.push({ method: body.method, params: body.params });
     // The extension's line, as the host server passes it on.
     const line = (answer) => reply(200, { schema: 'gentle-shell.desktop-rpc/v1', kind: 'response', requestId: `web-desktop-${sent.length}`, ...answer });
+    const of = (answer) => (typeof answer === 'function' ? answer(body.params) : answer);
     const answers = {
       list_subagents: { agents: host.agents || [] }, list_jobs: { jobs: [] }, get_changes: { files: [], roots: [] },
       get_config: { value: { active: 'Clau-Normal', profiles: { 'Clau-Normal': {}, 'Clau-Experto': {} } } },
@@ -249,13 +255,19 @@ export function page(host) {
       get_subagent_thread: host.threads?.[body.params?.id],
       list_sessions: body.method === 'list_sessions' && typeof host.sessions === 'function' ? host.sessions(body.params) : host.sessions,
       switch_session: host.switched,
+      set_permission_mode: body.method === 'set_permission_mode' && of(host.setPermission),
+      set_review_mode: body.method === 'set_review_mode' && of(host.setReview),
+      get_background_subagents: host.background,
+      set_background_subagents: body.method === 'set_background_subagents' && of(host.setBackground),
+      clear_profile_binding: body.method === 'clear_profile_binding' && of(host.cleared),
+      apply_profile: body.method === 'apply_profile' && of(host.applied),
     };
-    const answer = await answers[body.method];
+    const answer = (await answers[body.method]) || undefined;
     if (answer instanceof Error) return reply(502, { error: answer.message });
     if (answer instanceof ServerRefusal) return reply(answer.status, { error: answer.message });
     if (answer instanceof Refusal) return line({ ok: false, error: { code: answer.code, message: answer.message } });
     // The extension's answer to a method it does not offer.
-    const offered = !body.method.endsWith('_mode') && !['list_agent_definitions', 'list_sessions', 'switch_session'].includes(body.method) && (body.method !== 'get_subagent_thread' || host.threads);
+    const offered = !body.method.endsWith('_mode') && !['list_agent_definitions', 'list_sessions', 'switch_session', 'get_background_subagents', 'set_background_subagents', 'clear_profile_binding'].includes(body.method) && (body.method !== 'get_subagent_thread' || host.threads);
     if (!offered && answer === undefined) {
       return line({ ok: false, error: { code: 'unsupported_method', message: `${body.method} is not supported` } });
     }
