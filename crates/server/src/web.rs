@@ -11,7 +11,8 @@
 //!   of the hub (`hub.rs`) on connect and on every change.
 //! - `GET /api/session?machine=<id>&session=<id>[&full=1]`: Server-Sent
 //!   Events, `snapshot` `{messages,state,questions,earlier}` (its latest
-//!   turns, lightened, unless `full=1`: [`first_snapshot`]), then `record`
+//!   turns, lightened, unless `full=1`: [`first_snapshot`]; one marked
+//!   `starting` while the agent starts, then the agent's own), then `record`
 //!   per Pi record,
 //!   `resolved` `{id}`, and `ended` `{reason}` last.
 //! - `POST /api/command` `{machine,session,command}`: the Pi response.
@@ -1292,7 +1293,8 @@ fn session(mut stream: TcpStream, hub: &Hub, request: &Request, stop: &AtomicBoo
             return;
         }
     };
-    let first = first_snapshot(&watching.snapshot, request.query("full") == Some("1"));
+    let full = request.query("full") == Some("1");
+    let first = first_snapshot(&watching.snapshot, full);
     let Ok(bytes) = event(&mut stream, "snapshot", &first) else {
         return;
     };
@@ -1303,6 +1305,10 @@ fn session(mut stream: TcpStream, hub: &Hub, request: &Request, stop: &AtomicBoo
     loop {
         let sent = match watching.records.recv_timeout(KEEP_ALIVE) {
             Ok(message) => match message["type"].as_str() {
+                // The agent's own, after one taken while it started.
+                Some("snapshot") => {
+                    event(&mut stream, "snapshot", &first_snapshot(&message, full)).map(drop)
+                }
                 Some("event") => event(&mut stream, "record", &message["record"]).map(drop),
                 Some("resolved") => {
                     event(&mut stream, "resolved", &json!({"id": message["id"]})).map(drop)
@@ -1354,10 +1360,14 @@ const AGENT_WAKE: &str = "[System-generated Gentle Agents notification, not writ
 /// came; else the latest whole turns (from a user message on) within
 /// [`SNAPSHOT_BUDGET`], the latest one at least, with no image data and each
 /// output cut to [`OUTPUT_CAP`] (marked `cut`), and `earlier`: the messages
-/// left out, the reader's messages among them, and the payloads cut.
+/// left out, the reader's messages among them, and the payloads cut. One
+/// taken while the agent starts keeps its `starting` mark.
 fn first_snapshot(snapshot: &Value, full: bool) -> Value {
     let mut first = json!({"messages": snapshot["messages"], "state": snapshot["state"],
         "questions": snapshot["questions"]});
+    if snapshot["starting"] == true {
+        first["starting"] = Value::Bool(true);
+    }
     if full {
         return first;
     }
@@ -2878,5 +2888,19 @@ mod tests {
             json!({"messages": snapshot["messages"], "state": snapshot["state"],
                 "questions": snapshot["questions"]})
         );
+    }
+
+    #[test]
+    fn a_snapshot_taken_while_the_agent_starts_reaches_the_phone_marked_so() {
+        let mut snapshot = snapshot_of(turn(0, 10));
+        snapshot["starting"] = Value::Bool(true);
+        for full in [false, true] {
+            let first = first_snapshot(&snapshot, full);
+            assert_eq!(first["starting"], true, "full: {full}");
+            assert_eq!(first["messages"], snapshot["messages"], "full: {full}");
+        }
+        // The agent's own carries no mark.
+        let snapshot = snapshot_of(turn(0, 10));
+        assert!(first_snapshot(&snapshot, false).get("starting").is_none());
     }
 }

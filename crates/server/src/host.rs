@@ -1928,16 +1928,19 @@ impl Server {
 
     /// Attach client `number` to `session`: a tap on its agent, and the
     /// requests whose answers make the snapshot, before any record goes.
+    /// An agent that has written nothing yet is still starting (its answers
+    /// wait until it is up): the client gets [`starting_snapshot`] at once.
     fn attach(self: &Arc<Self>, number: u64, session: String) -> Result<(), String> {
         let started = Instant::now();
         let mut state = self.state.lock().unwrap();
-        let process = match state.session(&session) {
+        let (process, file) = match state.session(&session) {
             None => return Err(NO_SESSION.into()),
             Some(found) => match &found.ended {
                 Some(why) => return Err(format!("that session's agent stopped: {why}")),
-                None => found.process.clone(),
+                None => (found.process.clone(), found.session_file.clone()),
             },
         };
+        let starting = process.first_record().is_none();
         let client = state.client(number).ok_or(NOT_ATTACHED)?;
         if client.attached.iter().any(|a| a.session == session) {
             return Err("this client is already attached to that session".into());
@@ -1983,7 +1986,9 @@ impl Server {
         std::thread::Builder::new()
             .name("forward".into())
             .spawn(move || {
-                let end = forwarder.run(&messages, &state_id);
+                let early =
+                    starting.then(|| starting_snapshot(&forwarder.session, file.as_deref()));
+                let end = forwarder.run(early, &messages, &state_id);
                 server.ended(number, serial, end);
             })
             .map(|_| ())
@@ -2010,6 +2015,36 @@ impl Server {
             End::Detached => {}
         }
     }
+}
+
+/// The snapshot of `session` while its agent starts, marked `starting`: the
+/// conversation its file holds (one restored after a restart), or none (a
+/// new one, or a file that can't be read as a session), and no state or
+/// questions yet. The agent's own snapshot follows once it answers.
+fn starting_snapshot(session: &str, file: Option<&str>) -> Value {
+    let messages = file.and_then(saved_conversation).unwrap_or_default();
+    let mut snapshot = wire::snapshot(session, Value::from(messages), json!({}), Vec::new());
+    snapshot["starting"] = Value::Bool(true);
+    snapshot
+}
+
+/// The messages the session file at `path` holds, as `get_messages` will
+/// list them once its agent resumes it; `None` past
+/// [`gentle_core::sessions::MAX_SCAN_BYTES`] or when unreadable.
+fn saved_conversation(path: &str) -> Option<Vec<Value>> {
+    use std::io::Read as _;
+    let limit = gentle_core::sessions::MAX_SCAN_BYTES;
+    let mut bytes = Vec::new();
+    // Still bounded if the file grows while it is read.
+    std::fs::File::open(path)
+        .ok()?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > limit {
+        return None;
+    }
+    gentle_core::sessions::branch::messages(&String::from_utf8_lossy(&bytes))
 }
 
 /// What a session in `cwd` is called until its conversation says more: the
@@ -2171,8 +2206,14 @@ struct Forwarder {
 impl Forwarder {
     /// Send the snapshot, then every record, until the client falls behind
     /// or the agent stops. `messages` and `state` are the ids of the
-    /// `get_messages` and `get_state` requests sent after the tap began.
-    fn run(self, messages: &str, state: &str) -> End {
+    /// `get_messages` and `get_state` requests sent after the tap began;
+    /// `early`, a snapshot to send before their answers.
+    fn run(self, early: Option<Value>, messages: &str, state: &str) -> End {
+        if let Some(early) = early
+            && let Err(end) = self.send(&early)
+        {
+            return end;
+        }
         if let Err(end) = self.join(messages, state) {
             return end;
         }
@@ -2585,6 +2626,100 @@ mod tests {
         early.extend(std::iter::repeat_n(b'a', wire::FILE_LIMIT));
         std::fs::write(project.join("early.bin"), &early).unwrap();
         assert_eq!(read_session_file(&project, "early.bin"), not_text);
+    }
+
+    /// The next message `client` gets, waiting a few seconds at most.
+    fn received(client: &Connection) -> Value {
+        let incoming = client.incoming();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(message) = incoming.try_recv() {
+                return message;
+            }
+            assert!(Instant::now() < deadline, "nothing came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_client_attaching_before_the_agent_answers_sees_the_session_at_once_then_the_agents_snapshot()
+     {
+        let files = Files::new("starting");
+        let saved = [
+            json!({"role": "user", "content": [{"type": "text", "text": "hi"}], "timestamp": 1}),
+            json!({"role": "assistant", "content": [{"type": "text", "text": "hello"}], "timestamp": 2}),
+        ];
+        let file = files.0.join("session.jsonl");
+        let lines = [
+            json!({"type": "session", "version": 3, "id": "p1", "timestamp": "2026-01-01T00:00:00.000Z", "cwd": "/w"}),
+            json!({"type": "message", "id": "a", "parentId": null, "timestamp": "2026-01-01T00:00:01.000Z", "message": saved[0]}),
+            json!({"type": "message", "id": "b", "parentId": "a", "timestamp": "2026-01-01T00:00:02.000Z", "message": saved[1]}),
+        ];
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(&file, text).unwrap();
+        let file = file.to_str().unwrap();
+
+        // Restored: its saved conversation, marked as starting, before the
+        // agent answers anything.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let client = Connection::plain(Stream::Tcp(socket), "client".into()).unwrap();
+        let (served, _) = listener.accept().unwrap();
+        let server = Connection::plain(Stream::Tcp(served), "server".into()).unwrap();
+        let (agent, records) = async_channel::bounded(BACKLOG);
+        let forwarder = Forwarder {
+            session: "s1".into(),
+            tag: 1,
+            connection: Arc::new(server),
+            records,
+            pending: Pending::default(),
+            gate: Gate::default(),
+            process: Weak::new(),
+            started: Instant::now(),
+        };
+        let early = starting_snapshot("s1", Some(file));
+        let forwarding = std::thread::spawn(move || forwarder.run(Some(early), "m1", "m2"));
+        assert_eq!(
+            received(&client),
+            json!({"type": "snapshot", "session": "s1", "messages": saved, "state": {},
+                "questions": [], "starting": true})
+        );
+
+        // The agent answers: its own snapshot, unmarked, then its records.
+        let messages = json!([saved[0], saved[1], {"role": "user", "content": "more"}]);
+        for record in [
+            json!({"type": "response", "id": "m1", "data": {"messages": messages}}),
+            json!({"type": "agent_start"}),
+            json!({"type": "response", "id": "m2", "data": {"sessionId": "p1"}}),
+        ] {
+            agent.send_blocking(record).unwrap();
+        }
+        assert_eq!(
+            received(&client),
+            wire::snapshot("s1", messages, json!({"sessionId": "p1"}), Vec::new())
+        );
+        assert_eq!(
+            received(&client),
+            wire::event("s1", json!({"type": "agent_start"}))
+        );
+        drop(agent);
+        assert!(matches!(forwarding.join().unwrap(), End::Stopped));
+
+        // New, or its file unreadable or not a session: none.
+        std::fs::write(files.0.join("other.jsonl"), "not a session\n").unwrap();
+        for file in [
+            None,
+            Some(files.0.join("gone.jsonl")),
+            Some(files.0.join("other.jsonl")),
+        ] {
+            let file = file.as_deref().map(|file| file.to_str().unwrap());
+            assert_eq!(
+                starting_snapshot("s2", file),
+                json!({"type": "snapshot", "session": "s2", "messages": [], "state": {},
+                    "questions": [], "starting": true}),
+                "{file:?}"
+            );
+        }
     }
 
     #[test]

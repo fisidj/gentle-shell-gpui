@@ -1662,6 +1662,9 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     // one holds its latest turns): {messages, users (the reader's), cut
     // (image data and outputs cut)}, or null.
     earlier: null,
+    // The snapshot is the host's while the agent starts: the conversation
+    // its file holds, if any, until the agent's own replaces it.
+    starting: false,
     // What the reader sent from this phone and the session hasn't shown yet,
     // in order: {id, text, images, steer, at (the tap), users (the user
     // messages shown then), acked (the host took it), started (its turn
@@ -1763,9 +1766,11 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
   const shownAtSend = new WeakMap();
 
   // A message the reader just sent: waiting for the session to show it.
+  // One sent while the agent starts counts as sent before it loaded: what
+  // the host showed meanwhile may not be the agent's conversation.
   function outgoing({ text, images = [], steer = false, at = Date.now() }) {
     const entry = { id: ++outboxSeq, text, images, steer, at, users: userCount(), acked: false, started: false, failed: '' };
-    if (c.loaded) shownAtSend.set(entry, { last: lastUserText() });
+    if (c.loaded && !c.starting) shownAtSend.set(entry, { last: lastUserText() });
     c.outbox.push(entry);
     return entry;
   }
@@ -1856,22 +1861,27 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     c.questions = new Map();
     for (const q of Array.isArray(snap?.questions) ? snap.questions : []) addQuestion(q, kept);
     c.loaded = true;
-    for (const e of c.outbox) {
-      if (shownAtSend.has(e)) continue;
-      shownAtSend.set(e, { last: lastUserText() });
-      e.users = userCount();
-    }
+    c.starting = snap?.starting === true;
     c.ended = null;
     // A turn still running is a wake-up's when its last user message is one.
     const lastUser = messages.findLast((m) => m?.role === 'user');
     wakeTurn = streaming && Boolean(lastUser) && userText(lastUser) == null;
-    // The prompt on its way ends once this snapshot holds it; its turn
-    // started when the agent streams, unless for a wake-up. A prompt not
-    // sent that the snapshot holds was taken after all.
-    const prompt = sendingPrompt();
-    if (prompt && inSnapshot(prompt)) unsend((e) => e === prompt);
-    else if (prompt && streaming && !wakeTurn) prompt.started = true;
-    unsend((e) => !e.steer && e.failed && inSnapshot(e));
+    // An agent still starting has read no prompt: the messages on their way
+    // wait for its own snapshot.
+    if (!c.starting) {
+      for (const e of c.outbox) {
+        if (shownAtSend.has(e)) continue;
+        shownAtSend.set(e, { last: lastUserText() });
+        e.users = userCount();
+      }
+      // The prompt on its way ends once this snapshot holds it; its turn
+      // started when the agent streams, unless for a wake-up. A prompt not
+      // sent that the snapshot holds was taken after all.
+      const prompt = sendingPrompt();
+      if (prompt && inSnapshot(prompt)) unsend((e) => e === prompt);
+      else if (prompt && streaming && !wakeTurn) prompt.started = true;
+      unsend((e) => !e.steer && e.failed && inSnapshot(e));
+    }
     // An idle session ran no turn of a prompt not sent: its end was lost.
     if (!streaming) for (const e of c.outbox) if (e.failed) e.started = false;
     // The latest action, for the inbox card.
@@ -2231,7 +2241,8 @@ function conversation(machineId, sessionId) {
           left ? t('transcript.earlier') : t('transcript.full')));
       }
       for (const item of c.items) tx.append((item.el = renderItem(item, expanded, rctx)));
-      if (c.loaded && !c.items.length && !c.outbox.length) tx.append(h('p', { class: 'line first' }, t('conv.empty')));
+      if (c.starting) tx.append(h('p', { class: 'line starting', role: 'status' }, t('conv.starting')));
+      else if (c.loaded && !c.items.length && !c.outbox.length) tx.append(h('p', { class: 'line first' }, t('conv.empty')));
       c.reset = false;
     } else {
       tx.querySelector(':scope > .line.first')?.remove();
@@ -3457,7 +3468,8 @@ function conversation(machineId, sessionId) {
       snapshot(snap) {
         loadSnapshot(snap);
         schedule();
-        refreshAll();
+        // An agent still starting would answer only once it is up.
+        if (!c.starting) refreshAll();
       },
       record(r) {
         if (!c.loaded) return;

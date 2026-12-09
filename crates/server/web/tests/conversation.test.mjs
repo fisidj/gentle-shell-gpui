@@ -1275,6 +1275,75 @@ test('a prompt repeating the last message is shown once when the next trimmed sn
   assert.deepEqual(p.seen().transcript, ['earlier btn sec small', 'you: continue']);
 });
 
+// The line a snapshot taken while the agent starts shows, and the requests
+// the screen made (commands and Desktop requests).
+const startingLine = (p) => p.screen.find((e) => e.className === 'tx').children.find((e) => e.className === 'line starting')?.textContent;
+const asksMade = (p) => [...p.ran, ...p.asked];
+
+test('a session whose agent is still starting shows at once with the starting line and a composer to send with, asking the agent nothing yet', async () => {
+  const p = page({ model: MODELS.mythos, binding: INHERITED });
+  p.clock.now = 1_000_000;
+  await p.settle();
+  p.snapshot({ starting: true, state: {}, messages: [], questions: [] });
+  await p.settle();
+  assert.deepEqual([p.seen(), startingLine(p), asksMade(p)], [
+    { ...IDLE, transcript: ['line starting'] }, 'The agent is starting…', [],
+  ]);
+  // Restored after a restart: its saved conversation under the line.
+  const q = page({ language: 'es', model: MODELS.mythos, binding: INHERITED });
+  await q.settle();
+  q.snapshot({ starting: true, state: {}, messages: HISTORY, questions: [] });
+  await q.settle();
+  assert.deepEqual([q.seen().transcript, startingLine(q)], [[...SAID, 'line starting'], 'El agente se está iniciando…']);
+  // The agent's own snapshot replaces it and the screen reads the rest.
+  p.snapshot({ state: { model: MODELS.opus }, messages: HISTORY });
+  await p.settle();
+  assert.deepEqual([p.seen(), startingLine(p)], [IDLE, undefined]);
+  assert.ok(asksMade(p).length > 0);
+});
+
+test('a prompt sent while the agent starts stays on its way, and the agent’s snapshot replaces the starting one without dropping or doubling it', async () => {
+  const sentWhileStarting = async (saved) => {
+    const p = page({ model: MODELS.mythos, binding: INHERITED });
+    p.clock.now = 1_000_000;
+    await p.settle();
+    p.snapshot({ starting: true, state: {}, messages: saved, questions: [] });
+    await p.settle();
+    p.type('Fix the bug');
+    await p.send();
+    return p;
+  };
+  // Its saved conversation could not be read: the agent's has more of the
+  // reader's messages, none of them this prompt.
+  const p = await sentWhileStarting([]);
+  const onItsWay = p.seen().transcript;
+  p.snapshot({ state: { model: MODELS.opus }, messages: HISTORY });
+  await p.settle();
+  const replaced = p.seen().transcript;
+  p.commands[0].accept();
+  p.record({ type: 'agent_start' });
+  p.record(userRecord('Fix the bug'));
+  await p.settle();
+  // Read from its file: the same conversation, the prompt repeating its
+  // last message.
+  const q = await sentWhileStarting([{ role: 'user', content: 'Fix the bug' }]);
+  q.snapshot({ state: { model: MODELS.opus }, messages: [{ role: 'user', content: 'Fix the bug' }] });
+  await q.settle();
+  const repeated = q.seen().transcript;
+  q.commands[0].accept();
+  q.record({ type: 'agent_start' });
+  q.record(userRecord('Fix the bug'));
+  await q.settle();
+  assert.deepEqual([onItsWay, replaced, p.seen().transcript, repeated, q.seen().transcript], [
+    ['line starting', 'you (sending): Fix the bug'],
+    [...SAID, 'you (sending): Fix the bug'],
+    [...SAID, 'you: Fix the bug'],
+    ['you: Fix the bug', 'you (sending): Fix the bug'],
+    ['you: Fix the bug', 'you: Fix the bug'],
+  ]);
+  assert.deepEqual(p.commands.map((x) => x.command), [{ type: 'prompt', message: 'Fix the bug' }]);
+});
+
 test('an image whose data the snapshot left out is a placeholder, and a cut output says it was cut', async () => {
   const p = await conversationWith();
   p.snapshot({
