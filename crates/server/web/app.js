@@ -1642,6 +1642,121 @@ export function renderItem(item, expanded = new Set(), ctx = {}) {
   }
 }
 
+// The working line's phase, a port of the desktop's
+// gentle_core::gentle_state::infer_phase (crates/core/src/gentle_state.rs),
+// kept in step with it by tests/phase.test.mjs. Conservative like it: null
+// leaves the current phase as it is. The words stay English, as there.
+const PHASES = ['authorizing', 'exploring', 'researching', 'deciding', 'planning', 'implementing', 'checking', 'closing'];
+const CHECKING = new RegExp([
+  String.raw`^(?:(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?(?:test|typecheck|lint|build|check)\b`,
+  String.raw`|node\b.*\s--test\b`,
+  String.raw`|(?:(?:npx|pnpx|bunx)\s+|(?:pnpm|yarn)\s+exec\s+)?(?:vitest|jest|mocha|tsc|eslint|pytest)\b`,
+  String.raw`|python3?\s+-m\s+pytest\b|go\s+(?:test|build|vet)\b|cargo\s+(?:test|build|check|clippy)\b|make\b`,
+  String.raw`|gh\s+pr\s+checks\b|gh\s+run\s+(?:view|watch|list)\b)`,
+].join(''));
+const EXPLORING = new RegExp([
+  String.raw`^(?:git\s+(?:status|log|diff|show|blame|rev-parse|rev-list|merge-base|ls-files|ls-remote|ls-tree|cat-file|describe|shortlog|reflog|grep|check-ignore|for-each-ref|name-rev|count-objects)\b`,
+  String.raw`|gh\s+(?:pr|issue|repo|release)\s+(?:view|list|diff|status)\b`,
+  String.raw`|(?:ls|cat|head|tail|grep|egrep|rg|wc|pwd|tree|stat|file|which|type|readlink|realpath|dirname|basename|cut|uniq|tr|nl|column|strings|diff|cmp|od|xxd|hexdump|shasum|sha256sum|md5|md5sum|du|df|date|uname|whoami|ps|pgrep|lsof|jq|awk)\b`,
+  String.raw`|command\s+-v\b)`,
+].join(''));
+const NEUTRAL = /^(?:(?:cd|pushd|popd|echo|printf|sleep|true|false|export|set)\b|(?:done|fi|esac|\}|\))$)/;
+const SHELL_KEYWORDS = ['do ', 'then ', 'else ', 'elif ', 'if ', 'while ', 'until ', 'time ', '! ', '{ ', '( '];
+
+export function phaseOf(tool, args) {
+  const full = String(tool ?? '');
+  const cut = full.lastIndexOf('__');
+  const name = cut < 0 ? full : full.slice(cut + 2);
+  const arg = (k) => (typeof args?.[k] === 'string' ? args[k] : null);
+  switch (name) {
+    case 'gentle_odd_phase': return PHASES.includes(arg('phase')) ? arg('phase') : null;
+    case 'read': case 'grep': case 'find': case 'ls': case 'codegraph': return 'exploring';
+    case 'ask_user_choice': case 'ask_user_question': return 'deciding';
+    case 'todo': return 'planning';
+    case 'gentle_review': case 'gentle_review_scope': case 'gentle_review_capture': case 'gentle_review_capture_group': return 'checking';
+    case 'subagent_run':
+      return { 'gentle-ai-worker': 'implementing', 'gentle-ai-verify': 'checking', 'gentle-ai-explore': 'exploring' }[arg('agent')] ?? null;
+    case 'edit': case 'write': {
+      const path = (arg('path') ?? arg('file_path') ?? '').replaceAll('\\', '/');
+      return path.startsWith('odd/tasks/') || path.includes('/odd/tasks/') ? 'planning' : 'implementing';
+    }
+    case 'bash': case 'powershell': return arg('command') == null ? null : shellPhase(arg('command'));
+    default: return null;
+  }
+}
+
+// A command checks when any segment runs a checker; it explores only when
+// every segment is read-only inspection or neutral.
+function shellPhase(command) {
+  const segments = splitShell(command).map(stripSegment).filter((s) => s && !NEUTRAL.test(s));
+  if (!segments.length) return null;
+  if (segments.some((s) => CHECKING.test(s))) return 'checking';
+  return segments.every((s) => EXPLORING.test(s)) ? 'exploring' : null;
+}
+
+// Split on top-level `&&`, `||`, `;`, `|`, `&` and newlines, honouring quotes.
+function splitShell(command) {
+  const chars = [...command];
+  const out = [];
+  let current = '';
+  let quote = null;
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    if (quote) {
+      current += ch;
+      if (ch === quote) quote = null;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+    } else if (ch === '\\') {
+      current += ch;
+      if (i + 1 < chars.length) current += chars[++i];
+    } else if (ch === ';' || ch === '|' || ch === '\n' || (ch === '&' && chars[i - 1] !== '>' && chars[i + 1] !== '>')) {
+      out.push(current);
+      current = '';
+      if ((ch === '|' || ch === '&') && chars[i + 1] === ch) i++;
+    } else {
+      current += ch;
+    }
+  }
+  out.push(current);
+  return out;
+}
+
+// Drop leading shell keywords and `VAR=value` assignments.
+function stripSegment(segment) {
+  let rest = segment.trim();
+  for (;;) {
+    const keyword = SHELL_KEYWORDS.find((k) => rest.startsWith(k));
+    let tail = keyword ? rest.slice(keyword.length) : null;
+    if (tail == null) {
+      const space = /\s/.exec(rest);
+      const word = space ? rest.slice(0, space.index) : '';
+      const eq = word.indexOf('=');
+      if (space && eq > 0 && /^[A-Za-z0-9_]+$/.test(word.slice(0, eq))) tail = rest.slice(space.index + space[0].length);
+    }
+    if (tail == null) return rest;
+    rest = tail.trimStart();
+  }
+}
+
+// The phase label of Gentle Shell's session feed in record `r`, when it is a
+// `session_snapshot` widget carrying the activity section: the label, or null
+// when the feed reports none; undefined when `r` says nothing of it.
+function feedPhase(r) {
+  if (r.method !== 'setWidget' || r.widgetKey !== 'gentle-desktop-rpc' || !Array.isArray(r.widgetLines) || r.widgetLines.length !== 1) return undefined;
+  let doc;
+  try {
+    doc = JSON.parse(r.widgetLines[0]);
+  } catch {
+    return undefined;
+  }
+  if (doc?.schema !== 'gentle-shell.desktop-rpc/v1' || doc.kind !== 'event' || doc.event !== 'session_snapshot') return undefined;
+  const activity = doc.data?.sections?.activity;
+  if (!activity || typeof activity !== 'object') return undefined;
+  return typeof activity.phaseLabel === 'string' && activity.phaseLabel ? activity.phaseLabel : null;
+}
+
 // A session transcript, built from its snapshot and live records. The
 // conversation screen renders `items` (re-rendering those in `dirty`, or all
 // of them after `reset`); `session()` is its inbox entry and `onLatest(latest)`
@@ -1661,6 +1776,10 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     reset: true,
     surfaces: new Map(), // id -> {snap, owner}: the latest of each surface, drawn at its first call
     todo: null, // the agent's plan, its latest `todo` call
+    // The working line's phase, as on the desktop: the session feed's label
+    // (`implementing…`), and the phase the latest tool call implied.
+    feedPhase: null,
+    phase: null,
     state: null, // what the snapshot said of the agent: model, thinking level
     // What the server left out of the snapshot (a long conversation's first
     // one holds its latest turns): {messages, users (the reader's), cut
@@ -1815,6 +1934,8 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     c.dirty.clear();
     c.surfaces = new Map();
     c.todo = null;
+    c.feedPhase = null;
+    c.phase = null;
     const count = (n) => (Number.isSafeInteger(n) && n > 0 ? n : 0);
     const earlier = snap?.earlier;
     c.earlier = earlier && typeof earlier === 'object' ? { messages: count(earlier.messages), users: count(earlier.users), cut: count(earlier.cut) } : null;
@@ -1913,6 +2034,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
       case 'agent_start': {
         c.working = true;
         wakeTurn = false;
+        c.phase = null;
         // The turn of the prompt on its way, timed from the tap. With none,
         // it may be the turn of the latest one whose request failed: the
         // host may have taken it after all, which its message tells.
@@ -1927,6 +2049,8 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
         break;
       case 'agent_settled':
         c.working = false;
+        c.feedPhase = null;
+        c.phase = null;
         closeStream();
         settleTools();
         if (c.startedAt != null) push({ kind: 'worked', ms: Date.now() - c.startedAt });
@@ -2028,6 +2152,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
           c.tools.set(r.toolCallId, push({ kind: 'tool', id: r.toolCallId, name: r.toolName, args: r.args || {}, status: 'running', output: '', details: null }));
         }
         remember(toolLatest(r.toolName, r.args));
+        c.phase = phaseOf(r.toolName, r.args) ?? c.phase;
         break;
       }
       case 'tool_execution_update': {
@@ -2057,6 +2182,9 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
           remember(r.title || r.message ? { lead: r.title || r.message } : worded(() => t('ask.lead')));
         } else if (r.method === 'notify' && r.message) {
           push({ kind: 'notice', text: r.message, tone: r.notifyType === 'error' ? 'bad' : r.notifyType === 'warning' ? 'warn' : '' });
+        } else {
+          const label = feedPhase(r);
+          if (label !== undefined) c.feedPhase = label;
         }
         break;
       case 'queue_update':
@@ -2295,7 +2423,7 @@ function conversation(machineId, sessionId) {
     stopButton.disabled = stopping || !isWorking();
     thinking.hidden = !busy;
     thinking.classList.toggle('waits', waits);
-    thinkingLabel.textContent = waits ? t('state.waiting') : t('thinking.live');
+    thinkingLabel.textContent = waits ? t('state.waiting') : c.feedPhase || (c.phase ? `${c.phase}…` : t('thinking.live'));
     tick();
     tx.setAttribute('aria-busy', String(busy));
 

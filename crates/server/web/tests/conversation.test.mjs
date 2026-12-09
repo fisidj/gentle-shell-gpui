@@ -1487,3 +1487,86 @@ test('an image whose data the snapshot left out is a placeholder, and a cut outp
   p.screen.find((e) => { if (e.className === 'line cut') notes.push(e.textContent); return false; });
   assert.deepEqual(notes, ['Output cut to load faster.', 'Output cut to load faster.']);
 });
+
+// P18: the working line names the phase the desktop shows (in English, as the
+// desktop does): the feed's label first, else the one the tool calls imply.
+// The working line as `seen()` reads it, with a question waiting too.
+function workingLine(p) {
+  const line = p.screen.find((e) => /^thinking\b/.test(e.className));
+  return line.hidden ? '' : [line.children[0].textContent, line.find((e) => e.className === 'phase').children[1].textContent].filter(Boolean).join(' ');
+}
+
+test('a running tool shows its phase in the working line until the turn ends, and a new turn starts without it', async () => {
+  const p = await conversationWith();
+  const trace = [];
+  const step = async (r, note) => {
+    if (r.type === 'snapshot') p.snapshot(r.snap);
+    else p.record(r);
+    await p.settle();
+    trace.push([note, workingLine(p)]);
+  };
+  await step({ type: 'agent_start' }, 'turn');
+  await step({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'read', args: { path: 'a.rs' } }, 'read');
+  await step({ type: 'tool_execution_end', toolCallId: 't1', result: { content: [] } }, 'read done');
+  await step({ type: 'tool_execution_start', toolCallId: 't2', toolName: 'mystery', args: {} }, 'no phase');
+  await step({ type: 'tool_execution_start', toolCallId: 't3', toolName: 'bash', args: { command: 'cargo test' } }, 'bash');
+  await step({ type: 'extension_ui_request', id: 'q1', method: 'confirm', title: 'Go on?', message: '' }, 'question');
+  await step({ type: 'snapshot', snap: { state: { model: MODELS.opus, isStreaming: true }, messages: HISTORY } }, 'reload');
+  await step({ type: 'tool_execution_start', toolCallId: 't4', toolName: 'edit', args: { path: 'src/a.rs' } }, 'edit');
+  await step({ type: 'agent_end' }, 'end');
+  await step({ type: 'agent_start' }, 'next turn');
+  await step({ type: 'tool_execution_start', toolCallId: 't5', toolName: 'grep', args: {} }, 'grep');
+  await step({ type: 'agent_settled' }, 'settled');
+  await step({ type: 'agent_start' }, 'new turn');
+  assert.deepEqual(trace, [
+    ['turn', '0s Thinking…'],
+    ['read', '0s exploring…'],
+    ['read done', '0s exploring…'],
+    ['no phase', '0s exploring…'],
+    ['bash', '0s checking…'],
+    ['question', '0s Waiting for you'],
+    ['reload', '0s Thinking…'],
+    ['edit', '0s implementing…'],
+    ['end', ''],
+    ['next turn', '0s Thinking…'],
+    ['grep', '0s exploring…'],
+    ['settled', ''],
+    ['new turn', '0s Thinking…'],
+  ]);
+});
+
+test('the phase label of Gentle Shell’s session feed goes before the inferred phase, as on the desktop', async () => {
+  const p = await conversationWith();
+  const feed = (sections) => ({
+    type: 'extension_ui_request', id: 'w1', method: 'setWidget', widgetKey: 'gentle-desktop-rpc',
+    widgetLines: [JSON.stringify({ schema: 'gentle-shell.desktop-rpc/v1', kind: 'event', seq: 4, event: 'session_snapshot', data: { sections } })],
+  });
+  const activity = (phaseLabel) => ({ activity: { state: 'working', streaming: true, phase: null, phaseLabel, blockedLabel: null, agents: 0, jobs: 0, label: 'Working' } });
+  const trace = [];
+  const step = async (r, note) => {
+    p.record(r);
+    await p.settle();
+    trace.push([note, workingLine(p)]);
+  };
+  await step({ type: 'agent_start' }, 'turn');
+  await step({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'read', args: {} }, 'read');
+  await step(feed(activity('implementing…')), 'feed');
+  await step({ type: 'tool_execution_start', toolCallId: 't2', toolName: 'bash', args: { command: 'cargo test' } }, 'bash');
+  await step(feed({ context: { percent: 20 } }), 'other section');
+  await step(feed(activity(null)), 'feed without label');
+  await step(feed(activity('verifying…')), 'feed again');
+  await step({ type: 'agent_settled' }, 'settled');
+  await step({ type: 'agent_start' }, 'new turn');
+  assert.deepEqual(trace, [
+    ['turn', '0s Thinking…'],
+    ['read', '0s exploring…'],
+    ['feed', '0s implementing…'],
+    ['bash', '0s implementing…'],
+    ['other section', '0s implementing…'],
+    ['feed without label', '0s checking…'],
+    ['feed again', '0s verifying…'],
+    ['settled', ''],
+    ['new turn', '0s Thinking…'],
+  ]);
+  assert.deepEqual(p.seen().transcript, [...SAID, 'tool failed', 'tool failed', 'worked'], 'the feed draws nothing in the transcript');
+});

@@ -46,6 +46,7 @@ export class FakeElement {
   get hidden() { return 'hidden' in this.attrs; }
   set hidden(on) { if (on) this.attrs.hidden = ''; else delete this.attrs.hidden; }
   remove() { this.parent?._rm(this); }
+  replaceWith(n) { const p = this.parent; if (!p) return; n.parent?._rm(n); p.children[p.children.indexOf(this)] = n; n.parent = p; this.parent = null; }
   contains(n) { while (n && n !== this) n = n.parent; return n === this; }
   // The nearest of this element and its ancestors that a selector list of
   // tag names and `.class`es names.
