@@ -84,7 +84,12 @@ pub fn write(path: &Path, list: &[Saved]) -> Result<()> {
 /// and renamed over it, so a crash leaves the old text or the new one,
 /// owner only.
 pub fn write_private(path: &Path, text: &str) -> Result<()> {
-    let temporary = path.with_extension("json.tmp");
+    replace(path, &path.with_extension("json.tmp"), text)
+}
+
+/// [`write_private`] through `temporary`, beside `path`: for a file another
+/// program also replaces through its own `.json.tmp`.
+pub fn replace(path: &Path, temporary: &Path, text: &str) -> Result<()> {
     {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
@@ -95,12 +100,12 @@ pub fn write_private(path: &Path, text: &str) -> Result<()> {
         }
         use std::io::Write as _;
         let mut file = options
-            .open(&temporary)
+            .open(temporary)
             .with_context(|| format!("could not write {}", temporary.display()))?;
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
     }
-    std::fs::rename(&temporary, path)
+    std::fs::rename(temporary, path)
         .with_context(|| format!("could not replace {}", path.display()))
 }
 

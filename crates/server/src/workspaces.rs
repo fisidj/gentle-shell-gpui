@@ -110,6 +110,12 @@ fn app_dir(
 
 /// This computer's desktop `workspaces.json`; none without a home folder.
 pub fn file() -> Option<PathBuf> {
+    app_folder().map(|dir| dir.join("workspaces.json"))
+}
+
+/// This computer's desktop app folder, where it keeps `workspaces.json`
+/// and `favourite-folders.json`; none without a home folder.
+pub fn app_folder() -> Option<PathBuf> {
     let var = |name| {
         std::env::var_os(name)
             .filter(|value| !value.is_empty())
@@ -127,7 +133,6 @@ pub fn file() -> Option<PathBuf> {
         platform,
         crate::paths::home(),
     )
-    .map(|dir| dir.join("workspaces.json"))
 }
 
 /// The workspaces in `file`: none when it or its folder is missing, and

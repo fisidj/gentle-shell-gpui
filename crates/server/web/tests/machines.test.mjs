@@ -33,8 +33,11 @@ function memory(items = {}) {
 // `tree`, starting at `home`, and names `roots` as its drives (none: an older
 // server, or another system). `storage` is the page's `localStorage` (none:
 // the page has none); `missing` are folders the machine no longer has. Its
-// texts are in `language`, English unless set.
-async function machines({ tree = WINDOWS, home = 'C:/Users/x', roots = ['C:/', 'D:/'], sessions = [], storage, missing = [], language } = {}) {
+// texts are in `language`, English unless set. `computer` is the host's
+// Favourites (`api/favourites`): `{ machine, folders }`, changed by each
+// star it takes, with `readFails` or `writeFails` the error it answers
+// instead (409 and 500); none: a host without them (404).
+async function machines({ tree = WINDOWS, home = 'C:/Users/x', roots = ['C:/', 'D:/'], sessions = [], storage, missing = [], language, computer } = {}) {
   const p = page({ language });
   await p.settle();
   p.view.leave();
@@ -42,6 +45,7 @@ async function machines({ tree = WINDOWS, home = 'C:/Users/x', roots = ['C:/', '
   if (storage !== undefined) Object.defineProperty(p.context, 'localStorage', { configurable: true, get: () => (storage instanceof Error ? (() => { throw storage; })() : storage) });
   const browsed = []; // each folder listed, as the server answered it
   const opened = []; // the body of each `api/open`
+  const stars = []; // the body of each `POST api/favourites`
   const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, statusText: '', json: async () => body });
   const base = p.context.fetch;
   p.context.fetch = async (url, init) => {
@@ -55,6 +59,19 @@ async function machines({ tree = WINDOWS, home = 'C:/Users/x', roots = ['C:/', '
       if (roots) answer.roots = roots;
       return reply(200, answer);
     }
+    if (url === 'api/favourites' && computer) {
+      if (init?.body === undefined) {
+        if (computer.readFails) return reply(409, { error: computer.readFails });
+        return reply(200, { machine: computer.machine, folders: [...computer.folders] });
+      }
+      const body = JSON.parse(init.body);
+      stars.push(body);
+      if (computer.writeFails) return reply(500, { error: computer.writeFails });
+      const has = computer.folders.some((f) => f.toLowerCase() === body.folder.toLowerCase());
+      if (body.starred && !has) computer.folders.push(body.folder);
+      if (!body.starred) computer.folders = computer.folders.filter((f) => f.toLowerCase() !== body.folder.toLowerCase());
+      return reply(200, { machine: computer.machine, folders: [...computer.folders] });
+    }
     if (url === 'api/open') {
       const body = JSON.parse(init.body);
       opened.push(body);
@@ -65,7 +82,7 @@ async function machines({ tree = WINDOWS, home = 'C:/Users/x', roots = ['C:/', '
   };
   p.context.machinesScreen();
   await p.settle();
-  return Object.assign(p, { browsed, opened });
+  return Object.assign(p, { browsed, opened, stars });
 }
 
 const isButton = (e) => e.tag === 'button';
@@ -318,4 +335,78 @@ test('a folder name with spaces reads as the folder is named, in its text and as
   assert.deepEqual(seen, sorted.map((name) => [name, name]));
   const project = rowOf(p, 'Projects', 'E:/DEV/AUTOMATIZAR VIDEO');
   assert.deepEqual([project.children[0].find((e) => e.tag === 'b').textContent, shownName(project)], ['AUTOMATIZAR VIDEO', 'AUTOMATIZAR VIDEO']);
+});
+
+// S15: one Favourites list for the computer and the phone, kept on the
+// computer (`api/favourites`).
+test('Favourites of the computer come from it, and a star changes them there, not on the phone', async () => {
+  const storage = memory();
+  const computer = { machine: 'm', folders: ['C:/Users/x/docs'] };
+  const p = await machines({ storage, computer });
+  assert.deepEqual(rows(p, 'Favourites'), ['docs · C:/Users/x/docs']);
+  const here = folderArea(p).find((e) => e.className === 'where-row').find((e) => e.className === 'star');
+  assert.equal(here.attrs['aria-pressed'], 'false');
+  await p.tap(here);
+  assert.deepEqual(p.stars, [{ machine: 'm', folder: 'C:/Users/x', starred: true }]);
+  assert.deepEqual(rows(p, 'Favourites'), ['docs · C:/Users/x/docs', 'x · C:/Users/x']);
+  assert.equal(folderArea(p).find((e) => e.className === 'where-row').find((e) => e.className === 'star').attrs['aria-pressed'], 'true');
+  await p.tap(star(rowOf(p, 'Favourites', 'C:/Users/x/docs')));
+  assert.deepEqual(p.stars.at(-1), { machine: 'm', folder: 'C:/Users/x/docs', starred: false });
+  assert.deepEqual(rows(p, 'Favourites'), ['x · C:/Users/x']);
+  assert.deepEqual(computer.folders, ['C:/Users/x']);
+  assert.equal(storage.items[KEY], undefined, 'nothing kept on the phone');
+  assert.deepEqual(errors(p), []);
+  // A star on the desktop shows the next time the screen opens.
+  computer.folders.push('D:/work');
+  const again = await machines({ storage, computer });
+  assert.deepEqual(rows(again, 'Favourites'), ['x · C:/Users/x', 'work · D:/work']);
+});
+
+test('the phone’s own favourites of the computer join its list once and leave the phone, which keeps the folders it opened', async () => {
+  const opened = [{ path: 'D:/work', at: 5 }];
+  const storage = memory({ [KEY]: JSON.stringify({ v: 1, favourites: ['C:/Users/x/proj', 'c:\\users\\x\\docs'], opened }) });
+  const computer = { machine: 'm', folders: ['C:/Users/x/docs'] };
+  const p = await machines({ storage, computer });
+  assert.deepEqual(p.stars, [{ machine: 'm', folder: 'C:/Users/x/proj', starred: true }]);
+  assert.deepEqual(rows(p, 'Favourites'), ['docs · C:/Users/x/docs', 'proj · C:/Users/x/proj']);
+  assert.deepEqual(JSON.parse(storage.items[KEY]), { v: 1, favourites: [], opened });
+  assert.deepEqual(rows(p, 'Projects'), ['work · D:/work']);
+  const again = await machines({ storage, computer });
+  assert.deepEqual(again.stars, []);
+  assert.deepEqual(rows(again, 'Favourites'), ['docs · C:/Users/x/docs', 'proj · C:/Users/x/proj']);
+});
+
+test('a read or a star the computer fails keeps the Favourites shown and says why', async () => {
+  const storage = memory({ [KEY]: JSON.stringify({ v: 1, favourites: ['D:/work'], opened: [] }) });
+  const computer = { machine: 'm', folders: ['C:/Users/x/docs'], writeFails: 'the favourites were not saved: disk full' };
+  const p = await machines({ storage, computer });
+  // The phone's own one could not join: it stays on the phone, to join later.
+  assert.deepEqual(errors(p), ["Couldn't change the favourites: the favourites were not saved: disk full"]);
+  assert.deepEqual(rows(p, 'Favourites'), ['docs · C:/Users/x/docs']);
+  assert.deepEqual(JSON.parse(storage.items[KEY]).favourites, ['D:/work']);
+  await p.tap(star(rowOf(p, 'Favourites', 'C:/Users/x/docs')));
+  assert.deepEqual(rows(p, 'Favourites'), ['docs · C:/Users/x/docs']);
+  assert.deepEqual(errors(p), ["Couldn't change the favourites: the favourites were not saved: disk full"]);
+  // Opened again on the same page while they don't read: the list last read.
+  computer.readFails = "this computer's favourites do not read, so they are left as they are: not a favourites file";
+  p.context.machinesScreen();
+  await p.settle();
+  assert.deepEqual(rows(p, 'Favourites'), ['docs · C:/Users/x/docs']);
+  assert.deepEqual(errors(p), ["Couldn't read the computer's favourites: this computer's favourites do not read, so they are left as they are: not a favourites file"]);
+  // Never read on this page: the phone's own ones, and why.
+  const fresh = await machines({ storage, computer });
+  assert.deepEqual(rows(fresh, 'Favourites'), ['work · D:/work']);
+  assert.deepEqual(errors(fresh), ["Couldn't read the computer's favourites: this computer's favourites do not read, so they are left as they are: not a favourites file"]);
+});
+
+test('another machine’s favourites stay on the phone', async () => {
+  const storage = memory({ [KEY]: JSON.stringify({ v: 1, favourites: ['D:/work'], opened: [] }) });
+  const computer = { machine: 'this', folders: ['/home/me'] };
+  const p = await machines({ storage, computer });
+  assert.deepEqual(rows(p, 'Favourites'), ['work · D:/work']);
+  await p.tap(folderArea(p).find((e) => e.className === 'where-row').find((e) => e.className === 'star'));
+  assert.deepEqual(p.stars, []);
+  assert.deepEqual(JSON.parse(storage.items[KEY]).favourites, ['D:/work', 'C:/Users/x']);
+  assert.deepEqual(computer.folders, ['/home/me']);
+  assert.deepEqual(errors(p), []);
 });

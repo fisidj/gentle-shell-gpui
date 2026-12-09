@@ -95,6 +95,7 @@ const state = {
   openShown: false, // the Open group, folded until asked
   latest: new Map(), // `${machine}\n${session}` -> {lead, code} seen in its records
   workspaces: null, // the desktop's workspaces last read (`desktopWorkspaces`)
+  favourites: null, // the host computer's Favourites last read (`computerFavourites`)
 };
 
 const key = (machine, session) => `${machine}\n${session}`;
@@ -252,7 +253,7 @@ async function request(url, body) {
     const refusal = data?.error && typeof data.error === 'object' ? data.error : null;
     const answered = () => t('request.answered', { host: hostName(), status: `${response.status} ${response.statusText}`.trim() });
     if (refusal) throw Object.assign(new Error(refusal.message || refusal.code || answered()), { code: refusal.code });
-    throw new Error(data?.error || data?.message || answered());
+    throw Object.assign(new Error(data?.error || data?.message || answered()), { status: response.status });
   }
   return data;
 }
@@ -3605,6 +3606,14 @@ export function rememberFolder(memory, path, at) {
   return { ...memory, opened: [{ path, at }, ...memory.opened.filter((o) => !samePlace(o.path, path))].slice(0, OPENED_KEPT) };
 }
 
+// The host computer's Favourites as `api/favourites` answers them
+// (`{ machine, folders }`): the machine they belong to and its starred
+// folders, in the order starred. Null when the answer isn't that.
+export function computerFavourites(answer) {
+  if (typeof answer?.machine !== 'string' || !Array.isArray(answer.folders)) return null;
+  return { machine: answer.machine, folders: answer.folders.filter((f) => typeof f === 'string' && f !== '') };
+}
+
 // The drives a `folder` answer names to browse from (Windows hosts); none
 // from other systems and from servers before it.
 export function driveRoots(answer) {
@@ -3661,6 +3670,11 @@ function machinesScreen() {
     kept.memory = next;
     saveFolders(pick.machine, next);
   };
+  // The machine's Favourites: the host computer's own, kept on it
+  // (`api/favourites`, `state.favourites`), else the phone's.
+  let favouritesError = '';
+  const onComputer = () => state.favourites?.machine === pick.machine;
+  const favouriteList = () => (onComputer() ? state.favourites.folders : memory().favourites);
   const machineList = h('div', {});
   const folders = h('div', {});
   const startButton = h('button', { class: 'btn primary', type: 'button', onclick: start });
@@ -3681,6 +3695,61 @@ function machinesScreen() {
     pick.drives = false;
     browse('');
     draw();
+  }
+
+  // The host computer's Favourites, read again; the phone's own ones of that
+  // machine join them once and leave the phone. A host without them (404)
+  // leaves the phone's; a read that fails keeps the list last read and
+  // says why.
+  async function readFavourites() {
+    try {
+      const read = computerFavourites(await request('api/favourites'));
+      if (left || !read) return;
+      state.favourites = read;
+      await mergeFavourites(read.machine);
+    } catch (error) {
+      if (left) return;
+      if (error.status !== 404) favouritesError = t('open.favourites_unread', { error: error.message });
+    }
+    drawFolders();
+  }
+
+  async function mergeFavourites(machine) {
+    const phone = kept.machine === machine ? kept.memory : loadFolders(machine);
+    if (!phone.favourites.length) return;
+    const unmerged = [];
+    for (const path of phone.favourites) {
+      if (state.favourites.folders.some((f) => samePlace(f, path))) continue;
+      if (!(await starOnComputer(machine, path, true))) unmerged.push(path);
+    }
+    const next = { ...phone, favourites: unmerged };
+    if (kept.machine === machine) kept.memory = next;
+    saveFolders(machine, next);
+  }
+
+  // Star or unstar `path` on the host computer; whether it took it. One
+  // that fails keeps the list shown and says why.
+  async function starOnComputer(machine, path, starred) {
+    try {
+      const read = computerFavourites(await request('api/favourites', { machine, folder: path, starred }));
+      if (read) state.favourites = read;
+      return true;
+    } catch (error) {
+      favouritesError = t('open.favourite_failed', { error: error.message });
+      return false;
+    }
+  }
+
+  async function toggleFavourite(path) {
+    const was = favouriteList().some((f) => samePlace(f, path));
+    if (!onComputer()) {
+      keep(was ? unpinFolder(memory(), path) : pinFolder(memory(), path));
+      drawFolders();
+      return;
+    }
+    favouritesError = '';
+    await starOnComputer(pick.machine, path, !was);
+    if (!left) drawFolders();
   }
 
   async function browse(path) {
@@ -3809,15 +3878,11 @@ function machinesScreen() {
     // Up from a drive's root shows the drives, and so does Up from a drive
     // picked there that could not be read.
     const toDrives = !parent && ((Boolean(pick.path) && pick.roots.some((root) => samePlace(root, pick.path))) || (pick.drives && Boolean(pick.error)));
-    const favourites = memory().favourites;
+    const favourites = favouriteList();
     const pinned = (path) => favourites.some((f) => samePlace(f, path));
     const star = (path, rowKey) => h('button', {
       class: 'star', type: 'button', 'aria-pressed': String(pinned(path)), 'aria-label': t('open.favourite', { name: basename(path) }), 'data-key': `${rowKey}*`,
-      onclick: () => {
-        const was = memory().favourites.some((f) => samePlace(f, path));
-        keep(was ? unpinFolder(memory(), path) : pinFolder(memory(), path));
-        drawFolders();
-      },
+      onclick: () => toggleFavourite(path),
     }, icon('star'));
     // A text that loses its middle, not its end, when it is too long.
     const middle = (cls, text, end) => {
@@ -3843,6 +3908,7 @@ function machinesScreen() {
       children.push(h('h2', { class: 'label eyebrow', id: 'favourites' }, t('open.favourites')),
         h('ul', { class: 'opts', 'aria-labelledby': 'favourites' }, favourites.map((path) => place(path, `v-${path}`, () => openIn(path)))));
     }
+    if (favouritesError) children.push(h('p', { class: 'err', role: 'alert' }, favouritesError));
     if (pick.roots.length) {
       children.push(h('h2', { class: 'label eyebrow', id: 'drives' }, t('open.this_computer')),
         h('div', { class: 'drives', role: 'group', 'aria-labelledby': 'drives' }, pick.roots.map((root) => h('button', {
@@ -3894,6 +3960,7 @@ function machinesScreen() {
     drawFoot();
   }
   draw();
+  readFavourites();
   return {
     machines: draw,
     leave() {

@@ -28,6 +28,7 @@
 //! ```
 
 mod bridge;
+mod favourites;
 mod git;
 mod host;
 mod hub;

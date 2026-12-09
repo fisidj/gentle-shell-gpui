@@ -57,6 +57,31 @@ impl Workspace {
         .detach();
     }
 
+    /// Read Favourites again, off the UI thread, when the window comes back
+    /// to the front: this machine's server writes the same file for the
+    /// phone. One that doesn't read keeps the list shown.
+    pub(in crate::features::workspace) fn refresh_favourites(&mut self, cx: &mut Context<Self>) {
+        let read = cx
+            .background_executor()
+            .spawn(async { crate::features::workspaces::favourites::reload() });
+        cx.spawn(async move |this, cx| {
+            let Some(favourites) = read.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.places.favourites == favourites {
+                    return;
+                }
+                this.places.favourites = favourites.clone();
+                if let Some((Overlay::Explorer(view), _)) = &this.overlay {
+                    view.update(cx, |view, cx| view.set_favourites(favourites, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The recent folders no workspace is open at, most recent first.
     /// Compared as text (no disk access while drawing): a folder gone
     /// since still lists, and the explorer says so when opened.

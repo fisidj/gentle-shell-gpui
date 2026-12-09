@@ -37,6 +37,23 @@ pub(super) fn load_from(path: &Path) -> Vec<String> {
     })
 }
 
+/// The starred folders read again (this machine's server also writes them,
+/// for the phone); none when they don't read.
+pub fn reload() -> Option<Vec<String>> {
+    file_path().and_then(|path| reload_from(&path))
+}
+
+/// The starred folders in `path`, none when there is no file; `None` when it
+/// can't be read or isn't a Favourites list this build reads, so the list
+/// shown stays (unlike [`load_from`], nothing is logged or copied aside).
+pub(super) fn reload_from(path: &Path) -> Option<Vec<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => favourite_folders::parse(&text, super::IGNORE_CASE).ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+        Err(_) => None,
+    }
+}
+
 pub fn save(folders: &[String]) -> std::io::Result<()> {
     match file_path() {
         Some(path) => save_to(&path, folders),
@@ -57,7 +74,7 @@ pub(super) fn save_to(path: &Path, folders: &[String]) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{load_from, save_to};
+    use super::{load_from, reload_from, save_to};
 
     /// A temporary folder, removed when dropped.
     struct Temp(std::path::PathBuf);
@@ -125,5 +142,30 @@ mod tests {
         let blocked = dir.0.join("blocked.json");
         std::fs::create_dir_all(&blocked).unwrap();
         assert!(load_from(&blocked).is_empty());
+    }
+
+    /// S15: read again when the window comes back to the front, so a star
+    /// from the phone (this machine's server writes the same file) shows;
+    /// a file that doesn't read keeps the list shown and copies nothing.
+    #[test]
+    fn reading_again_sees_the_other_writer_and_keeps_the_list_when_it_does_not_read() {
+        let dir = temp("reload");
+        let path = dir.0.join("favourite-folders.json");
+        assert_eq!(reload_from(&path), Some(Vec::new()));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        std::fs::write(&path, r#"{"v":1,"folders":["/a","/phone"]}"#).unwrap();
+        assert_eq!(
+            reload_from(&path),
+            Some(vec!["/a".to_string(), "/phone".to_string()])
+        );
+        for text in ["{ half", r#"{"v":2,"folders":[]}"#] {
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(reload_from(&path), None, "{text}");
+        }
+        let names: Vec<_> = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["favourite-folders.json"]);
     }
 }

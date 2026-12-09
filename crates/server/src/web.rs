@@ -26,6 +26,10 @@
 //! - `GET /api/workspaces`: `{machine, workspaces: [{name, root, icon?,
 //!   color}]}`, this computer's desktop workspaces (`workspaces.rs`) for
 //!   the sessions of `machine`, this one ([`crate::hub::THIS`]).
+//! - `GET /api/favourites`: `{machine, folders}`, this computer's
+//!   Favourites (`favourites.rs`), or `{error}` (409) when they don't read.
+//! - `POST /api/favourites` `{machine: "this", folder, starred}`: one
+//!   folder starred or unstarred there; the list as `GET` answers it.
 //!
 //! Who gets in ([`admit`]): only connections from this machine, naming it
 //! (`127.0.0.1`, `localhost`, `::1`) or its own MagicDNS name as the host,
@@ -287,6 +291,7 @@ impl Bound {
             machine: Mutex::default(),
             push,
             workspaces: crate::workspaces::file(),
+            favourites: crate::favourites::file(),
         });
         let open = Arc::new(AtomicUsize::new(0));
         let mut running = Running {
@@ -368,6 +373,8 @@ struct Auth {
     push: Option<Arc<crate::push::Sender>>,
     /// This computer's desktop `workspaces.json` (`workspaces.rs`).
     workspaces: Option<std::path::PathBuf>,
+    /// This computer's desktop `favourite-folders.json` (`favourites.rs`).
+    favourites: Option<std::path::PathBuf>,
 }
 
 /// This machine as Tailscale says it.
@@ -800,6 +807,8 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         ("GET", "/api/file") => read_file(hub, &request),
         ("GET", "/api/git") => git(hub, &request),
         ("GET", "/api/workspaces") => Ok(workspaces(auth)),
+        ("GET", "/api/favourites") => favourites(auth),
+        ("POST", "/api/favourites") => star(auth, &request),
         ("POST", "/api/open") => open(hub, &request),
         ("POST", "/api/desktop") => desktop(hub, &request),
         ("POST", "/api/approve") => approve(hub, &request),
@@ -808,9 +817,8 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         ("POST", "/api/close") => close(hub, &request),
         (_, "/api/events" | "/api/session" | "/api/browse" | "/api/file" | "/api/git")
         | (_, "/api/command" | "/api/answer" | "/api/open" | "/api/desktop")
-        | (_, "/api/approve" | "/api/push" | "/api/close" | "/api/workspaces") => {
-            Err((405, "that method is not served there".into()))
-        }
+        | (_, "/api/approve" | "/api/push" | "/api/close" | "/api/workspaces")
+        | (_, "/api/favourites") => Err((405, "that method is not served there".into())),
         (_, path) if path.starts_with("/api/") => Err((404, "no such API".into())),
         ("GET", path) => {
             let _ = match FILES.iter().find(|(served, _, _)| *served == path) {
@@ -1188,6 +1196,35 @@ fn workspaces(auth: &Auth) -> Value {
     json!({"machine": crate::hub::THIS, "workspaces": workspaces})
 }
 
+/// This computer's `favourite-folders.json`, when it has a home folder.
+fn favourites_file(auth: &Auth) -> Result<&Path, (u16, String)> {
+    auth.favourites
+        .as_deref()
+        .ok_or((404, "this computer has no favourites folder".to_string()))
+}
+
+/// `GET /api/favourites`: this computer's Favourites, read again now, for
+/// the machine the phone knows as this one; why not, when they don't read.
+fn favourites(auth: &Auth) -> Answer {
+    let folders = crate::favourites::read(favourites_file(auth)?).map_err(|why| (409, why))?;
+    Ok(json!({"machine": crate::hub::THIS, "folders": folders}))
+}
+
+/// `POST /api/favourites` `{machine: "this", folder, starred}`: star or
+/// unstar one folder of this computer; the list now, as `GET` answers it.
+fn star(auth: &Auth, request: &Request) -> Answer {
+    let body = body(request)?;
+    if text(&body, "machine")? != crate::hub::THIS {
+        return Err((400, "favourites are kept for this computer only".into()));
+    }
+    let folder = text(&body, "folder")?;
+    let starred = body["starred"]
+        .as_bool()
+        .ok_or((400, "starred must be true or false".to_string()))?;
+    let folders = crate::favourites::star(favourites_file(auth)?, folder, starred)?;
+    Ok(json!({"machine": crate::hub::THIS, "folders": folders}))
+}
+
 fn open(hub: &Hub, request: &Request) -> Answer {
     let body = body(request)?;
     match hub.open(text(&body, "machine")?, text(&body, "cwd")?) {
@@ -1341,10 +1378,12 @@ fn send(
         404 => "Not Found",
         405 => "Method Not Allowed",
         408 => "Request Timeout",
+        409 => "Conflict",
         411 => "Length Required",
         413 => "Payload Too Large",
         415 => "Unsupported Media Type",
         431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
         _ => "Bad Gateway",
     };
     let cache = if no_store {
@@ -1441,6 +1480,7 @@ mod tests {
             machine: Mutex::default(),
             push: None,
             workspaces: None,
+            favourites: None,
         };
         let start = Instant::now();
         let reads = std::cell::Cell::new(0);
@@ -1600,6 +1640,7 @@ mod tests {
             machine: Mutex::new(Some((Instant::now(), machine("me@example.com").unwrap()))),
             push: None,
             workspaces: Some(file.clone()),
+            favourites: None,
         };
         let get = |target: &str, login: Option<&str>| {
             let login = login
@@ -1651,6 +1692,324 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A scratch app folder with this computer's `favourite-folders.json`
+    /// (not made yet) and the folders `a` and `b` to star, served to the
+    /// owner `me@example.com`; removed when dropped.
+    struct Starring {
+        dir: std::path::PathBuf,
+        hub: Arc<Hub>,
+        auth: Auth,
+    }
+
+    impl Starring {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("gss-web-favourites-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            for folder in ["app", "a", "b"] {
+                std::fs::create_dir_all(dir.join(folder)).unwrap();
+            }
+            let hub = Hub::start(
+                crate::paths::Paths::in_dir(&dir.join("state")),
+                "test".into(),
+                &[],
+            );
+            let auth = Auth {
+                local: false,
+                prefix: "secret".into(),
+                machine: Mutex::new(Some((Instant::now(), machine("me@example.com").unwrap()))),
+                push: None,
+                workspaces: None,
+                favourites: Some(dir.join("app").join("favourite-folders.json")),
+            };
+            Self { dir, hub, auth }
+        }
+
+        fn file(&self) -> std::path::PathBuf {
+            self.dir.join("app").join("favourite-folders.json")
+        }
+
+        /// A folder of the scratch, as the phone names it.
+        fn folder(&self, name: &str) -> String {
+            self.dir.join(name).to_string_lossy().into_owned()
+        }
+
+        /// What the file holds now; none when it is missing.
+        fn saved(&self) -> Option<Vec<u8>> {
+            std::fs::read(self.file()).ok()
+        }
+
+        /// The names in the app folder: nothing left beside the file.
+        fn beside(&self) -> Vec<String> {
+            std::fs::read_dir(self.dir.join("app"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        }
+
+        fn get(&self, login: Option<&str>) -> (u16, Value) {
+            let login = login
+                .map(|login| format!("Tailscale-User-Login: {login}\r\n"))
+                .unwrap_or_default();
+            served(
+                &self.hub,
+                &self.auth,
+                &format!(
+                    "GET /secret/api/favourites HTTP/1.1\r\nHost: box.tail1.ts.net\r\n{login}\r\n"
+                ),
+            )
+        }
+
+        /// `POST /api/favourites` with `body`, its headers past `Host` as
+        /// `head` says.
+        fn post_as(&self, head: &str, body: &str) -> (u16, Value) {
+            served(
+                &self.hub,
+                &self.auth,
+                &format!(
+                    "POST /secret/api/favourites HTTP/1.1\r\nHost: box.tail1.ts.net\r\n{head}\
+                     Content-Length: {}\r\n\r\n{body}",
+                    body.len()
+                ),
+            )
+        }
+
+        /// The owner's star on `folder` (`starred`: on or off).
+        fn star(&self, folder: &str, starred: bool) -> (u16, Value) {
+            self.post(&json!({"machine": "this", "folder": folder, "starred": starred}))
+        }
+
+        fn post(&self, body: &Value) -> (u16, Value) {
+            self.post_as(
+                "Tailscale-User-Login: me@example.com\r\nContent-Type: application/json\r\n",
+                &body.to_string(),
+            )
+        }
+    }
+
+    impl Drop for Starring {
+        fn drop(&mut self) {
+            self.hub.stop();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// S15: one Favourites list for the computer and the phone, kept in the
+    /// desktop's own file, read and changed by this machine's owner alone.
+    #[test]
+    fn favourites_are_read_and_starred_by_this_machines_owner_only() {
+        let s = Starring::new("owner");
+        let (a, b) = (s.folder("a"), s.folder("b"));
+        let star = json!({"machine": "this", "folder": a, "starred": true}).to_string();
+
+        // Refused as every other route refuses it, reading or writing.
+        for login in [None, Some("you@example.com")] {
+            let refused = s.get(login);
+            assert_eq!(refused.0, 403, "{login:?}");
+            assert_eq!(
+                refused,
+                get_as(&s.hub, &s.auth, "/api/browse?machine=this", login),
+                "{login:?}"
+            );
+            let head = login
+                .map(|login| format!("Tailscale-User-Login: {login}\r\n"))
+                .unwrap_or_default();
+            let posted = s.post_as(&format!("{head}Content-Type: application/json\r\n"), &star);
+            assert_eq!(posted, refused, "{login:?}");
+        }
+        // A page of another site, or a body that isn't JSON: refused too.
+        let owner = "Tailscale-User-Login: me@example.com\r\n";
+        let json = "Content-Type: application/json\r\n";
+        assert_eq!(
+            s.post_as(
+                &format!("{owner}{json}Sec-Fetch-Site: cross-site\r\n"),
+                &star
+            )
+            .0,
+            403
+        );
+        assert_eq!(
+            s.post_as(
+                &format!("{owner}{json}Origin: https://evil.example\r\n"),
+                &star
+            )
+            .0,
+            403
+        );
+        assert_eq!(
+            s.post_as(&format!("{owner}Content-Type: text/plain\r\n"), &star)
+                .0,
+            415
+        );
+        assert_eq!(s.saved(), None, "nothing was written");
+
+        // The owner: none yet, then each star changes one folder.
+        let owner = Some("me@example.com");
+        assert_eq!(
+            s.get(owner),
+            (200, json!({"machine": "this", "folders": []}))
+        );
+        let listed = |folders: &[&str]| (200, json!({"machine": "this", "folders": folders}));
+        assert_eq!(s.star(&a, true), listed(&[&a]));
+        assert_eq!(s.star(&b, true), listed(&[&a, &b]));
+        assert_eq!(s.get(owner), listed(&[&a, &b]));
+        // The desktop's own file, as the app writes and reads it.
+        let text = String::from_utf8(s.saved().unwrap()).unwrap();
+        assert_eq!(
+            text,
+            gentle_core::favourite_folders::serialize(&[a.clone(), b.clone()])
+        );
+        // Starring a starred folder changes nothing; unstarring it however
+        // it is spelled removes it.
+        assert_eq!(s.star(&a, true), listed(&[&a, &b]));
+        let spelled = format!("{a}{}", std::path::MAIN_SEPARATOR);
+        assert_eq!(s.star(&spelled, false), listed(&[&b]));
+        assert_eq!(s.star(&a, false), listed(&[&b]));
+        // A starred folder that is gone since can still be unstarred.
+        std::fs::remove_dir(&b).unwrap();
+        assert_eq!(s.star(&b, false), listed(&[]));
+        assert_eq!(s.get(owner), listed(&[]));
+        // Read again on each request: a star on the desktop shows next time.
+        std::fs::write(
+            s.file(),
+            gentle_core::favourite_folders::serialize(std::slice::from_ref(&a)),
+        )
+        .unwrap();
+        assert_eq!(s.get(owner), listed(&[&a]));
+        assert_eq!(s.beside(), ["favourite-folders.json"]);
+
+        // Only GET and POST are served there.
+        let put = served(
+            &s.hub,
+            &s.auth,
+            "PUT /secret/api/favourites HTTP/1.1\r\nHost: box.tail1.ts.net\r\n\
+             Tailscale-User-Login: me@example.com\r\nContent-Type: application/json\r\n\
+             Content-Length: 0\r\n\r\n",
+        );
+        assert_eq!(put.0, 405);
+    }
+
+    /// Every change that isn't one folder of this machine, by its absolute
+    /// path, is refused before the file is touched.
+    #[test]
+    fn a_star_that_is_not_one_folder_of_this_machine_leaves_the_file_as_it_was() {
+        let s = Starring::new("invalid");
+        let a = s.folder("a");
+        std::fs::write(
+            s.file(),
+            gentle_core::favourite_folders::serialize(std::slice::from_ref(&a)),
+        )
+        .unwrap();
+        let before = s.saved();
+        let a_file = s.dir.join("app").join("favourite-folders.json");
+        let long = format!("{a}{}", "x".repeat(4097 - a.len()));
+        let cases = [
+            json!({"folder": a, "starred": false}),
+            json!({"machine": "ssh://me@box", "folder": a, "starred": false}),
+            json!({"machine": 7, "folder": a, "starred": false}),
+            json!({"machine": "this", "starred": false}),
+            json!({"machine": "this", "folder": 7, "starred": false}),
+            json!({"machine": "this", "folder": a}),
+            json!({"machine": "this", "folder": a, "starred": "no"}),
+            json!({"machine": "this", "folder": "", "starred": true}),
+            json!({"machine": "this", "folder": "relative/a", "starred": true}),
+            json!({"machine": "this", "folder": format!("{a}\n"), "starred": false}),
+            json!({"machine": "this", "folder": format!("{a}\u{0}"), "starred": false}),
+            json!({"machine": "this", "folder": long, "starred": false}),
+            // Starring needs a folder that is there on this machine, never
+            // a network or device path, which isn't looked at.
+            json!({"machine": "this", "folder": s.folder("gone"), "starred": true}),
+            json!({"machine": "this", "folder": a_file, "starred": true}),
+            json!({"machine": "this", "folder": r"\\server\share", "starred": true}),
+            json!({"machine": "this", "folder": "//server/share", "starred": true}),
+        ];
+        for body in cases {
+            let (status, answer) = s.post(&body);
+            assert_eq!(status, 400, "{body}: {answer}");
+            assert!(answer["error"].is_string(), "{body}: {answer}");
+            assert_eq!(s.saved(), before, "{body}");
+        }
+        for body in ["[]", "not json", "\"x\""] {
+            assert_eq!(
+                s.post_as(
+                    "Tailscale-User-Login: me@example.com\r\nContent-Type: application/json\r\n",
+                    body
+                )
+                .0,
+                400,
+                "{body}"
+            );
+        }
+        assert_eq!(s.saved(), before);
+
+        // A full list takes no more, and says so; one can still go.
+        let full: Vec<String> = (0..gentle_core::favourite_folders::MAX)
+            .map(|n| format!("{a}{n}"))
+            .collect();
+        std::fs::write(s.file(), gentle_core::favourite_folders::serialize(&full)).unwrap();
+        let before = s.saved();
+        let (status, answer) = s.star(&s.folder("b"), true);
+        assert_eq!(status, 409, "{answer}");
+        assert_eq!(
+            answer,
+            json!({"error": "Favourites already holds 50 folders"})
+        );
+        assert_eq!(s.saved(), before);
+        assert_eq!(
+            s.star(&full[0], false).1["folders"]
+                .as_array()
+                .unwrap()
+                .len(),
+            49
+        );
+        assert_eq!(s.beside(), ["favourite-folders.json"]);
+    }
+
+    /// A file the desktop wrote that this server can't read is never
+    /// replaced: reading and starring say why and leave it as it is.
+    #[test]
+    fn a_favourites_file_that_does_not_read_is_kept_and_says_why() {
+        let s = Starring::new("unreadable");
+        let a = s.folder("a");
+        let huge = format!(
+            "{{\"v\":1,\"folders\":[],\"pad\":\"{}\"}}",
+            "x".repeat(1024 * 1024)
+        );
+        for text in ["{ not json", r#"{"v":2,"folders":["/a"]}"#, huge.as_str()] {
+            std::fs::write(s.file(), text).unwrap();
+            let (status, answer) = s.get(Some("me@example.com"));
+            assert_eq!(status, 409, "{answer}");
+            let why = answer["error"].as_str().unwrap();
+            assert!(
+                why.starts_with("this computer's favourites do not read"),
+                "{why}"
+            );
+            let (status, answer) = s.star(&a, true);
+            assert_eq!(status, 409, "{answer}");
+            assert_eq!(answer["error"].as_str(), Some(why));
+            assert_eq!(s.saved().unwrap(), text.as_bytes());
+            assert_eq!(s.beside(), ["favourite-folders.json"]);
+        }
+        // A folder where the file should be: the same.
+        std::fs::remove_file(s.file()).unwrap();
+        std::fs::create_dir(s.file()).unwrap();
+        assert_eq!(s.get(Some("me@example.com")).0, 409);
+        assert_eq!(s.star(&a, true).0, 409);
+        assert!(s.file().is_dir());
+    }
+
+    /// `GET target` as phone access serves it, from `login`.
+    fn get_as(hub: &Hub, auth: &Auth, target: &str, login: Option<&str>) -> (u16, Value) {
+        let login = login
+            .map(|login| format!("Tailscale-User-Login: {login}\r\n"))
+            .unwrap_or_default();
+        served(
+            hub,
+            auth,
+            &format!("GET /secret{target} HTTP/1.1\r\nHost: box.tail1.ts.net\r\n{login}\r\n"),
+        )
+    }
+
     #[test]
     fn a_file_is_read_behind_the_same_guard_as_browsing() {
         let dir = std::env::temp_dir().join(format!("gss-web-file-{}", std::process::id()));
@@ -1668,6 +2027,7 @@ mod tests {
             machine: Mutex::new(Some((Instant::now(), machine("me@example.com").unwrap()))),
             push: None,
             workspaces: None,
+            favourites: None,
         };
         let get = |target: &str, login: Option<&str>| {
             let login = login
@@ -1740,6 +2100,7 @@ mod tests {
             machine: Mutex::new(Some((Instant::now(), machine("me@example.com").unwrap()))),
             push: None,
             workspaces: None,
+            favourites: None,
         };
         let get = |target: &str, login: Option<&str>| {
             let login = login

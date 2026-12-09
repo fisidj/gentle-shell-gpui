@@ -441,6 +441,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         use gentle_core::favourite_folders::{MAX, Toggled, toggle};
+        // The phone may have starred one since the last read: start from the
+        // file, so this save doesn't drop it.
+        if let Some(saved) = workspaces::favourites::reload() {
+            self.places.favourites = saved;
+        }
         let favourites = &mut self.places.favourites;
         let path = folder.to_string_lossy();
         if toggle(favourites, &path, workspaces::IGNORE_CASE) == Toggled::Full {

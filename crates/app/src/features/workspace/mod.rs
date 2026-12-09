@@ -777,6 +777,8 @@ impl Workspace {
             cx.observe_window_activation(window, |this, window, cx| {
                 this.check_shell(window, cx);
                 this.refresh_drives(cx);
+                // A star from the phone lands in the same file.
+                this.refresh_favourites(cx);
             }),
         ];
         lifecycle.push(
