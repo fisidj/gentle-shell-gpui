@@ -59,9 +59,6 @@ pub const CONTEXT: &str = "GentleSession";
 /// close things and never stop the turn.
 const ESCAPE_SETTLE: std::time::Duration = std::time::Duration::from_millis(600);
 
-/// How much of the first prompt a tab shows while the session has no name.
-const TITLE_CHARS: usize = 48;
-
 /// Requests a tab makes of its window.
 pub enum SessionEvent {
     OpenProviders,
@@ -749,7 +746,10 @@ impl SessionView {
             .or_else(|| {
                 self.transcript.items.iter().find_map(|item| match item {
                     gentle_core::transcript::Item::User { text, .. } if !text.trim().is_empty() => {
-                        Some(gentle_core::text::first_line(text.trim(), TITLE_CHARS))
+                        Some(gentle_core::text::first_line(
+                            text.trim(),
+                            gentle_core::text::TITLE_CHARS,
+                        ))
                     }
                     _ => None,
                 })

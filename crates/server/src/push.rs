@@ -1,6 +1,6 @@
 //! Web Push from the host to the phones that asked for it: when a session
 //! needs its owner, stops with an error or finishes, each subscribed phone
-//! gets a notification with the session's title and its state, nothing of
+//! gets a notification with the session's folder name and its state, nothing of
 //! the conversation (the push service, Google's or Apple's, carries it).
 //!
 //! The server is its own application server (RFC 8292, VAPID): a P-256 key
@@ -304,17 +304,16 @@ pub fn states(machines: &Value) -> States {
         }
         for session in machine["sessions"].as_array().into_iter().flatten() {
             let state = session["state"].as_str().unwrap_or_default();
-            let title = session["title"]
+            // Its folder's name, never its listed title: that one comes
+            // from the conversation (its name or first prompt), and nothing
+            // of the conversation goes through a push service.
+            let title = session["cwd"]
                 .as_str()
-                .filter(|t| !t.trim().is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| {
-                    let cwd = session["cwd"].as_str().unwrap_or_default();
-                    cwd.rsplit(['/', '\\'])
-                        .find(|p| !p.is_empty())
-                        .unwrap_or("Session")
-                        .to_string()
-                });
+                .unwrap_or_default()
+                .rsplit(['/', '\\'])
+                .find(|p| !p.is_empty())
+                .unwrap_or("Session")
+                .to_string();
             out.insert(
                 (
                     id.to_string(),
@@ -540,7 +539,7 @@ mod tests {
 
     fn machines(state: &str) -> Value {
         json!([{"id": "mac", "name": "mac", "status": "connected", "sessions": [
-            {"id": "s1", "title": "", "cwd": "/Users/me/work/gentle-pi", "state": state},
+            {"id": "s1", "title": "Fix the secret token leak", "cwd": "/Users/me/work/gentle-pi", "state": state},
         ]}])
     }
 
@@ -567,7 +566,8 @@ mod tests {
             vec![],
             "first seen"
         );
-        // Its title is its folder's name when it has none; title and state only.
+        // Its folder's name, never its title, which comes from the
+        // conversation (its name or first prompt); and its state only.
         let after = at("waiting");
         let (_, title, name) = &after[&key];
         let message = message(&key, (title, name), &Change::NeedsYou, Some("q1"));

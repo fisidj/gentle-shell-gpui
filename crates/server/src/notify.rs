@@ -1,6 +1,6 @@
 //! Notification channels besides Web Push (`push.rs`): ntfy, a topic URL
 //! on ntfy.sh or a self-hosted server, with an optional access token. The
-//! same events as Web Push, with the same privacy: the session's title,
+//! same events as Web Push, with the same privacy: the session's folder name,
 //! its state and its machine, nothing of the conversation.
 //!
 //! The channels live owner-only in `<state>/notify.json`, set by this

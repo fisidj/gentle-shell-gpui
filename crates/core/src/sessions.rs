@@ -215,6 +215,60 @@ pub fn listed_title(name: Option<&str>, first_message: &str) -> String {
     crate::text::first_line(text.trim(), 120)
 }
 
+/// Where a running session's title came from, weakest first, as the
+/// desktop's tab ranks them: its folder, the title it had before a restart,
+/// its first prompt, the name its agent gave it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleSource {
+    Folder,
+    Restored,
+    Prompt,
+    Name,
+}
+
+/// Apply a running session's agent `event` to its `title`, as the desktop's
+/// tab does: the name the agent gives it (`session_info_changed`) always
+/// wins and a cleared one falls back to `folder`; a user's prompt titles it
+/// by its first line only while the folder does. Whether the title changed.
+pub fn retitle(
+    event: &serde_json::Value,
+    title: &mut String,
+    source: &mut TitleSource,
+    folder: &str,
+) -> bool {
+    let next = match event["type"].as_str() {
+        Some("session_info_changed") => match event["name"].as_str().map(str::trim) {
+            Some(name) if !name.is_empty() => {
+                *source = TitleSource::Name;
+                name.to_string()
+            }
+            _ if *source == TitleSource::Name => {
+                *source = TitleSource::Folder;
+                folder.to_string()
+            }
+            _ => return false,
+        },
+        Some("message_start")
+            if *source == TitleSource::Folder && event["message"]["role"] == "user" =>
+        {
+            let text = crate::transcript::content_text(&event["message"]["content"]);
+            let text = crate::attachments::summary(&text);
+            let text = text.trim();
+            if text.is_empty() || crate::transcript::is_agent_wake(text) {
+                return false;
+            }
+            *source = TitleSource::Prompt;
+            crate::text::first_line(text, crate::text::TITLE_CHARS)
+        }
+        _ => return false,
+    };
+    if next == *title {
+        return false;
+    }
+    *title = next;
+    true
+}
+
 /// Whether a session from Pi's own listing matches a lowercase query: by
 /// name, first message or project name (the listing carries no path).
 pub fn listed_matches(
@@ -250,9 +304,110 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        SessionSummary, file_session_id, listed_matches, listed_title, parse_iso_ms, project_name,
-        relative_time, session_dir_name,
+        SessionSummary, TitleSource, file_session_id, listed_matches, listed_title, parse_iso_ms,
+        project_name, relative_time, retitle, session_dir_name,
     };
+    use serde_json::json;
+
+    /// `retitle` over `events` from `title`/`source`, in a folder `proj`:
+    /// the title and source it ends with, and how many events changed it.
+    fn titled(
+        title: &str,
+        source: TitleSource,
+        events: &[serde_json::Value],
+    ) -> (String, TitleSource, usize) {
+        let (mut title, mut source) = (title.to_string(), source);
+        let changes = events
+            .iter()
+            .filter(|event| retitle(event, &mut title, &mut source, "proj"))
+            .count();
+        (title, source, changes)
+    }
+
+    fn named(name: &str) -> serde_json::Value {
+        json!({"type": "session_info_changed", "name": name})
+    }
+
+    fn prompt(content: serde_json::Value) -> serde_json::Value {
+        json!({"type": "message_start", "message": {"role": "user", "content": content}})
+    }
+
+    #[test]
+    fn a_session_takes_its_first_prompts_first_line_until_named() {
+        let events = [
+            prompt(json!("Fix the drawer\nwith details")),
+            prompt(json!("second")),
+        ];
+        assert_eq!(
+            titled("proj", TitleSource::Folder, &events),
+            ("Fix the drawer …".into(), TitleSource::Prompt, 1)
+        );
+        let blocks = prompt(
+            json!([{"type": "text", "text": "From blocks"}, {"type": "image", "data": "AA"}]),
+        );
+        assert_eq!(
+            titled("proj", TitleSource::Folder, &[blocks]).0,
+            "From blocks"
+        );
+        let long = "x".repeat(60);
+        assert_eq!(
+            titled("proj", TitleSource::Folder, &[prompt(json!(long))]).0,
+            format!("{}…", "x".repeat(48))
+        );
+    }
+
+    #[test]
+    fn the_agents_name_wins_over_any_title_and_clearing_it_falls_back_to_the_folder() {
+        for source in [
+            TitleSource::Folder,
+            TitleSource::Restored,
+            TitleSource::Prompt,
+        ] {
+            assert_eq!(
+                titled("before", source, &[named("Phone drawer names")]),
+                ("Phone drawer names".into(), TitleSource::Name, 1)
+            );
+        }
+        let events = [named("Named"), prompt(json!("ignored")), named("  ")];
+        assert_eq!(
+            titled("proj", TitleSource::Folder, &events),
+            ("proj".into(), TitleSource::Folder, 2)
+        );
+        let cleared = json!({"type": "session_info_changed"});
+        assert_eq!(
+            titled("Named", TitleSource::Name, &[cleared]),
+            ("proj".into(), TitleSource::Folder, 1)
+        );
+    }
+
+    #[test]
+    fn a_restored_or_prompted_title_stays_and_unrelated_messages_change_nothing() {
+        let events = [
+            prompt(json!("new prompt")),
+            json!({"type": "session_info_changed"}),
+        ];
+        assert_eq!(
+            titled("Restored", TitleSource::Restored, &events),
+            ("Restored".into(), TitleSource::Restored, 0)
+        );
+        assert_eq!(
+            titled("First", TitleSource::Prompt, &events),
+            ("First".into(), TitleSource::Prompt, 0)
+        );
+        let ignored = [
+            prompt(json!("   ")),
+            prompt(json!(
+                "[System-generated Gentle Agents notification, not written by the user] Subagent output was delivered to this session above. Review it and continue."
+            )),
+            json!({"type": "message_start", "message": {"role": "assistant", "content": "hi"}}),
+            json!({"type": "agent_start"}),
+            named("proj"),
+        ];
+        assert_eq!(
+            titled("proj", TitleSource::Folder, &ignored),
+            ("proj".into(), TitleSource::Name, 0)
+        );
+    }
 
     /// A session whose only content is its first message.
     fn session(first_message: Option<&str>) -> SessionSummary {

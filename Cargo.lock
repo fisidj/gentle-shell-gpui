@@ -2458,6 +2458,7 @@ dependencies = [
  "async-channel",
  "base64 0.22.1",
  "dunce",
+ "gentle-core",
  "httparse",
  "pi-rpc",
  "ring",

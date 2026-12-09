@@ -36,6 +36,7 @@ use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
+use gentle_core::sessions::{TitleSource, retitle};
 use pi_rpc::remote::relay::{self as wire, Activity, DeviceMessage, Launch, SessionInfo};
 use pi_rpc::remote::{Connection, Stream, plain};
 use pi_rpc::{Incoming, PiProcess, UiAnswer, UiRequest};
@@ -387,6 +388,8 @@ struct State {
 struct Session {
     id: String,
     title: String,
+    /// Where `title` came from; see [`gentle_core::sessions::retitle`].
+    title_source: TitleSource,
     cwd: PathBuf,
     process: Arc<PiProcess>,
     /// Bumped each time the agent is replaced (`restart`), so the follower
@@ -1554,10 +1557,7 @@ impl Server {
         resume: Option<String>,
     ) -> Result<String, String> {
         let cwd = folder(cwd)?;
-        let title = cwd
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| cwd.display().to_string());
+        let title = folder_title(&cwd);
         let id = saved::new_id();
         eprintln!("session {id}: started in {}", cwd.display());
         self.start(Start {
@@ -1612,9 +1612,17 @@ impl Server {
                 process.shutdown(STOP_GRACE);
                 return Err("the server is stopping".into());
             }
+            // A title saved unlike its folder is one the conversation gave
+            // it before the restart: it stays until the agent names it.
+            let title_source = if start.title == folder_title(&start.cwd) {
+                TitleSource::Folder
+            } else {
+                TitleSource::Restored
+            };
             state.sessions.push(Session {
                 id: id.clone(),
                 title: start.title,
+                title_source,
                 cwd: start.cwd,
                 process,
                 generation: 0,
@@ -1766,6 +1774,19 @@ impl Server {
                 Incoming::Event(event) => {
                     let mut state = self.state.lock().unwrap();
                     if let Some(session) = state.live(id, generation) {
+                        // Its name or first prompt: what the desktop's tab
+                        // calls it, so the list says the same.
+                        let folder = folder_title(&session.cwd);
+                        if retitle(
+                            &event,
+                            &mut session.title,
+                            &mut session.title_source,
+                            &folder,
+                        ) {
+                            state.persist(&self.saved_path());
+                            state.announce();
+                            continue;
+                        }
                         match event["type"].as_str() {
                             Some("agent_start") => {
                                 session.running = true;
@@ -1987,6 +2008,14 @@ impl Server {
             End::Detached => {}
         }
     }
+}
+
+/// What a session in `cwd` is called until its conversation says more: the
+/// folder's name, or the whole path for a root.
+fn folder_title(cwd: &std::path::Path) -> String {
+    cwd.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| cwd.display().to_string())
 }
 
 /// `cwd` as typed, `~` expanded, if it is a folder.

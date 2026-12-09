@@ -1,5 +1,8 @@
 //! One-line text for summaries, titles and chips.
 
+/// How much of the first prompt a session's title shows while it has no name.
+pub const TITLE_CHARS: usize = 48;
+
 /// The first line of `text`, cut to `max_chars` with `…` when it is longer
 /// or when more lines follow.
 pub fn first_line(text: &str, max_chars: usize) -> String {
