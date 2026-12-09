@@ -93,12 +93,13 @@ export class ServerRefusal {
 // answers `host.stats` for the session's stats when set, runs `host.model`, answers `host.binding` for the session's profile, and
 // `host.permission` and `host.review` for its modes (refused as
 // `unsupported_method`, as by a Gentle Shell too old for them, while either
-// is not set). Its subagents are `host.agents`, their threads `host.threads`
-// by id, and the agents defined `host.definitions` (refused the same way
-// while not set). The project's conversations are `host.sessions`, an answer
-// or a function of the `list_sessions` params that gives one, and a switch
-// answers `host.switched` (each refused the same way while not set). The
-// mode changes answer `host.setPermission`, `host.setReview`,
+// is not set). Its subagents are `host.agents`, its background processes
+// `host.jobs`, the subagents' threads `host.threads` by id, and the agents
+// defined `host.definitions` (refused the same way while not set). The
+// project's conversations are `host.sessions`, an answer or a function of
+// the `list_sessions` params that gives one, and a switch answers
+// `host.switched` (each refused the same way while not set). The mode
+// changes answer `host.setPermission`, `host.setReview`,
 // `host.setBackground` and `host.cleared` (`clear_profile_binding`), the
 // background policy reads `host.background`, and a profile applied answers
 // `host.applied`: each an answer or a function of the params that gives one,
@@ -146,7 +147,7 @@ export function page(host) {
   });
   const dispatch = (on, type, event) => { for (const fn of [...(listeners[on][type] || [])]) fn(event); };
   const document = {
-    title: 'Gentle Shell', activeElement: null, documentElement: root,
+    title: 'Gentle Shell', activeElement: null, documentElement: root, visibilityState: 'visible',
     getElementById: (id) => (id === 'screen' ? screen : id === 'banner' ? app.children[1] : null),
     querySelector: (selector) => (selector === '.app' ? app : null),
     get layout() { return host.layout; },
@@ -208,9 +209,10 @@ export function page(host) {
     return el;
   };
   const frames = [];
-  // The waits the screen set, by id, and the time `Date.now()` reads while
-  // `clock.now` is set.
+  // The waits the screen set, by id, its repeating ones, and the time
+  // `Date.now()` reads while `clock.now` is set.
   const timers = new Map();
+  const intervals = new Map();
   let timerId = 0;
   const copied = [];
   const clock = { now: null };
@@ -225,7 +227,8 @@ export function page(host) {
     copyText: async (text) => { copied.push(text); return !host.copyFails; }, COPIED_MS,
     eventMessage: () => '', kindName: () => '', diffBlock: () => new FakeElement('div'),
     document, requestAnimationFrame: (f) => frames.push(f), cancelAnimationFrame() {}, ResizeObserver: class { observe() {} disconnect() {} },
-    setInterval: () => 1, clearInterval() {},
+    setInterval: (fn, ms) => { intervals.set(++timerId, { fn, ms }); return timerId; },
+    clearInterval: (id) => { intervals.delete(id); },
     setTimeout: (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; },
     clearTimeout: (id) => { timers.delete(id); },
     Date: FakeDate,
@@ -302,7 +305,7 @@ export function page(host) {
     const line = (answer) => reply(200, { schema: 'gentle-shell.desktop-rpc/v1', kind: 'response', requestId: `web-desktop-${sent.length}`, ...answer });
     const of = (answer) => (typeof answer === 'function' ? answer(body.params) : answer);
     const answers = {
-      list_subagents: { agents: host.agents || [] }, list_jobs: { jobs: [] }, get_changes: { files: [], roots: [] },
+      list_subagents: { agents: host.agents || [] }, list_jobs: { jobs: host.jobs || [] }, get_changes: { files: [], roots: [] },
       get_config: { value: { active: 'Clau-Normal', profiles: { 'Clau-Normal': {}, 'Clau-Experto': {} } } },
       get_profile_binding: host.binding,
       get_permission_mode: host.permission,
@@ -412,9 +415,14 @@ export function page(host) {
     for (const [id, timer] of [...timers]) if (timer.ms === ms) { timers.delete(id); timer.fn(); }
     await settle();
   };
+  // Run once each repeating wait of `ms` the screen set: one period passes.
+  const interval = async (ms) => {
+    for (const timer of [...intervals.values()]) if (timer.ms === ms) timer.fn();
+    await settle();
+  };
   return {
     document, view, screen, settle, chip, open, sheet, row, errors, asked, sent, run, button, tap, defined,
-    context, commands, ran, gets, timers, clock, field, type, pick, send, seen, wait, reopens, copied,
+    context, commands, ran, gets, timers, clock, field, type, pick, send, seen, wait, interval, reopens, copied,
     snapshot: (snap) => handlers.snapshot(snap),
     record: (r) => handlers.record(r),
     ended: (data) => handlers.ended(data),

@@ -2154,3 +2154,200 @@ test('as before, typing grows the field to its text and Ctrl or ⌘ with Enter s
   fire(p.field(), 'keydown', { key: 'Enter', metaKey: true });
   assert.deepEqual(p.commands.map((x) => x.command), [{ type: 'prompt', message: 'Fix the bug' }]);
 });
+
+// P27: what runs on its own, the session's subagents and background
+// processes, shows in the conversation while any runs, as on the desktop:
+// counted by the session feed's activity section as it pushes it, else by
+// the lists the phone reads.
+const feedWork = (agents, jobs, phaseLabel = null) => ({
+  type: 'extension_ui_request', id: 'w1', method: 'setWidget', widgetKey: 'gentle-desktop-rpc',
+  widgetLines: [JSON.stringify({ schema: 'gentle-shell.desktop-rpc/v1', kind: 'event', seq: 5, event: 'session_snapshot', data: { sections: { activity: { state: 'working', streaming: true, phase: null, phaseLabel, blockedLabel: null, agents, jobs, label: 'Working' } } } })],
+});
+// A list the feed pushes (`agents_update`, `jobs_update`), as the desktop gets it.
+const feedList = (event, data) => ({
+  type: 'extension_ui_request', id: 'w2', method: 'setWidget', widgetKey: 'gentle-desktop-rpc',
+  widgetLines: [JSON.stringify({ schema: 'gentle-shell.desktop-rpc/v1', kind: 'event', seq: 6, event, data })],
+});
+// A background process, as `list_jobs` answers it.
+const job = (id, status) => ({ id, kind: 'background', label: 'npm run dev', status, startedAt: 1_000_000, endedAt: status === 'running' ? null : 1_000_500, exitCode: status === 'running' ? null : 0 });
+const RUNNING = { ...AGENTS[0], id: 'a3' };
+// What the reader sees of the work running: where it shows (`working`,
+// beside the phase; `idle`, on a line of its own), what it says, and what
+// it draws (an icon as `[name]`); '' while nothing shows.
+function work(p) {
+  const button = p.screen.find((e) => e.tag === 'button' && /^work\b/.test(e.className));
+  if (!button) return '';
+  for (let n = button; n; n = n.parent) if (n.hidden) return '';
+  const look = (el) => (el instanceof FakeElement ? (el.tag === 'svg' ? `[${el.attrs['data-icon']}]` : el.children.map(look).join('')) : el.textContent);
+  return `${button.closest('.thinking') ? 'working' : 'idle'}: ${button.attrs['aria-label']} = ${look(button)}`;
+}
+const workButton = (p) => p.screen.find((e) => e.tag === 'button' && /^work\b/.test(e.className));
+
+test('while subagents or background processes run, the working line counts them beside the phase as the feed pushes them, and shows nothing once none runs', async () => {
+  const p = page({ model: MODELS.mythos, binding: INHERITED });
+  p.clock.now = 1_000_000;
+  p.snapshot(WORKING);
+  await p.settle();
+  const trace = [];
+  const step = async (r, note) => {
+    if (r) p.record(r);
+    await p.settle();
+    trace.push([note, workingLine(p), work(p)]);
+  };
+  await step(null, 'open');
+  await step(feedWork(2, 1, 'exploring…'), 'pushed');
+  await step(feedWork(1, 0, 'exploring…'), 'one left');
+  await step(feedWork(1, 0), 'no label');
+  await step(feedWork(0, 0, 'checking…'), 'none');
+  assert.deepEqual(trace, [
+    ['open', '0s Thinking…', ''],
+    ['pushed', '0s exploring…', 'working: 2 subagents · 1 process = [agents]2[jobs]1'],
+    ['one left', '0s exploring…', 'working: 1 subagent = [agents]1'],
+    ['no label', '0s Thinking…', 'working: 1 subagent = [agents]1'],
+    ['none', '0s checking…', ''],
+  ]);
+  // The counts draw nothing in the transcript, and the composer stays as it was.
+  assert.deepEqual(p.seen().transcript, SAID);
+  assert.equal(p.seen().stop, 'open');
+});
+
+test('with the agent idle, what still runs shows on a line of its own above the composer, counted from the lists when no feed pushes; a tap opens the sheet of the kind with more running', async () => {
+  const p = page({ model: MODELS.mythos, binding: INHERITED, agents: AGENTS, jobs: [job('j1', 'running'), job('j2', 'running'), job('j3', 'exited')] });
+  p.snapshot({ state: { model: MODELS.opus }, messages: HISTORY });
+  await p.settle();
+  assert.equal(work(p), 'idle: 1 subagent · 2 processes = [agents]1 subagent · [jobs]2 processes');
+  assert.deepEqual(p.seen(), IDLE, 'no working line, the composer as it was');
+  // Its line sits in the panel above the composer.
+  const panel = p.screen.find((e) => e.tag === 'main' && e.className === 'panel');
+  const at = (el) => panel.children.findIndex((child) => child.contains(el));
+  assert.ok(at(workButton(p)) >= 0 && at(workButton(p)) < at(panel.find((e) => e.tag === 'form')), 'above the composer');
+  await p.tap(workButton(p));
+  assert.ok(p.sheet('Background processes'), 'more processes run: their sheet');
+
+  // In Spanish, more subagents running: theirs; and while the agent works,
+  // beside the phase, still from the lists.
+  const es = page({ language: 'es', model: MODELS.mythos, binding: INHERITED, agents: [...AGENTS, RUNNING], jobs: [job('j1', 'running')] });
+  es.clock.now = 1_000_000;
+  es.snapshot({ state: { model: MODELS.opus }, messages: HISTORY });
+  await es.settle();
+  assert.equal(work(es), 'idle: 2 subagentes · 1 proceso = [agents]2 subagentes · [jobs]1 proceso');
+  await es.tap(workButton(es));
+  assert.ok(es.sheet('Subagentes'));
+  const working = page({ model: MODELS.mythos, binding: INHERITED, agents: AGENTS });
+  working.clock.now = 1_000_000;
+  working.snapshot(WORKING);
+  await working.settle();
+  assert.equal(work(working), 'working: 1 subagent = [agents]1');
+  // A session that ended runs nothing more: no count is left behind.
+  working.ended({ reason: 'closed' });
+  await working.settle();
+  assert.equal(work(working), '');
+});
+
+test('the lists the feed pushes (agents_update, jobs_update) replace those the chips and the count show, with no read; one that is no list changes nothing', async () => {
+  const p = page({ model: MODELS.mythos, binding: INHERITED });
+  p.clock.now = 1_000_000;
+  p.snapshot(WORKING);
+  await p.settle();
+  const reads = p.asked.length;
+  const trace = [];
+  const step = async (r, note) => {
+    p.record(r);
+    await p.settle();
+    trace.push([note, p.chip('Subagents'), p.chip('Background processes'), work(p)]);
+  };
+  await step(feedList('agents_update', { agents: AGENTS }), 'agents');
+  await step(feedList('jobs_update', { jobs: [job('j1', 'running')] }), 'jobs');
+  await step(feedList('jobs_update', { jobs: [job('j1', 'exited')] }), 'job ended');
+  await step(feedList('agents_update', { agents: 'none' }), 'no list');
+  await step(feedList('agents_update', { agents: [AGENTS[1]] }), 'agent done');
+  assert.deepEqual(trace, [
+    ['agents', '1', '0', 'working: 1 subagent = [agents]1'],
+    ['jobs', '1', '1', 'working: 1 subagent · 1 process = [agents]1[jobs]1'],
+    ['job ended', '1', '1', 'working: 1 subagent = [agents]1'],
+    ['no list', '1', '1', 'working: 1 subagent = [agents]1'],
+    ['agent done', '1', '1', ''],
+  ]);
+  assert.equal(p.asked.length, reads, 'nothing read');
+  assert.deepEqual(p.seen().transcript, SAID);
+});
+
+test('the lists are read again when a subagent or background process starts or ends, and when the session says one finished; as before, when a shell command ends', async () => {
+  const p = page({ model: MODELS.mythos, binding: INHERITED });
+  p.clock.now = 1_000_000;
+  p.snapshot(WORKING);
+  await p.settle();
+  const reads = () => [p.asked.filter((m) => m === 'list_subagents').length, p.asked.filter((m) => m === 'list_jobs').length];
+  const custom = (customType) => ({ type: 'message_end', message: { role: 'custom', customType, content: 'done', display: true, details: null } });
+  const trace = [];
+  const step = async (r, note) => {
+    const [agents, jobs] = reads();
+    p.record(r);
+    await p.settle();
+    const [agentsNow, jobsNow] = reads();
+    trace.push([note, agentsNow - agents, jobsNow - jobs]);
+  };
+  await step({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'subagent_run', args: { agent: 'explore', task: 'Map it' } }, 'subagent starts');
+  await step({ type: 'tool_execution_end', toolCallId: 't1', toolName: 'subagent_run', result: { content: [] } }, 'subagent ends');
+  await step({ type: 'tool_execution_start', toolCallId: 't2', toolName: 'bash_background', args: { command: 'npm run dev' } }, 'process starts');
+  await step({ type: 'tool_execution_end', toolCallId: 't2', toolName: 'bash_background', result: { content: [] } }, 'process started');
+  await step({ type: 'tool_execution_start', toolCallId: 't3', toolName: 'monitor', args: { command: 'tail -f log' } }, 'monitor starts');
+  await step({ type: 'tool_execution_end', toolCallId: 't3', toolName: 'monitor', result: { content: [] } }, 'monitor started');
+  await step({ type: 'tool_execution_start', toolCallId: 't4', toolName: 'read', args: { path: 'a.rs' } }, 'read starts');
+  await step({ type: 'tool_execution_end', toolCallId: 't4', toolName: 'read', result: { content: [] } }, 'read ends');
+  await step({ type: 'tool_execution_start', toolCallId: 't5', toolName: 'bash', args: { command: 'ls' } }, 'shell starts');
+  await step({ type: 'tool_execution_end', toolCallId: 't5', toolName: 'bash', result: { content: [] } }, 'shell ends');
+  await step(custom('gentle-agents.result'), 'subagent answered');
+  await step(custom('gentle-jobs.notice'), 'process exited');
+  await step(custom('gentle-ui.event'), 'other notice');
+  assert.deepEqual(trace, [
+    ['subagent starts', 1, 1],
+    ['subagent ends', 1, 1],
+    ['process starts', 1, 1],
+    ['process started', 1, 1],
+    ['monitor starts', 1, 1],
+    ['monitor started', 1, 1],
+    ['read starts', 0, 0],
+    ['read ends', 0, 0],
+    ['shell starts', 0, 0],
+    ['shell ends', 1, 1],
+    ['subagent answered', 1, 1],
+    ['process exited', 1, 1],
+    ['other notice', 0, 0],
+  ]);
+});
+
+test('the lists are read every 20 s while the agent works or anything runs, also after its turn ended, and no more once nothing does', async () => {
+  const host = { model: MODELS.mythos, binding: INHERITED, jobs: [job('j1', 'running')] };
+  const p = page(host);
+  p.clock.now = 1_000_000;
+  p.snapshot({ state: { model: MODELS.opus }, messages: HISTORY });
+  await p.settle();
+  const reads = () => p.asked.filter((m) => m === 'list_jobs').length;
+  const trace = [];
+  const step = async (note, r) => {
+    if (r) p.record(r);
+    else await p.interval(20000);
+    await p.settle();
+    trace.push([note, reads(), work(p)]);
+  };
+  trace.push(['open', reads(), work(p)]);
+  await step('20 s, idle, a process runs');
+  host.jobs = [job('j1', 'exited')];
+  await step('20 s, it ended');
+  await step('20 s, nothing runs');
+  await step('turn', { type: 'agent_start' });
+  await step('20 s, working');
+  await step('settled', { type: 'agent_settled' });
+  await step('20 s, idle again');
+  assert.deepEqual(trace, [
+    ['open', 1, 'idle: 1 process = [jobs]1 process'],
+    ['20 s, idle, a process runs', 2, 'idle: 1 process = [jobs]1 process'],
+    ['20 s, it ended', 3, ''],
+    ['20 s, nothing runs', 3, ''],
+    ['turn', 3, ''],
+    ['20 s, working', 4, ''],
+    ['settled', 5, ''],
+    ['20 s, idle again', 5, ''],
+  ]);
+});

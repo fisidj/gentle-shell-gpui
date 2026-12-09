@@ -416,6 +416,16 @@ button.think[aria-expanded=true] .tw { transform: rotate(90deg) }
 .thinking.waits .phase { color: var(--warning) }
 .thinking .stop { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 4px; min-height: 44px; padding: 0 var(--inset); border-radius: 999px; color: var(--error); font: 600 var(--text-xs) var(--ui) }
 .thinking .stop:hover:not(:disabled) { background: var(--hover) }
+/* What runs on its own (subagents, background processes): beside the phase,
+   its icons and counts, which never push Stop out (the phase yields); with
+   the agent idle, a line of its own in words. */
+.thinking .workslot { display: contents }
+.work { flex: none; display: inline-flex; align-items: center; gap: var(--gap); min-width: 44px; min-height: 44px; padding: 0 6px; border-radius: var(--row-radius); color: var(--petal); font: 600 var(--text-xs) var(--ui); font-variant-numeric: tabular-nums; white-space: nowrap }
+.work:hover { background: var(--hover) }
+.work .wk { display: inline-flex; align-items: center; gap: 3px }
+.work svg { flex: none; width: .9rem; height: .9rem }
+.workline { flex: none; display: flex; align-items: center; min-height: 44px; padding: 0 var(--gutter) 0 calc(var(--inset) - 6px) }
+.workline .work { flex: 0 1 auto; min-width: 0; overflow: hidden }
 .flower { display: inline-block; color: var(--petal); animation: breathe 1.8s ease-in-out infinite }
 .thinking.waits .flower { color: var(--warning); animation: none }
 @keyframes breathe { 50% { opacity: .45 } }

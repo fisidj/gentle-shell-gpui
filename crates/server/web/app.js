@@ -1834,26 +1834,32 @@ function stripSegment(segment) {
   }
 }
 
-// The phase label of Gentle Shell's session feed in record `r`, when it is a
-// `session_snapshot` widget carrying the activity section: the label, or null
-// when the feed reports none; undefined when `r` says nothing of it.
-function feedPhase(r) {
-  if (r.method !== 'setWidget' || r.widgetKey !== 'gentle-desktop-rpc' || !Array.isArray(r.widgetLines) || r.widgetLines.length !== 1) return undefined;
+// The event of Gentle Shell's session feed that record `r` carries (a
+// `gentle-desktop-rpc` widget), as `{ event, data }`; undefined when it
+// carries none.
+function feedEvent(r) {
+  if (r?.type !== 'extension_ui_request' || r.method !== 'setWidget' || r.widgetKey !== 'gentle-desktop-rpc' || !Array.isArray(r.widgetLines) || r.widgetLines.length !== 1) return undefined;
   let doc;
   try {
     doc = JSON.parse(r.widgetLines[0]);
   } catch {
     return undefined;
   }
-  if (doc?.schema !== 'gentle-shell.desktop-rpc/v1' || doc.kind !== 'event' || doc.event !== 'session_snapshot') return undefined;
-  return activityLabel(doc.data?.sections?.activity);
+  if (doc?.schema !== 'gentle-shell.desktop-rpc/v1' || doc.kind !== 'event' || typeof doc.event !== 'string') return undefined;
+  return { event: doc.event, data: doc.data };
 }
 
-// The phase label of the feed's activity section: the label, null when it
-// reports none, undefined when `activity` is no such section.
-function activityLabel(activity) {
+// What the feed's activity section says: its phase label (null when it
+// reports none) and how many subagents and background processes run (null
+// when it doesn't say); undefined when `activity` is no such section.
+function activityOf(activity) {
   if (!activity || typeof activity !== 'object') return undefined;
-  return typeof activity.phaseLabel === 'string' && activity.phaseLabel ? activity.phaseLabel : null;
+  const running = (n) => (Number.isSafeInteger(n) && n >= 0 ? n : null);
+  return {
+    label: typeof activity.phaseLabel === 'string' && activity.phaseLabel ? activity.phaseLabel : null,
+    agents: running(activity.agents),
+    jobs: running(activity.jobs),
+  };
 }
 
 // A session transcript, built from its snapshot and live records. The
@@ -1880,6 +1886,10 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     feedPhase: null,
     feedSaid: 0, // how many times the feed's label was set or dropped
     phase: null,
+    // How many subagents and background processes run, as last said: by the
+    // feed's activity section or by the lists read or pushed (null until
+    // either says).
+    work: { agents: null, jobs: null },
     state: null, // what the snapshot said of the agent: model, thinking level
     // What the server left out of the snapshot (a long conversation's first
     // one holds its latest turns): {messages, users (the reader's), cut
@@ -2300,10 +2310,13 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
         } else if (r.method === 'notify' && r.message) {
           push({ kind: 'notice', text: r.message, tone: r.notifyType === 'error' ? 'bad' : r.notifyType === 'warning' ? 'warn' : '' });
         } else {
-          const label = feedPhase(r);
-          if (label !== undefined) {
-            c.feedPhase = label;
+          const fed = feedEvent(r);
+          const activity = fed?.event === 'session_snapshot' ? activityOf(fed.data?.sections?.activity) : undefined;
+          if (activity) {
+            c.feedPhase = activity.label;
             c.feedSaid++;
+            if (activity.agents != null) c.work.agents = activity.agents;
+            if (activity.jobs != null) c.work.jobs = activity.jobs;
           }
         }
         break;
@@ -2398,11 +2411,18 @@ function conversation(machineId, sessionId) {
   const elapsedText = h('span', { class: 'el' });
   const thinkingLabel = h('span', {});
   const stopButton = h('button', { class: 'stop', type: 'button', 'aria-label': t('conv.stop_agent'), onclick: stop }, icon('stop', 'fill'), t('conv.stop'));
+  // What runs on its own (subagents, background processes), while any runs:
+  // beside the phase while the agent works (`workSlot`), on a line of its
+  // own above the composer while it is idle (`workLine`). A tap opens the
+  // sheet of the kind with more running, the subagents' on a tie.
+  const workButton = h('button', { class: 'work', type: 'button', hidden: true, onclick: (e) => drawers.tool((c.work.agents || 0) >= (c.work.jobs || 0) ? 'agents' : 'jobs', e.currentTarget) });
+  const workSlot = h('span', { class: 'workslot' });
+  const workLine = h('div', { class: 'workline', hidden: true });
   // The status line, as the desktop's activity line: the turn's clock, then
-  // what the agent does; Stop at its end.
+  // what the agent does and what runs on its own; Stop at its end.
   const thinking = h('div', { class: 'thinking', role: 'status', hidden: true },
     elapsedText, h('span', { class: 'vsep', 'aria-hidden': 'true' }),
-    h('span', { class: 'phase' }, h('span', { class: 'flower', 'aria-hidden': 'true' }, '✻'), thinkingLabel), stopButton);
+    h('span', { class: 'phase' }, h('span', { class: 'flower', 'aria-hidden': 'true' }, '✻'), thinkingLabel), workSlot, stopButton);
   const stopError = h('p', { class: 'err', role: 'alert' });
   const queued = h('ul', { class: 'queued', 'aria-label': t('conv.queued') });
   const input = h('textarea', { id: 'composer', rows: '1', placeholder: t('conv.placeholder'), autocomplete: 'off', oninput: typed, onpaste: paste, onkeydown: (e) => {
@@ -2473,7 +2493,7 @@ function conversation(machineId, sessionId) {
   // away from it, and what a copy says.
   const jumpButton = h('button', { class: 'round jump', type: 'button', hidden: true, 'aria-label': t('conv.jump_latest'), onclick: jumpToLatest }, icon('down'));
   const toast = h('p', { class: 'toast', role: 'status', hidden: true });
-  const panel = h('main', { class: 'panel' }, tx, h('div', { class: 'jumpwrap' }, toast, jumpButton), ended, asks, h('div', { class: 'thinkwrap' }, thinking, stopError), queued, cmdMenu, form);
+  const panel = h('main', { class: 'panel' }, tx, h('div', { class: 'jumpwrap' }, toast, jumpButton), ended, asks, h('div', { class: 'thinkwrap' }, thinking, workLine, stopError), queued, cmdMenu, form);
   const head = h('header', { class: 'convhead' },
     leftButton,
     h('a', { class: 'wschip', href: '#/', 'aria-label': t('nav.back_inbox') }, avatar, h('span', { class: 'tw' }, title, where), icon('chevd', 'cd')),
@@ -3146,6 +3166,36 @@ function conversation(machineId, sessionId) {
     const focused = document.activeElement?.closest?.('.cbar') ? buttons().indexOf(document.activeElement) : -1;
     chips.replaceChildren(...items);
     if (focused >= 0) buttons()[focused]?.focus();
+    drawWork();
+  }
+
+  // What runs on its own, counted: on the working line while it shows, its
+  // icons and counts; else on its own line, in words. Nothing once none
+  // runs, nor once the session ended.
+  function drawWork() {
+    const { agents, jobs } = c.work;
+    const parts = [];
+    if (agents) parts.push(['agents', agents, t('work.agents', { n: agents })]);
+    if (jobs) parts.push(['jobs', jobs, t('work.jobs', { n: jobs })]);
+    const shown = parts.length > 0 && !c.ended && !c.gone;
+    const beside = !thinking.hidden;
+    workButton.hidden = !shown;
+    workLine.hidden = beside || !shown;
+    const home = beside ? workSlot : workLine;
+    if (!home.contains(workButton)) home.append(workButton);
+    workButton.setAttribute('aria-label', parts.map((part) => part[2]).join(' · '));
+    refill(workButton, parts.map(([name, n, words], i) => [i && !beside ? ' · ' : null, h('span', { class: 'wk' }, icon(name), beside ? count(n) : words)]));
+  }
+
+  // A list of subagents or of background processes, as read or as the feed
+  // pushed it: the chips show it, and what of it runs is counted.
+  function useAgents(agents) {
+    bar.agents = agents;
+    c.work.agents = agents.filter(isLiveAgent).length;
+  }
+  function useJobs(jobs) {
+    bar.jobs = jobs;
+    c.work.jobs = jobs.filter(isLiveJob).length;
   }
 
   async function refreshAgent() {
@@ -3186,8 +3236,8 @@ function conversation(machineId, sessionId) {
     const profiles = read('get_config', { store: 'profiles' });
     const binding = read('get_profile_binding');
     await Promise.all([
-      land(read('list_subagents'), (agents) => { bar.agents = Array.isArray(agents?.agents) ? agents.agents : []; }),
-      land(read('list_jobs'), (jobs) => { bar.jobs = Array.isArray(jobs?.jobs) ? jobs.jobs : []; }),
+      land(read('list_subagents'), (agents) => useAgents(Array.isArray(agents?.agents) ? agents.agents : [])),
+      land(read('list_jobs'), (jobs) => useJobs(Array.isArray(jobs?.jobs) ? jobs.jobs : [])),
       land(read('get_changes'), (changes) => { bar.changes = changes || { files: [], roots: [] }; }),
       // The binding decides the profile, the profiles' default one standing
       // in; a failed binding read keeps the profile last shown, the default
@@ -3236,7 +3286,7 @@ function conversation(machineId, sessionId) {
     const said = c.feedSaid;
     let label;
     try {
-      label = activityLabel((await ask('get_snapshot', { sections: ['activity'] }))?.state?.session?.activity);
+      label = activityOf((await ask('get_snapshot', { sections: ['activity'] }))?.state?.session?.activity)?.label;
     } catch (error) {
       // A host or a Gentle Shell without it: the phase the tools imply stays.
       if (error.status === 403 || error.code === 'unsupported_method') feedOffered = false;
@@ -3495,7 +3545,7 @@ function conversation(machineId, sessionId) {
     const draw = async () => {
       try {
         const agents = (await ask('list_subagents'))?.agents || [];
-        bar.agents = agents;
+        useAgents(agents);
         drawBar();
         refill(sheet.body, [agents.length ? h('ul', { class: 'runs' }, agents.map((a) => {
           const live = isLiveAgent(a);
@@ -3557,7 +3607,7 @@ function conversation(machineId, sessionId) {
     const draw = async () => {
       try {
         const jobs = (await ask('list_jobs'))?.jobs || [];
-        bar.jobs = jobs;
+        useJobs(jobs);
         drawBar();
         refill(sheet.body, jobs.length ? h('ul', { class: 'runs' }, jobs.map((j) => {
           const live = isLiveJob(j);
@@ -4172,10 +4222,19 @@ function conversation(machineId, sessionId) {
       record(r) {
         if (!c.loaded) return;
         applyRecord(r);
+        // The lists the feed pushes, taken as the desktop takes them.
+        const fed = feedEvent(r);
+        if (fed?.event === 'agents_update' && Array.isArray(fed.data?.agents)) useAgents(fed.data.agents);
+        if (fed?.event === 'jobs_update' && Array.isArray(fed.data?.jobs)) useJobs(fed.data.jobs);
         schedule();
         sendLater();
+        // The lists change when a subagent or a background process starts or
+        // ends (and, as before, when a shell command ends), and when the
+        // session says one finished.
         if (r?.type === 'agent_settled' || r?.type === 'compaction_end') refreshAll();
-        else if (r?.type === 'tool_execution_end' && /^(subagent|job|bash)/.test(c.tools.get(r.toolCallId)?.name || '')) refreshDesktop();
+        else if (r?.type === 'tool_execution_start' && /^(subagent|job|bash_background|monitor)/.test(r.toolName || '')) refreshDesktop();
+        else if (r?.type === 'tool_execution_end' && /^(subagent|job|bash|monitor)/.test(c.tools.get(r.toolCallId)?.name || '')) refreshDesktop();
+        else if (r?.type === 'message_end' && r.message?.role === 'custom' && /^gentle-(agents|jobs)\./.test(r.message.customType || '')) refreshDesktop();
       },
       resolved(data) {
         c.questions.delete(data?.id);
@@ -4226,9 +4285,10 @@ function conversation(machineId, sessionId) {
   drawChrome();
   drawThumbs();
   const stopTick = every(1000, tick);
-  // While the agent works, its subagents and processes change on their own.
+  // While the agent works, or a subagent or a background process runs (also
+  // after the turn ended), what runs changes on its own.
   const stopPoll = every(20000, () => {
-    if (isWorking() && document.visibilityState === 'visible') refreshDesktop();
+    if ((isWorking() || c.work.agents || c.work.jobs) && document.visibilityState === 'visible') refreshDesktop();
   });
   return {
     machines() {
