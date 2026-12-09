@@ -701,6 +701,10 @@ export function edgeSwipe(start, now, box) {
   return toward >= EDGE_TRAVEL && Math.abs(dx) > 2 * Math.abs(dy) ? side : null;
 }
 
+// How long a drawer's `history.go` may take to land before the drawers stop
+// waiting for it, in ms.
+const LANDING_WAIT = 500;
+
 // Where an edge swipe never starts: what scrolls sideways or takes text.
 const NO_SWIPE = '.cbar, pre, .tbl, .kanban, .thumbs, .graph-wrap, textarea, input';
 
@@ -720,8 +724,10 @@ function drawerControl({ left, right, scrim, covered, area }) {
   let opener = null;
   // A `history.go` asked for and not landed yet. Browsers queue a second one
   // and apply both, so a close tapped twice would go back past the
-  // conversation: nothing moves the drawers until it lands.
+  // conversation: nothing moves the drawers until it lands, or until
+  // `LANDING_WAIT` passes without it landing (`landingWait`).
   let landing = false;
+  let landingWait = 0;
   const depth = (s) => (s.side ? (s.tool ? 2 : 1) : 0);
 
   function show(next, fresh = false) {
@@ -769,6 +775,13 @@ function drawerControl({ left, right, scrim, covered, area }) {
       if (history.state?.drawer === at.side) {
         landing = true;
         history.go(to - from);
+        // A go that never lands (no popstate): the drawers show the level
+        // asked for, and the entry the history stayed on says so.
+        landingWait = setTimeout(() => {
+          landing = false;
+          history.replaceState(next.side ? { drawer: next.side, tool: next.tool } : null, '');
+          show(next);
+        }, LANDING_WAIT);
       } else {
         show(next);
       }
@@ -785,6 +798,7 @@ function drawerControl({ left, right, scrim, covered, area }) {
 
   function onPop() {
     landing = false;
+    clearTimeout(landingWait);
     if (location.hash !== here) return;
     const s = history.state;
     const side = s?.drawer === 'left' || s?.drawer === 'right' ? s.drawer : null;
@@ -841,6 +855,7 @@ function drawerControl({ left, right, scrim, covered, area }) {
     back: () => go(drawerStep(at, { type: 'back' })),
     close: () => go(drawerStep(at, { type: 'close' })),
     leave() {
+      clearTimeout(landingWait);
       window.removeEventListener('popstate', onPop);
       document.removeEventListener('keydown', onKey);
       for (const [type, fn] of touches) area.removeEventListener(type, fn);
@@ -1571,8 +1586,9 @@ function viewImage(src, name, thumbnail) {
 // The reader's message, with the images it carries (counted when only how
 // many is known). One sent from this phone that the session hasn't shown yet
 // (`pending`) has a spinner beside it; one the host did not take (`failed`)
-// says why, with Retry and Edit (`ctx.retry(id)`, `ctx.edit(id)`, blocked
-// while `ctx.busy()`).
+// says why, with Retry and Edit (`ctx.retry(id)`, `ctx.edit(id)`; Retry
+// blocked while `ctx.busy()`, and while a turn that may be its own runs
+// (`started`), as sending it again could repeat it).
 function userBubble(item, ctx) {
   const strip = Array.isArray(item.images) && item.images.length ? imageStrip(item.images) : null;
   const images = typeof item.images === 'number' && item.images ? h('span', { class: 'imgs' }, t('count.images', { n: item.images })) : null;
@@ -1585,7 +1601,7 @@ function userBubble(item, ctx) {
     h('div', { class: 'prompt failed' }, strip, h('span', {}, item.text), images),
     h('p', { class: 'fail', role: 'alert' }, t('send.not_sent', { error: item.failed })),
     h('div', { class: 'acts' },
-      h('button', { class: 'btn sec small', type: 'button', disabled: busy, 'data-key': `unsent-${item.id}-retry`, onclick: () => ctx.retry?.(item.id) }, t('send.retry')),
+      h('button', { class: 'btn sec small', type: 'button', disabled: busy || Boolean(item.started), 'data-key': `unsent-${item.id}-retry`, onclick: () => ctx.retry?.(item.id) }, t('send.retry')),
       h('button', { class: 'btn sec small', type: 'button', 'data-key': `unsent-${item.id}-edit`, onclick: () => ctx.edit?.(item.id) }, t('send.edit'))));
 }
 
@@ -1738,7 +1754,8 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
   // gets on its own): its records are no prompt's.
   let wakeTurn = false;
   // What the transcript showed when each prompt was sent, once it was
-  // loaded: the text of its last user message.
+  // loaded: the text of its last user message. For one sent before it
+  // loaded, what its first snapshot showed: that snapshot may predate it.
   const shownAtSend = new WeakMap();
 
   // A message the reader just sent: waiting for the session to show it.
@@ -1751,9 +1768,9 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
 
   // Whether the snapshot just loaded holds the reader's prompt `entry`: its
   // last user message has the prompt's text and is not the one already last
-  // when it was sent, which holds after a compaction too. A prompt on its
-  // way sent once the transcript showed also counts as there once the
-  // snapshot holds more of the reader's messages than were shown then.
+  // when it was sent (`shownAtSend`), which holds after a compaction too. A
+  // prompt on its way also counts as there once the snapshot holds more of
+  // the reader's messages than were shown then.
   function inSnapshot(entry) {
     const sent = shownAtSend.get(entry);
     const last = lastUserText();
@@ -1831,6 +1848,11 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     c.questions = new Map();
     for (const q of Array.isArray(snap?.questions) ? snap.questions : []) addQuestion(q, kept);
     c.loaded = true;
+    for (const e of c.outbox) {
+      if (shownAtSend.has(e)) continue;
+      shownAtSend.set(e, { last: lastUserText() });
+      e.users = userCount();
+    }
     c.ended = null;
     // A turn still running is a wake-up's when its last user message is one.
     const lastUser = messages.findLast((m) => m?.role === 'user');
@@ -1842,6 +1864,8 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     if (prompt && inSnapshot(prompt)) unsend((e) => e === prompt);
     else if (prompt && streaming && !wakeTurn) prompt.started = true;
     unsend((e) => !e.steer && e.failed && inSnapshot(e));
+    // An idle session ran no turn of a prompt not sent: its end was lost.
+    if (!streaming) for (const e of c.outbox) if (e.failed) e.started = false;
     // The latest action, for the inbox card.
     for (let i = c.items.length - 1; i >= 0; i--) {
       const item = c.items[i];
@@ -2179,10 +2203,10 @@ function conversation(machineId, sessionId) {
   let outboxDrawn = '';
   function drawOutbox() {
     const shown = c.outbox.filter((e) => !e.steer && (e.failed || !isSlash(e.text)));
-    const drawn = JSON.stringify([shown.map((e) => [e.id, e.failed]), blockedSend()]);
+    const drawn = JSON.stringify([shown.map((e) => [e.id, e.failed, e.failed && e.started]), blockedSend()]);
     if (drawn !== outboxDrawn) {
       outboxDrawn = drawn;
-      refill(outboxEl, shown.map((e) => renderItem({ kind: 'user', id: e.id, text: e.text, images: e.images, pending: !e.failed, failed: e.failed }, expanded, rctx)));
+      refill(outboxEl, shown.map((e) => renderItem({ kind: 'user', id: e.id, text: e.text, images: e.images, pending: !e.failed, failed: e.failed, started: e.started }, expanded, rctx)));
     }
     if (tx.lastElementChild !== outboxEl) tx.append(outboxEl);
   }

@@ -823,6 +823,83 @@ test('a turn that is not the failed prompt\u2019s leaves it not sent, with Retry
   assert.deepEqual(p.seen().transcript, [...SAID, 'you: From the computer', 'agent: On it.', 'worked', 'you (Not sent: pc is not reachable): Fix the bug [Retry, Edit]']);
 });
 
+test('while a turn that may be the not-sent prompt’s runs, its Retry shows unavailable, and works again once the turn ends without it', async () => {
+  const p = await conversationWith();
+  p.type('Fix the bug');
+  await p.send();
+  p.commands[0].fail('pc is not reachable');
+  await p.settle();
+  const retryOpen = () => !('disabled' in p.button(p.screen, 'Retry').attrs);
+  const open = [retryOpen()];
+  p.record({ type: 'agent_start' });
+  await p.settle();
+  open.push(retryOpen());
+  await p.tap(p.button(p.screen, 'Retry'));
+  const sentWhileRunning = p.commands.length;
+  p.record({ type: 'agent_settled' });
+  await p.settle();
+  open.push(retryOpen());
+  await p.tap(p.button(p.screen, 'Retry'));
+  assert.deepEqual([open, sentWhileRunning, p.commands.length], [[true, false, true], 1, 2]);
+  assert.deepEqual(p.seen().transcript, [...SAID, 'worked', 'you (sending): Fix the bug']);
+});
+
+test('a not-sent prompt whose turn end was lost (the stream dropped) gets a working Retry once a snapshot shows the session idle', async () => {
+  const p = await conversationWith();
+  p.type('Fix the bug');
+  await p.send();
+  p.commands[0].fail('pc is not reachable');
+  await p.settle();
+  p.record({ type: 'agent_start' });
+  await p.settle();
+  // Reconnected after that turn ended: its agent_settled never came.
+  p.snapshot({ state: { model: MODELS.opus }, messages: [...HISTORY, { role: 'user', content: 'From the computer' }, { role: 'assistant', content: [{ type: 'text', text: 'On it.' }] }] });
+  await p.settle();
+  const shown = p.seen();
+  const open = !('disabled' in p.button(p.screen, 'Retry').attrs);
+  await p.tap(p.button(p.screen, 'Retry'));
+  assert.deepEqual([shown.transcript, open], [[...SAID, 'you: From the computer', 'agent: On it.', 'you (Not sent: pc is not reachable): Fix the bug [Retry, Edit]'], true]);
+  assert.deepEqual(p.commands.map((x) => x.command), [{ type: 'prompt', message: 'Fix the bug' }, { type: 'prompt', message: 'Fix the bug' }]);
+  assert.deepEqual(p.seen().transcript, [...SAID, 'you: From the computer', 'agent: On it.', 'you (sending): Fix the bug']);
+});
+
+test('a prompt sent before the transcript loads is not taken as shown by an older message with the same text', async () => {
+  const OLD = [...HISTORY, { role: 'user', content: 'continue' }, { role: 'assistant', content: [{ type: 'text', text: 'Done.' }] }];
+  const SAID_OLD = [...SAID, 'you: continue', 'agent: Done.'];
+  const sentEarly = async () => {
+    const p = page({ model: MODELS.mythos, binding: INHERITED });
+    p.clock.now = 1_000_000;
+    await p.settle();
+    p.type('continue');
+    await p.send();
+    p.snapshot({ state: { model: MODELS.opus }, messages: OLD });
+    await p.settle();
+    return p;
+  };
+  // Taken: the message on its way stays until the real one comes.
+  const p = await sentEarly();
+  const loaded = p.seen().transcript;
+  p.commands[0].accept();
+  p.record({ type: 'agent_start' });
+  p.record(userRecord('continue'));
+  await p.settle();
+  // Taken, and a later snapshot holds it: shown once.
+  const r = await sentEarly();
+  r.commands[0].accept();
+  r.snapshot({ state: { model: MODELS.opus, isStreaming: true }, messages: [...OLD, { role: 'user', content: 'continue' }] });
+  await r.settle();
+  // Not taken: not sent, with Retry and Edit.
+  const q = await sentEarly();
+  q.commands[0].fail('pc is not reachable');
+  await q.settle();
+  assert.deepEqual([loaded, p.seen().transcript, r.seen().transcript, q.seen().transcript], [
+    [...SAID_OLD, 'you (sending): continue'],
+    [...SAID_OLD, 'you: continue'],
+    [...SAID_OLD, 'you: continue'],
+    [...SAID_OLD, 'you (Not sent: pc is not reachable): continue [Retry, Edit]'],
+  ]);
+});
+
 test('a turn the agent starts on its own (a subagent\u2019s wake-up) leaves the prompt on its way as it was', async () => {
   const p = await conversationWith();
   p.type('Fix the bug');

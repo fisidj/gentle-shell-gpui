@@ -421,6 +421,25 @@ test('two closes before the history lands (scrim, Escape or Close tapped twice) 
   assert.deepEqual(after, { scrim: once, Escape: once, Close: once });
 });
 
+test('a close whose history.go never lands closes the drawer after a moment, and the drawers then open and close as before', async () => {
+  const p = await conversation();
+  await p.tap(toggle(p, 'left'));
+  // The browser lost the entries before the drawer's: going back lands
+  // nowhere and no popstate comes.
+  p.history.entries.splice(0, p.history.at);
+  p.history.at = 0;
+  await p.key('Escape');
+  const waiting = isOpen(p, 'left');
+  await p.wait(500);
+  const closed = { open: isOpen(p, 'left'), focus: p.document.activeElement === toggle(p, 'left'), covered: covered(p), scrim: scrim(p).hidden };
+  await p.tap(toggle(p, 'left'));
+  const reopened = isOpen(p, 'left');
+  await p.key('Escape');
+  assert.deepEqual([waiting, closed, reopened, isOpen(p, 'left'), p.location.hash], [
+    true, { open: false, focus: true, covered: [false, false], scrim: true }, true, false, '#/s/m/s',
+  ]);
+});
+
 test('a page reloaded with a tool open starts closed, and Back then leaves as it did before the drawer opened', async () => {
   const p = await conversation({ history: { entries: [
     ...FROM_INBOX.entries,
