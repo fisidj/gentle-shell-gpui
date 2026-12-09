@@ -6,7 +6,7 @@
 // Agent text is untrusted: it only ever reaches the page as text nodes.
 
 import { h, append, icon } from './dom.js';
-import { markdown, copyText, COPIED_MS } from './rich.js';
+import { markdown, linkify, copyText, COPIED_MS } from './rich.js';
 import { surface, snapshotOf, eventMessage, kindName, diffBlock } from './surfaces.js';
 import { t, locale, language, setLanguage, pickLanguage, phoneLanguages, readChoice, saveChoice } from './i18n.js';
 
@@ -1624,30 +1624,38 @@ function viewImage(src, name, thumbnail) {
 // (`started`), as sending it again could repeat it). One sent while the
 // agent worked (`steer`) says it reaches the agent when its current step
 // ends, with Send now (`ctx.sendNow(id)`; once the host has it, `ready`,
-// and not while `ctx.nowBusy()`).
+// and not while `ctx.nowBusy()`). One shown has its actions button
+// (`ctx.actions(item)`). Its links are boxes.
 function userBubble(item, ctx) {
   const strip = Array.isArray(item.images) && item.images.length ? imageStrip(item.images) : null;
   const images = typeof item.images === 'number' && item.images ? h('span', { class: 'imgs' }, t('count.images', { n: item.images })) : null;
+  const words = () => h('span', {}, linkify(item.text));
   if (item.steer) {
     return h('div', { class: 'steer' },
-      h('div', { class: 'prompt pending' }, strip, h('span', {}, item.text), images),
+      h('div', { class: 'prompt pending' }, strip, words(), images),
       h('p', { class: 'pnote', role: 'status' }, t('send.steer_note')),
       h('div', { class: 'acts' },
         h('button', { class: 'btn sec small', type: 'button', disabled: !item.ready || Boolean(ctx.nowBusy?.()), 'data-key': `steer-${item.id}-now`, onclick: () => ctx.sendNow?.(item.id) }, t('send.send_now'))));
   }
   if (!item.failed) {
-    return h('div', { class: item.pending ? 'prompt pending' : 'prompt' }, strip, h('span', {}, item.text), images,
+    return h('div', { class: item.pending ? 'prompt pending' : 'prompt' }, strip, words(), images,
       item.pending ? [h('span', { class: 'pmark', 'aria-hidden': 'true' }, icon('spin', 'spin')),
-        item.waiting ? h('span', { class: 'pwait', role: 'status' }, t('send.waiting_start')) : h('span', { class: 'sr', role: 'status' }, t('send.sending'))] : null);
+        item.waiting ? h('span', { class: 'pwait', role: 'status' }, t('send.waiting_start')) : h('span', { class: 'sr', role: 'status' }, t('send.sending'))] : actionsButton(item, ctx));
   }
   const busy = Boolean(ctx.busy?.());
   return h('div', { class: 'unsent' },
-    h('div', { class: 'prompt failed' }, strip, h('span', {}, item.text), images),
+    h('div', { class: 'prompt failed' }, strip, words(), images),
     h('p', { class: 'fail', role: 'alert' }, t('send.not_sent', { error: item.failed })),
     h('div', { class: 'acts' },
       h('button', { class: 'btn sec small', type: 'button', disabled: busy || Boolean(item.started), 'data-key': `unsent-${item.id}-retry`, onclick: () => ctx.retry?.(item.id) }, t('send.retry')),
       h('button', { class: 'btn sec small', type: 'button', 'data-key': `unsent-${item.id}-edit`, onclick: () => ctx.edit?.(item.id) }, t('send.edit'))));
 }
+
+// A message's actions (Copy, Edit and resend), when the screen has them
+// (`ctx.actions(item)`): its text is selected the phone's own way.
+const actionsButton = (item, ctx) => (ctx.actions
+  ? h('button', { class: 'msgact', type: 'button', 'aria-label': t('msg.actions'), onclick: () => ctx.actions(item) }, icon('more'))
+  : null);
 
 // What the agent's message says: its text blocks, as written.
 const saidText = (item) => item.blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n\n').trim();
@@ -1664,7 +1672,7 @@ export function renderItem(item, expanded = new Set(), ctx = {}) {
       if (!text && !item.error && !thoughts.length) return h('span', { hidden: true });
       const say = text || item.error ? h('div', { class: 'say' }, h('div', { class: 'md' },
         text ? markdown(text) : null,
-        item.error ? h('p', { class: 'fail' }, item.error) : null)) : null;
+        item.error ? h('p', { class: 'fail' }, item.error) : null), actionsButton(item, ctx)) : null;
       return thoughts.length ? h('div', { class: 'said' }, thoughts, say) : say;
     }
     case 'tool':
@@ -2279,9 +2287,6 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
   return { c, loadSnapshot, applyRecord, outgoing };
 }
 
-// A long press on a message: held this long (ms), moving no further (px).
-const LONG_PRESS = 500;
-const PRESS_SLOP = 10;
 // A swipe on the composer that steps through the earlier prompts (px).
 const SWIPE_TRAVEL = 40;
 
@@ -2320,6 +2325,7 @@ function conversation(machineId, sessionId) {
     edit: (id) => edit(id),
     sendNow: (id) => sendNow(id),
     nowBusy: () => Boolean(nowAsked),
+    actions: (item) => messageActions(item),
   };
   const command = (cmd) => request('api/command', { machine: machineId, session: sessionId, command: cmd });
   const ask = (method, params) => desktop(machineId, sessionId, method, params);
@@ -2469,55 +2475,10 @@ function conversation(machineId, sessionId) {
     drawJump();
   }
 
-  // A long press (or the context menu) on one of the reader's messages or
-  // the agent's opens what can be done with it: Copy, and on the reader's
-  // own, Edit and resend. A press that moves or scrolls is none; the tap
-  // that ends one opens nothing under the finger.
-  let press = null;
-  let pressedAt = 0; // when a long press last opened the sheet
-  let swallowClick = false;
-  const pressedItem = (target) => {
-    const node = target?.closest?.('.prompt, .say');
-    if (!node || node.closest('.outbox')) return null;
-    return c.items.find((item) => (item.kind === 'user' || item.kind === 'assistant') && item.el?.contains(node)) || null;
-  };
-  const cancelPress = () => {
-    if (press) clearTimeout(press.timer);
-    press = null;
-  };
-  tx.addEventListener('pointerdown', (e) => {
-    cancelPress();
-    swallowClick = false;
-    const item = e.button > 0 ? null : pressedItem(e.target);
-    if (!item) return;
-    press = { x: e.clientX, y: e.clientY, timer: setTimeout(() => {
-      press = null;
-      swallowClick = true;
-      messageActions(item);
-    }, LONG_PRESS) };
-  });
-  tx.addEventListener('pointermove', (e) => {
-    if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > PRESS_SLOP) cancelPress();
-  });
-  for (const type of ['pointerup', 'pointercancel', 'scroll']) tx.addEventListener(type, cancelPress);
-  tx.addEventListener('contextmenu', (e) => {
-    const item = pressedItem(e.target);
-    if (!item) return;
-    e.preventDefault();
-    // A touch's long press fires it too: one sheet, not two.
-    const opened = !press && Date.now() - pressedAt < LONG_PRESS * 2;
-    cancelPress();
-    if (!opened) messageActions(item);
-  });
-  tx.addEventListener('click', (e) => {
-    if (!swallowClick) return;
-    swallowClick = false;
-    e.preventDefault();
-    e.stopPropagation();
-  }, true);
-
+  // What can be done with one of the reader's messages or the agent's, from
+  // its actions button: Copy, and on the reader's own, Edit and resend. A
+  // long press is the phone's own: selecting a part of the text.
   function messageActions(item) {
-    pressedAt = Date.now();
     const own = item.kind === 'user';
     const text = own ? item.text : saidText(item) || item.error || '';
     const option = (name, label, onclick) => h('button', { class: 'opt compact', type: 'button', onclick },

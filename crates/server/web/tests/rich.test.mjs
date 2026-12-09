@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { markdown, tableCells, safeUrl } from '../rich.js';
+import { markdown, tableCells, safeUrl, linkify } from '../rich.js';
 import { layered, mermaidDiagram, timelineRows, lineDiff, htmlDocument, snapshotOf, eventMessage, surface } from '../surfaces.js';
 import { transcriptModel, renderItem, todoTasks, todoProgress, usageRows, profileList, unifiedRows, customLook } from '../app.js';
 
@@ -127,6 +127,59 @@ test('a code block has a copy button that puts its code on the clipboard and say
   await tick();
   assert.equal(copyButton(third).textContent, 'Couldn’t copy');
   assert.deepEqual(written, ['npm test'], 'the clipboard was not asked again');
+});
+
+// S17 (P7c): a link the agent gives, or one in the reader's message, is a
+// box with its text cut to the line, its whole address in its title, that
+// opens as before, and a copy button that copies the address.
+test('a link is a box that opens it, with a copy button that puts its address on the clipboard and says Copied; a link it won’t open has neither', async (t) => {
+  withDom(t);
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  t.after(() => Object.defineProperty(globalThis, 'navigator', saved));
+  const timers = [];
+  const realTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms) => timers.push({ fn, ms });
+  t.after(() => { globalThis.setTimeout = realTimeout; });
+  const written = [];
+  Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: async (text) => { written.push(text); } } }, configurable: true });
+  const tick = () => new Promise((r) => setImmediate(r));
+  const url = 'https://example.com/a/very/long/path?with=query';
+  const root = md(`See [the docs](${url}), https://x.dev/y and [bad](javascript:void).`);
+  const boxes = all(root).filter((n) => n.className === 'link');
+  assert.equal(boxes.length, 2, 'one box per link it opens');
+  const [docs, bare] = boxes;
+  const [a] = byTag(docs, 'A');
+  assert.deepEqual([a.textContent, a.getAttribute('href'), a.getAttribute('title'), a.getAttribute('target'), a.getAttribute('rel')], ['the docs', url, url, '_blank', 'noopener noreferrer']);
+  assert.deepEqual([byTag(bare, 'A')[0].textContent, byTag(bare, 'A')[0].getAttribute('href')], ['https://x.dev/y', 'https://x.dev/y']);
+  assert.equal(root.textContent, 'See the docs, https://x.dev/y and bad.', 'the text reads as written');
+  const copy = (box) => byTag(box, 'BUTTON').find((b) => b.getAttribute('aria-label') === 'Copy link');
+  copy(docs).click();
+  await tick();
+  assert.deepEqual(written, [url]);
+  assert.equal(copy(docs).textContent, 'Copied');
+  assert.deepEqual(timers.map((x) => x.ms), [2000]);
+  timers.shift().fn();
+  assert.equal(byTag(copy(docs), 'USE')[0]?.getAttribute('href'), '#i-copy');
+  // The reader's own text: its bare addresses become the same boxes.
+  const parts = linkify('open https://a.dev/x, then https://b.dev.');
+  assert.equal(parts.length, 5);
+  assert.equal(parts[0], 'open ');
+  assert.equal(byTag(parts[1], 'A')[0].getAttribute('href'), 'https://a.dev/x');
+  assert.equal(parts[2], ', then ');
+  assert.equal(byTag(parts[3], 'A')[0].getAttribute('href'), 'https://b.dev');
+  assert.equal(parts[4], '.');
+  copy(parts[1]).click();
+  await tick();
+  assert.deepEqual(written, [url, 'https://a.dev/x']);
+  assert.deepEqual(linkify('no links here'), ['no links here']);
+});
+
+test('the reader’s message shows its links as boxes, its text as written', (t) => {
+  withDom(t);
+  const bubble = renderItem({ kind: 'user', id: 'u', text: 'look at https://a.dev/x please' });
+  const [box] = all(bubble).filter((n) => n.className === 'link');
+  assert.equal(byTag(box, 'A')[0].getAttribute('href'), 'https://a.dev/x');
+  assert.equal(byTag(bubble, 'SPAN')[0].textContent, 'look at https://a.dev/x please');
 });
 
 test('a mermaid flowchart becomes a diagram spec', () => {

@@ -214,6 +214,7 @@ export function page(host) {
     ...i18n,
     h, append, icon: (name) => Object.assign(new FakeElement('svg'), { attrs: { 'data-icon': name } }), surface: () => null, snapshotOf: () => null,
     markdown: (text) => { const el = new FakeElement('div'); el.append(String(text)); return el; },
+    linkify: (text) => [String(text)],
     copyText: async (text) => { copied.push(text); return !host.copyFails; }, COPIED_MS,
     eventMessage: () => '', kindName: () => '', diffBlock: () => new FakeElement('div'),
     document, requestAnimationFrame: (f) => frames.push(f), cancelAnimationFrame() {}, ResizeObserver: class { observe() {} disconnect() {} },

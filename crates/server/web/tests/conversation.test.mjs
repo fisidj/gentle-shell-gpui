@@ -1095,8 +1095,9 @@ test('a user message with images shows them as thumbnails above its text, from t
   await p.settle();
   assert.deepEqual(p.seen().transcript, [...SAID, 'you: Visto [2 images]']);
   assert.deepEqual(tiles(bubbles(p).at(-1)), VISTO_TILES);
-  // The thumbnails come before the text, as on the desktop, and no count.
-  assert.deepEqual(bubbles(p).at(-1).children.map((e) => e.className || e.tag), ['shots', 'span']);
+  // The thumbnails come before the text, as on the desktop, and no count;
+  // then the message's actions button.
+  assert.deepEqual(bubbles(p).at(-1).children.map((e) => e.className || e.tag), ['shots', 'span', 'msgact']);
 
   const q = await conversationWith();
   q.record({ type: 'message_start', message: VISTO });
@@ -1180,7 +1181,7 @@ test('the message on its way shows the picked images as the same thumbnails, and
   const real = bubbles(p).at(-1);
   assert.equal(real.className, 'prompt');
   assert.deepEqual(tiles(real), tiles(pending));
-  assert.deepEqual(real.children.map((e) => e.className || e.tag), pending.children.slice(0, 2).map((e) => e.className || e.tag));
+  assert.deepEqual(real.children.slice(0, 2).map((e) => e.className || e.tag), pending.children.slice(0, 2).map((e) => e.className || e.tag));
 });
 
 test('in Spanish each thumbnail is named “Imagen n de N”', async () => {
@@ -1709,38 +1710,41 @@ test('the phase label of Gentle Shell’s session feed goes before the inferred 
   assert.deepEqual(p.seen().transcript, [...SAID, 'tool failed', 'tool failed', 'worked'], 'the feed draws nothing in the transcript');
 });
 
-// S17 (P7a): the desktop's keyboard actions, by touch.
+// S17 (P7a, P7c): the desktop's keyboard actions, by touch.
 
 // The transcript, and a long press on `el` in it: the finger down, held for
-// the press's time unless it moves (`move`, a pointer position) or the
-// transcript scrolls first (`scroll`), then lifted.
+// half a second, then lifted.
 const transcript = (p) => p.screen.find((e) => e.className === 'tx');
 const fire = (el, type, event = {}) => {
   for (const fn of [...(el.listeners?.[type] || [])]) fn({ type, currentTarget: el, clientX: 100, clientY: 300, button: 0, pointerType: 'touch', preventDefault() { this.prevented = true; }, stopPropagation() {}, ...event });
 };
-async function longPress(p, el, { move, scroll } = {}) {
+async function longPress(p, el) {
   const tx = transcript(p);
   fire(tx, 'pointerdown', { target: el });
-  if (move) fire(tx, 'pointermove', { target: el, ...move });
-  if (scroll) fire(tx, 'scroll', { target: tx });
   await p.wait(500);
   fire(tx, 'pointerup', { target: el });
   await p.settle();
 }
+// A message's actions button.
+const actionsOf = (el) => el.find((e) => e.tag === 'button' && e.attrs['aria-label'] === 'Message actions');
 // The open sheet's buttons, by their text.
 const sheetButtons = (sheet) => { const found = []; sheet.find((e) => { if (e.tag === 'button' && e.className !== 'iconbtn') found.push(e.textContent); return false; }); return found; };
 const toast = (p) => p.screen.find((e) => e.className === 'toast');
 const agentSaid = (p, text) => p.screen.find((e) => e.className === 'say' && e.textContent === text);
 const youSaid = (p, text) => p.screen.find((e) => e.className === 'prompt' && e.children.find((c) => c.tag === 'span')?.textContent === text);
 
-test('a long press on the agent’s message opens Copy, which puts its text on the clipboard and says Copied for a moment; a press that moves or scrolls opens nothing', async () => {
+test('the actions button on the agent’s message opens Copy, which puts its text on the clipboard and says Copied for a moment; a long press or the context menu is left to the phone’s own text selection', async () => {
   const p = await conversationWith();
   const say = agentSaid(p, 'Hi');
-  // A press that moves, or a scroll under it, is no long press.
-  await longPress(p, say.children[0], { move: { clientX: 100, clientY: 340 } });
-  await longPress(p, say.children[0], { scroll: true });
-  assert.equal(p.sheet('Message'), null);
+  // A long press, and the menu it brings, are the phone's: selecting a
+  // part of the text and copying it. The page opens nothing over them.
   await longPress(p, say.children[0]);
+  const menu = {};
+  fire(transcript(p), 'contextmenu', Object.assign(menu, { target: say.children[0], preventDefault() { menu.prevented = true; } }));
+  await p.settle();
+  assert.equal(p.sheet('Message'), null, 'a long press opens no sheet');
+  assert.equal(menu.prevented, undefined, 'the browser’s own menu is not kept shut');
+  await p.tap(actionsOf(say));
   const sheet = p.sheet('Message');
   assert.ok(sheet, 'the message sheet is open');
   // Not the reader's own: nothing to edit.
@@ -1755,14 +1759,16 @@ test('a long press on the agent’s message opens Copy, which puts its text on t
   assert.deepEqual(p.seen(), IDLE);
 });
 
-test('the context menu on a message opens the same sheet, and a clipboard that refuses says it couldn’t copy', async () => {
+test('the actions button on the reader’s own message opens Copy and Edit and resend, and a clipboard that refuses says it couldn’t copy; a message on its way has no actions yet', async () => {
   const p = page({ model: MODELS.mythos, binding: INHERITED, copyFails: true });
   p.snapshot({ state: { model: MODELS.opus }, messages: HISTORY });
   await p.settle();
-  const event = {};
-  fire(transcript(p), 'contextmenu', Object.assign(event, { target: youSaid(p, 'Hello'), preventDefault() { event.prevented = true; } }));
-  await p.settle();
-  assert.equal(event.prevented, true, 'the browser’s own menu stays shut');
+  p.type('Next');
+  await p.send();
+  const pending = p.screen.find((e) => e.className === 'prompt pending');
+  assert.ok(pending, 'the message on its way shows');
+  assert.equal(actionsOf(pending), null);
+  await p.tap(actionsOf(youSaid(p, 'Hello')));
   assert.deepEqual(sheetButtons(p.sheet('Message')), ['Copy', 'Edit and resend']);
   await p.tap(p.button(p.sheet('Message'), 'Copy'));
   assert.deepEqual(p.copied, ['Hello']);
@@ -1775,7 +1781,7 @@ test('Edit and resend on the reader’s own message puts its text and images bac
   p.snapshot({ state: { model: MODELS.opus }, messages: [{ role: 'user', content: [{ type: 'text', text: 'Fix the bug' }, shot] }, { role: 'assistant', content: [{ type: 'text', text: 'Done' }] }] });
   await p.settle();
   p.type('and the test');
-  await longPress(p, youSaid(p, 'Fix the bug').children[1]);
+  await p.tap(actionsOf(youSaid(p, 'Fix the bug')));
   await p.tap(p.button(p.sheet('Message'), 'Edit and resend'));
   assert.equal(p.sheet('Message'), null, 'the sheet closes');
   assert.deepEqual(p.seen(), { ...IDLE, field: 'Fix the bug\nand the test', images: 1, transcript: ['you: Fix the bug [1 image]', 'agent: Done'] });

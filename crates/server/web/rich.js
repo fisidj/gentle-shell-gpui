@@ -2,7 +2,7 @@
 // lists), tables, quotes, rules, fenced code (a mermaid flowchart drawn as a
 // diagram), and inline code, bold, italics, strikethrough and links. It builds
 // nodes, never HTML, so agent text can't become markup; links open only
-// http(s) and mailto.
+// http(s) and mailto, each a box with a copy button.
 
 import { h, icon } from './dom.js';
 import { mermaidDiagram, diagramView } from './surfaces.js';
@@ -185,17 +185,21 @@ function codeBlock(code, lang) {
     const spec = mermaidDiagram(code);
     if (spec) return h('figure', { class: 'md-diagram' }, diagramView(spec), h('figcaption', {}, t('rich.mermaid')));
   }
-  // Copy, in the block's corner: it says Copied (or that it couldn't) for a
-  // moment, then shows its icon again.
-  const copy = h('button', { class: 'copy', type: 'button', 'aria-label': t('copy.code') }, icon('copy'));
-  copy.addEventListener('click', async () => {
-    copy.replaceChildren((await copyText(code)) ? t('copy.done') : t('copy.failed'));
-    setTimeout(() => copy.replaceChildren(icon('copy')), COPIED_MS);
-  });
   return h('div', { class: 'code' },
     lang ? h('span', { class: 'lang' }, lang) : null,
-    copy,
+    copyButton(t('copy.code'), code),
     h('pre', {}, h('code', {}, code)));
+}
+
+// A copy button named `label` that copies `text`: it says Copied (or that it
+// couldn't) for a moment, then shows its icon again.
+function copyButton(label, text) {
+  const copy = h('button', { class: 'copy', type: 'button', 'aria-label': label }, icon('copy'));
+  copy.addEventListener('click', async () => {
+    copy.replaceChildren((await copyText(text)) ? t('copy.done') : t('copy.failed'));
+    setTimeout(() => copy.replaceChildren(icon('copy')), COPIED_MS);
+  });
+  return copy;
 }
 
 // How long a copy says it copied.
@@ -233,6 +237,12 @@ function inlineLines(lines) {
   return lines.flatMap((line, i) => (i ? [h('br', {}), ...inline(line)] : inline(line)));
 }
 
+// The reader's own text, its bare addresses as link boxes.
+const BARE_URL = /(https?:\/\/[^\s<]*[^\s<.,;:!?)\]'"])/;
+export function linkify(text) {
+  return String(text ?? '').split(new RegExp(BARE_URL.source, 'g')).map((part, i) => (i % 2 ? link(part, part) : part)).filter((part) => part !== '');
+}
+
 const SAFE_URL = /^(https?:\/\/|mailto:)/i;
 export function safeUrl(url) {
   const trimmed = String(url || '').trim();
@@ -243,7 +253,7 @@ const INLINE = new RegExp([
   /`([^`\n]+)`/.source, // 1 code
   /!?\[([^\]\n]+)\]\(([^)\s]+)(?:\s+"[^"\n]*")?\)/.source, // 2 text, 3 url
   /<(https?:\/\/[^>\s]+)>/.source, // 4 autolink
-  /(https?:\/\/[^\s<]*[^\s<.,;:!?)\]'"])/.source, // 5 bare url
+  BARE_URL.source, // 5 bare url
   /\*\*(?=\S)([^\n]*?\S)\*\*/.source, // 6 bold
   /__(?=\S)([^\n]*?\S)__/.source, // 7 bold
   /~~(?=\S)([^\n]*?\S)~~/.source, // 8 strike
@@ -273,8 +283,12 @@ export function inline(text) {
   return out;
 }
 
+// A link it opens: a box with its text (cut to the line, its whole address
+// in its title) and a button that copies the address.
 function link(url, label) {
   const href = safeUrl(url);
   if (!href) return h('span', {}, label);
-  return h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, label);
+  return h('span', { class: 'link' },
+    h('a', { href, target: '_blank', rel: 'noopener noreferrer', title: href }, label),
+    copyButton(t('copy.link'), href));
 }

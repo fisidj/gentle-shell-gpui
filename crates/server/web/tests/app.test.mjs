@@ -1272,6 +1272,21 @@ test('edgeSwipe opens a drawer only from a narrow edge, on a mostly sideways mov
   assert.equal(edgeSwipe(at(210), at(260), { left: 200, right: 840 }), 'left');
 });
 
+test('a message’s text can be selected, a part of it copied the phone’s own way: nothing turns selection or its menu off', () => {
+  assert.equal(css.match(/[^{}]*\{[^{}]*(user-select|touch-callout):\s*none[^{}]*\}/g), null);
+});
+
+test('a message’s actions button and a link’s copy button are 44 px targets', () => {
+  assert.match(rule('.msgact'), /min-width: 44px/);
+  assert.match(rule('.msgact'), /min-height: 44px/);
+  // The link's button is small in the line; its target reaches 44 px.
+  assert.match(rule('.link .copy::before'), /inset: -8px/);
+  assert.match(rule('.link .copy'), /width: 28px/);
+  assert.match(rule('.link .copy'), /height: 28px/);
+  // The link's text is cut to the line, its whole address in its title.
+  assert.match(rule('.link a'), /text-overflow: ellipsis/);
+});
+
 test('a code block’s copy button is a 44 px target over the code’s corner', () => {
   assert.match(rule('.md .code .copy'), /min-width: 44px/);
   assert.match(rule('.md .code .copy'), /min-height: 44px/);

@@ -283,8 +283,8 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .has-todo .tx { padding-top: calc(44px + 2 * var(--gap)) }
 .tx > :first-child { margin-top: auto }
 /* The reader's message: a bubble at the right, as on the desktop. */
-.prompt { align-self: flex-end; max-width: min(88%, 35rem); background: var(--raised); border-radius: var(--card-radius); padding: 10px var(--section); line-height: 1.45 }
-.prompt span { display: block; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere }
+.prompt { position: relative; align-self: flex-end; max-width: min(88%, 35rem); background: var(--raised); border-radius: var(--card-radius); padding: 10px var(--section); line-height: 1.45 }
+.prompt > span { display: block; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere }
 /* The reader's messages the session hasn't shown yet come last, as the real
    ones will. One on its way is the same bubble with a spinner beside it, so
    nothing moves when the real one takes its place; one not sent says why
@@ -292,7 +292,6 @@ button.shead:hover .eyebrow { color: var(--fg) }
    its way while the agent starts says so under its text. */
 .outbox { display: contents }
 .tx > .outbox:first-child > :first-child { margin-top: auto }
-.prompt.pending { position: relative }
 .prompt .pmark { position: absolute; right: calc(100% + 6px); bottom: 12px; display: grid }
 .prompt .imgs, .prompt .pwait { margin-top: 2px; font-size: var(--text-xs); color: var(--muted) }
 /* A message's images, as the desktop's bubble shows them: 160 x 120
@@ -314,6 +313,13 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .say code { background: var(--popover); color: var(--teal); border-radius: 4px; padding: 0 4px; font-size: .875em; overflow-wrap: anywhere }
 .say pre { margin: 0; padding: var(--gap); border-radius: var(--small-radius); background: var(--well); font: var(--meta-size)/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere }
 .say .fail { color: var(--error); font-size: var(--tab-size) }
+/* A message's actions (Copy, Edit and resend): a quiet button beside the
+   reader's bubble, and under the agent's text at its start, a 44 px target
+   that takes little room. Its text is selected the phone's own way. */
+.msgact { min-width: 44px; min-height: 44px; display: grid; place-items: center; border-radius: var(--row-radius); color: var(--faint) }
+.msgact:hover { color: var(--fg); background: var(--hover) }
+.prompt .msgact { position: absolute; right: 100%; bottom: 0 }
+.say .msgact { margin: -6px 0 -8px -14px }
 /* A tool call: one line as the desktop's step row (its kind's icon, name,
    agent, subject, result and time); a tap opens its arguments and output.
    Only the icon, the time and the chevron never shrink. */
@@ -430,6 +436,15 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .md p { white-space: normal }
 .md hr { border: 0; border-top: 1px solid var(--edge); margin: var(--gutter) 0; width: 100% }
 .md a, .surface a { color: var(--petal); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere }
+/* A link: a box with its text cut to the line (its whole address in its
+   title) and its copy button, small in the line, its target 44 px. */
+.link { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; vertical-align: middle; padding-left: 6px; border: 1px solid var(--border); border-radius: var(--small-radius); background: var(--well) }
+.link a { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.prompt .link a { color: var(--petal); text-decoration: underline; text-underline-offset: 2px }
+.link .copy { position: relative; flex: none; min-width: 28px; height: 28px; padding: 0 4px; display: grid; place-items: center; border-radius: var(--small-radius); color: var(--muted); font-size: var(--text-xs); white-space: nowrap }
+.link .copy::before { content: ''; position: absolute; inset: -8px }
+.link .copy:hover { color: var(--fg) }
+.link .copy svg { width: .875rem; height: .875rem }
 .md del { color: var(--muted) }
 .md blockquote { margin: 0; padding: 2px 0 2px var(--inset); border-left: 3px solid color-mix(in srgb, var(--petal) 45%, transparent); color: var(--muted); display: grid; gap: var(--gap) }
 .md-list { padding-left: 1.35em; display: grid; gap: 3px; min-width: 0 }
@@ -609,8 +624,6 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .round.step { color: var(--muted) }
 .round.step:hover:not(:disabled) { color: var(--fg); background: var(--hover) }
 .round.step:disabled { opacity: .4 }
-/* A message is pressed, not selected: a long press opens Copy. */
-.tx .prompt, .tx .say { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none }
 /* Over the transcript's foot, taking no room: back to the latest message
    (at the right) and what a copy says (in the middle). */
 .jumpwrap { flex: none; position: relative; height: 0; z-index: 3 }
