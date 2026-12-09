@@ -19,6 +19,8 @@ import {
   folderMemory,
   folderMemoryText,
   groupOf,
+  historyPage,
+  historyRow,
   isSlash,
   joinPath,
   middleSplit,
@@ -891,6 +893,51 @@ test('projectGroups groups each machine’s sessions by their folder, counts the
 test('drawerTools lists the tools of the tool drawer in the desktop rail’s order, the plan only while the agent has one', () => {
   assert.deepEqual(drawerTools({ plan: false }), ['changes', 'agents', 'jobs', 'session', 'stats', 'profiles', 'settings']);
   assert.deepEqual(drawerTools({ plan: true }), ['changes', 'agents', 'jobs', 'plan', 'session', 'stats', 'profiles', 'settings']);
+});
+
+test('drawerTools lists History after Session once the session’s extension offers it', () => {
+  assert.deepEqual(drawerTools({ history: true }), ['changes', 'agents', 'jobs', 'session', 'history', 'stats', 'profiles', 'settings']);
+  assert.deepEqual(drawerTools({ plan: true, history: true }), ['changes', 'agents', 'jobs', 'plan', 'session', 'history', 'stats', 'profiles', 'settings']);
+});
+
+test('historyRow names a past conversation by its name, else its first message, with when it was last used, its messages and whether it runs now', () => {
+  const now = Date.now();
+  assert.deepEqual(
+    historyRow({ id: 'a', name: '  Fix the login  ', modified: now - 5 * 60_000, messageCount: 12, firstMessage: 'hello', project: 'w', current: false }),
+    { id: 'a', title: 'Fix the login', when: '5m ago', count: '12 messages', current: false },
+  );
+  assert.deepEqual(
+    historyRow({ id: 'b', modified: now, messageCount: 1, firstMessage: 'Add a History tool', project: 'w', current: true }),
+    { id: 'b', title: 'Add a History tool', when: 'just now', count: '1 message', current: true },
+  );
+  // No count when Pi counted none, nothing for a time it can’t read, the id
+  // when nothing else names it, and current only when it says so.
+  assert.deepEqual(
+    historyRow({ id: 'c', name: ' ', modified: 'yesterday', messageCount: -1, firstMessage: '  ', current: 'yes' }),
+    { id: 'c', title: 'c', when: '', count: '', current: false },
+  );
+  for (const entry of [null, 'a', {}, { id: '' }, { id: 7 }]) assert.equal(historyRow(entry), null);
+});
+
+test('historyPage keeps the rows of the pages read so far and the next page’s cursor; a first page starts over, and an answer that is no page is null', () => {
+  const entry = (id, current = false) => ({ id, modified: Date.now(), firstMessage: `about ${id}`, project: 'w', current });
+  const ids = (shown) => shown.rows.map((row) => row.id);
+  const first = historyPage(null, { sessions: [entry('a', true), entry('b')], nextCursor: 'c1' });
+  assert.deepEqual(ids(first), ['a', 'b']);
+  assert.equal(first.cursor, 'c1');
+  assert.equal(first.rows[0].current, true);
+  // The next page adds what isn’t shown yet: a conversation used meanwhile
+  // is not listed twice, and an entry with no id is left out.
+  const second = historyPage(first, { sessions: [entry('b'), entry('c'), { id: '' }] }, true);
+  assert.deepEqual(ids(second), ['a', 'b', 'c']);
+  assert.equal(second.cursor, null);
+  assert.deepEqual(ids(first), ['a', 'b'], 'the page before stays as it was');
+  // Read anew, the first page replaces what was shown; an empty cursor is none.
+  const again = historyPage(second, { sessions: [entry('d')], nextCursor: '' });
+  assert.deepEqual(ids(again), ['d']);
+  assert.equal(again.cursor, null);
+  assert.deepEqual(historyPage(null, { sessions: [] }), { rows: [], cursor: null });
+  for (const answer of [null, undefined, {}, { sessions: 'a' }, []]) assert.equal(historyPage(first, answer, true), null);
 });
 
 test('drawerStep opens one drawer at a time, opens a tool in the right one, and goes back one level', () => {

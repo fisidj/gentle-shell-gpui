@@ -52,6 +52,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
+use pi_rpc::desktop_rpc::{MAX_SESSION_ID_UNITS, MAX_SESSIONS_LIMIT};
 use serde_json::{Value, json};
 
 use crate::hub::{Failure, Hub};
@@ -78,9 +79,11 @@ static LARGE_READING: AtomicUsize = AtomicUsize::new(0);
 
 /// The Desktop requests the phone may make of a session: what it reads, and
 /// the few changes the composer offers (cancel a subagent or a job, refresh
-/// the subscription usage, apply a profile). Settings, telemetry, sessions
-/// and credentials stay with the computer.
-const DESKTOP_METHODS: [&str; 18] = [
+/// the subscription usage, apply a profile). Of the saved sessions, the phone
+/// lists the conversations of the session's own project and resumes one of
+/// them in the session, by its id; nothing else about sessions. Settings,
+/// telemetry and credentials stay with the computer.
+const DESKTOP_METHODS: [&str; 20] = [
     "get_subscription_usage",
     "refresh_subscription_usage",
     "get_usage_stats",
@@ -99,7 +102,14 @@ const DESKTOP_METHODS: [&str; 18] = [
     "get_review_mode",
     "get_subagent_thread",
     "list_agent_definitions",
+    "list_sessions",
+    "switch_session",
 ];
+
+/// The longest `list_sessions` cursor the phone may pass on, in bytes. The
+/// extension's cursor is opaque and short (an encoded time and session id);
+/// this bounds it with room for the longest id the protocol allows.
+const CURSOR_LIMIT: usize = 4096;
 
 /// The most headers a request may have.
 const HEADERS: usize = 64;
@@ -929,8 +939,9 @@ fn push_change(auth: &Auth, request: &Request) -> Answer {
 }
 
 /// `POST /api/desktop`: one of [`DESKTOP_METHODS`] for a session, answered
-/// with the extension's answer. `get_config` reads the profiles only, and
-/// `get_subagent_thread` a subagent by its id alone.
+/// with the extension's answer. `get_config` reads the profiles only,
+/// `get_subagent_thread` a subagent by its id alone, `list_sessions` the
+/// project's conversations and `switch_session` one by its id alone.
 fn desktop(hub: &Hub, request: &Request) -> Answer {
     let body = body(request)?;
     let (machine, session) = (text(&body, "machine")?, text(&body, "session")?);
@@ -976,6 +987,47 @@ fn desktop_allowed(method: &str, params: &Value) -> Result<(), (u16, String)> {
             return Err((
                 403,
                 "the phone reads a subagent's thread by its id only".into(),
+            ));
+        }
+    }
+    // The conversations of the session's own project (`scope: "project"`,
+    // never `all`), a page of 1 to 50 after an opaque cursor of bounded
+    // length, and no other key: no session path or folder reaches the
+    // extension. The extension answers no path either (pi-rpc's
+    // `desktop_rpc::sessions`).
+    if method == "list_sessions" {
+        let project = params.as_object().is_some_and(|keys| {
+            keys.keys()
+                .all(|key| matches!(key.as_str(), "scope" | "limit" | "cursor"))
+        }) && params["scope"] == "project"
+            && params.get("limit").is_none_or(|limit| {
+                limit
+                    .as_u64()
+                    .is_some_and(|n| (1..=u64::from(MAX_SESSIONS_LIMIT)).contains(&n))
+            })
+            && params.get("cursor").is_none_or(|cursor| {
+                cursor
+                    .as_str()
+                    .is_some_and(|c| !c.is_empty() && c.len() <= CURSOR_LIMIT)
+            });
+        if !project {
+            return Err((
+                403,
+                "the phone lists the conversations of the session's project only".into(),
+            ));
+        }
+    }
+    // A conversation is resumed by its id alone, as `list_sessions` names it:
+    // no `scope`, so the extension resolves it in the project's sessions.
+    if method == "switch_session" {
+        let id_only = params.as_object().is_some_and(|keys| keys.len() == 1)
+            && params["id"]
+                .as_str()
+                .is_some_and(|id| (1..=MAX_SESSION_ID_UNITS).contains(&id.encode_utf16().count()));
+        if !id_only {
+            return Err((
+                403,
+                "the phone resumes a conversation by its id only".into(),
             ));
         }
     }
@@ -1650,6 +1702,8 @@ mod tests {
             "get_config" => json!({"store": "profiles"}),
             "apply_profile" => json!({"profile": "x", "mode": "session"}),
             "get_subagent_thread" => json!({"id": "a1"}),
+            "list_sessions" => json!({"scope": "project"}),
+            "switch_session" => json!({"id": "a1"}),
             _ => json!({}),
         };
         let methods = DesktopMethod::ALL.map(DesktopMethod::as_str);
@@ -1658,7 +1712,7 @@ mod tests {
             .filter(|method| desktop_allowed(method, &needs(method)).is_ok())
             .collect();
         assert_eq!(accepted, BTreeSet::from(DESKTOP_METHODS));
-        assert_eq!(accepted.len(), 18);
+        assert_eq!(accepted.len(), 20);
         // Changing a mode stays with the computer.
         for method in ["set_permission_mode", "set_review_mode"] {
             assert!(!accepted.contains(method), "{method}");
@@ -1710,5 +1764,85 @@ mod tests {
             let expected = if passes { Ok(()) } else { Err(403) };
             assert_eq!(status("get_subagent_thread", &params), expected, "{params}");
         }
+    }
+
+    #[test]
+    fn the_phone_lists_the_projects_conversations_and_resumes_one_by_its_id_alone() {
+        let status =
+            |method: &str, params: &Value| desktop_allowed(method, params).map_err(|e| e.0);
+        let cursor = "WzE3OTM0OTEyMDAwMDAsIjVlMjFmMGFhIl0";
+        // The session's own project, a page of 1 to 50, after a cursor of at
+        // most CURSOR_LIMIT bytes; never every project, and no other key.
+        for (params, passes) in [
+            (json!({"scope": "project"}), true),
+            (json!({"scope": "project", "limit": 1}), true),
+            (json!({"scope": "project", "limit": 50}), true),
+            (
+                json!({"scope": "project", "limit": 20, "cursor": cursor}),
+                true,
+            ),
+            (
+                json!({"scope": "project", "cursor": "c".repeat(CURSOR_LIMIT)}),
+                true,
+            ),
+            (json!({"scope": "all"}), false),
+            (
+                json!({"scope": "all", "limit": 20, "cursor": cursor}),
+                false,
+            ),
+            (json!({}), false),
+            (json!({"limit": 20}), false),
+            (json!({"cursor": cursor}), false),
+            (json!({"scope": "PROJECT"}), false),
+            (json!({"scope": null}), false),
+            (json!({"scope": ["project"]}), false),
+            (json!({"scope": "project", "limit": 0}), false),
+            (json!({"scope": "project", "limit": 51}), false),
+            (json!({"scope": "project", "limit": -1}), false),
+            (json!({"scope": "project", "limit": 2.5}), false),
+            (json!({"scope": "project", "limit": 20.0}), false),
+            (json!({"scope": "project", "limit": "20"}), false),
+            (json!({"scope": "project", "limit": null}), false),
+            (json!({"scope": "project", "cursor": ""}), false),
+            (json!({"scope": "project", "cursor": 7}), false),
+            (json!({"scope": "project", "cursor": null}), false),
+            (
+                json!({"scope": "project", "cursor": "c".repeat(CURSOR_LIMIT + 1)}),
+                false,
+            ),
+            (json!({"scope": "project", "id": "a1"}), false),
+            (json!({"scope": "project", "cwd": "/home/me"}), false),
+        ] {
+            let expected = if passes { Ok(()) } else { Err(403) };
+            assert_eq!(status("list_sessions", &params), expected, "{params}");
+        }
+        // A conversation is resumed by its id alone: a non-empty string of at
+        // most 256 UTF-16 units, resolved in the project's sessions.
+        for (params, passes) in [
+            (json!({"id": "5e21f0aa-3b7c-4d18-8f6e-91c2d4b7a053"}), true),
+            (json!({"id": "x".repeat(256)}), true),
+            (json!({"id": "é".repeat(256)}), true),
+            (json!({"id": "😀".repeat(128)}), true),
+            (json!({"id": "😀".repeat(129)}), false),
+            (json!({"id": "x".repeat(257)}), false),
+            (json!({"id": ""}), false),
+            (json!({"id": 7}), false),
+            (json!({"id": null}), false),
+            (json!({"id": ["a1"]}), false),
+            (json!({}), false),
+            (json!({"ID": "a1"}), false),
+            (json!({"id": "a1", "scope": "project"}), false),
+            (json!({"id": "a1", "scope": "all"}), false),
+            (
+                json!({"id": "a1", "path": "/home/me/.pi/agent/sessions/s.jsonl"}),
+                false,
+            ),
+        ] {
+            let expected = if passes { Ok(()) } else { Err(403) };
+            assert_eq!(status("switch_session", &params), expected, "{params}");
+        }
+        assert_eq!(status("list_sessions", &Value::Null), Err(403));
+        assert_eq!(status("switch_session", &Value::Null), Err(403));
+        assert_eq!(status("list_sessions", &json!([1])), Err(400));
     }
 }

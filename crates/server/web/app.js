@@ -158,6 +158,11 @@ function stream(url, handlers, onLink) {
   open();
   return {
     revive,
+    // Connect anew now, as after a dropped connection: the host's stream
+    // starts again from a fresh snapshot.
+    reopen() {
+      if (!stopped) open();
+    },
     close() {
       stopped = true;
       clearTimeout(timer);
@@ -580,9 +585,10 @@ export function projectGroups(machines, current = null) {
 
 // The tool drawer's list in the desktop rail's order (Git, Agents, Usage,
 // Profiles, Configuration): the tools the phone has, the plan only while the
-// agent keeps one, and Stats and Settings, which are screens of their own.
-export function drawerTools({ plan = false } = {}) {
-  return ['changes', 'agents', 'jobs', ...(plan ? ['plan'] : []), 'session', 'stats', 'profiles', 'settings'];
+// agent keeps one, the history only once the session's extension offers it,
+// and Stats and Settings, which are screens of their own.
+export function drawerTools({ plan = false, history = false } = {}) {
+  return ['changes', 'agents', 'jobs', ...(plan ? ['plan'] : []), 'session', ...(history ? ['history'] : []), 'stats', 'profiles', 'settings'];
 }
 
 // What the drawers show (`side`: none, `left` or `right`; `tool`: the one open
@@ -1097,6 +1103,42 @@ export function agentDefinitions(answer) {
     description: text(a.description),
     meta: [a.model, a.thinking].filter(text).join(' · '),
   }));
+}
+
+// A History row from a `list_sessions` entry (`{ id, name?, modified,
+// messageCount?, firstMessage, project, current }`): its name, else its
+// first message (Pi's own words), else its id; when it was last used; its
+// messages when Pi counted them; and whether the session runs it now. None
+// for an entry with no id.
+export function historyRow(entry) {
+  if (typeof entry?.id !== 'string' || !entry.id) return null;
+  const text = (v) => (typeof v === 'string' ? v.trim() : '');
+  const n = entry.messageCount;
+  return {
+    id: entry.id,
+    title: text(entry.name) || text(entry.firstMessage) || entry.id,
+    when: validTime(entry.modified) ? since(entry.modified) : '',
+    count: Number.isInteger(n) && n >= 0 ? t('count.messages', { n }) : '',
+    current: entry.current === true,
+  };
+}
+
+// The History list once a `list_sessions` page (`{ sessions, nextCursor? }`)
+// lands on what it showed (`shown`, `{ rows, cursor }`): a first page starts
+// over, a next one (`more`) adds the conversations not listed yet. `cursor`
+// reads the next page, null after the last. Null for an answer that is no
+// page, so what was shown stays.
+export function historyPage(shown, answer, more = false) {
+  if (!Array.isArray(answer?.sessions)) return null;
+  const rows = more && shown ? [...shown.rows] : [];
+  const ids = new Set(rows.map((row) => row.id));
+  for (const row of answer.sessions.map(historyRow)) {
+    if (row && !ids.has(row.id)) {
+      ids.add(row.id);
+      rows.push(row);
+    }
+  }
+  return { rows, cursor: typeof answer.nextCursor === 'string' && answer.nextCursor ? answer.nextCursor : null };
 }
 
 function diffList(rows, label) {
@@ -1800,6 +1842,7 @@ function conversation(machineId, sessionId) {
     gone: false, // and lists no such session
     asked: null, // the questions as last drawn
     stick: true, // the transcript follows its end until the reader scrolls up
+    switching: false, // a past conversation is being resumed in the session
   });
   const expanded = new Set(); // the tool calls the reader opened, by id
   // The composer bar: what the agent runs with, and what the session's
@@ -1913,7 +1956,7 @@ function conversation(machineId, sessionId) {
   // A prompt sent from here whose turn hasn't started: the working line
   // shows for it, and nothing else is sent meanwhile.
   const waitingTurn = () => c.outbox.find((e) => !e.steer && !e.failed && !e.started) || null;
-  const blockedSend = () => c.sending || Boolean(waitingTurn());
+  const blockedSend = () => c.sending || c.switching || Boolean(waitingTurn());
 
   // -- view
 
@@ -2666,6 +2709,126 @@ function conversation(machineId, sessionId) {
     }
   }
 
+  // -- history
+
+  // Whether the History tool is offered: null until the session's extension
+  // answers `list_sessions` (asked when the tool list opens), true once it
+  // did, false once it refused it as a method it doesn't offer.
+  let historyOffered = null;
+  let historyAsked = false;
+  function askHistory() {
+    if (historyOffered !== null || historyAsked) return;
+    historyAsked = true;
+    ask('list_sessions', { scope: 'project', limit: 1 }).then((answer) => {
+      historyOffered = Boolean(historyPage(null, answer));
+    }, (error) => {
+      if (error.code === 'unsupported_method') historyOffered = false;
+    }).then(() => {
+      historyAsked = false;
+      if (historyOffered && toolNav?.isConnected) refill(toolNav, toolEntries());
+    });
+  }
+
+  // The conversations of the session's project, newest first, a page at a
+  // time. One tapped asks first: resuming it replaces the conversation in this
+  // session, which the computer may be showing too. Once the session took
+  // another, it is read anew from a fresh snapshot, as after a reconnect.
+  // A read that fails keeps the rows shown.
+  function showHistory() {
+    const sheet = toolPanel(t('tools.history'), h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('history.loading')));
+    let shown = null; // { rows, cursor }
+    let asking = null; // the id whose confirmation is open
+    let more = false; // a next page on its way
+    let note = '';
+    let error = '';
+    const rowButtons = new Map();
+    const draw = () => {
+      const busy = c.switching;
+      rowButtons.clear();
+      const confirm = (row) => h('div', { class: 'confirm' },
+        h('p', { class: 'msg' }, t('history.confirm', { title: row.title })),
+        h('div', { class: 'acts' },
+          h('button', { class: 'btn sec', type: 'button', disabled: busy, onclick: () => {
+            asking = null;
+            draw();
+            rowButtons.get(row.id)?.focus();
+          } }, t('common.cancel')),
+          h('button', { class: 'btn primary', type: 'button', disabled: busy, onclick: () => resume(row) }, busy ? t('history.resuming') : t('history.resume'))));
+      refill(sheet.body, [
+        note ? h('p', { class: 'note', role: 'status' }, note) : null,
+        error ? h('p', { class: 'err', role: 'alert' }, error) : null,
+        shown.rows.length ? h('ul', { class: 'opts hist', 'aria-label': t('tools.history') }, shown.rows.map((row) => {
+          const button = h('button', {
+            class: `opt compact${row.current ? ' on' : ''}`, type: 'button', 'data-key': `h-${row.id}`,
+            'aria-current': row.current ? 'true' : null, 'aria-expanded': row.current ? null : String(asking === row.id),
+            disabled: busy || row.current,
+            onclick: () => {
+              if (c.switching) return;
+              asking = row.id;
+              note = '';
+              error = '';
+              draw();
+            },
+          }, h('span', { class: 'ol' }, h('b', {}, row.title), h('span', {}, [row.current ? t('history.current') : '', row.when, row.count].filter(Boolean).join(' · '))),
+          row.current ? icon('check', 'go') : null);
+          rowButtons.set(row.id, button);
+          return h('li', {}, button, asking === row.id ? confirm(row) : null);
+        })) : h('p', { class: 'hint' }, t('history.none')),
+        shown.cursor ? h('button', { class: 'btn sec', type: 'button', disabled: busy || more, onclick: () => read(true) }, more ? t('common.loading') : t('history.more')) : null,
+      ]);
+    };
+    const read = async (next) => {
+      more = next;
+      if (next) draw();
+      try {
+        const page = historyPage(shown, await ask('list_sessions', next ? { scope: 'project', cursor: shown.cursor } : { scope: 'project' }), next);
+        if (!page) throw new Error(t('history.unreadable'));
+        shown = page;
+        error = '';
+      } catch (err) {
+        // A Gentle Shell too old for it: back to a list without it.
+        if (err.code === 'unsupported_method') {
+          historyOffered = false;
+          if (drawers.at().tool === 'history') drawers.back();
+          return;
+        }
+        if (!shown) {
+          refill(sheet.body, h('p', { class: 'err', role: 'alert' }, err.message));
+          return;
+        }
+        error = err.message;
+      }
+      more = false;
+      draw();
+    };
+    const resume = async (row) => {
+      if (c.switching) return;
+      c.switching = true;
+      note = '';
+      error = '';
+      draw();
+      drawChrome();
+      try {
+        const result = await ask('switch_session', { id: row.id });
+        if (result?.changed === true) {
+          c.switching = false;
+          live.reopen();
+          if (drawers.at().tool === 'history') drawers.close();
+          if (title.isConnected) drawChrome();
+          return;
+        }
+        note = result?.cancelled ? t('history.cancelled') : t('history.unchanged');
+      } catch (err) {
+        error = err.message;
+      }
+      c.switching = false;
+      asking = null;
+      draw();
+      if (title.isConnected) drawChrome();
+    };
+    read(false);
+  }
+
   // -- the drawers
 
   // The tools of the tool drawer: each opens there with what its sheet
@@ -2676,11 +2839,13 @@ function conversation(machineId, sessionId) {
     jobs: { title: () => t('tools.jobs'), icon: 'jobs', show: showJobs },
     plan: { title: () => t('tools.plan'), icon: 'list', show: showTodo },
     session: { title: () => t('tools.session'), icon: 'gauge', show: showStats },
+    history: { title: () => t('tools.history'), icon: 'history', show: showHistory },
     stats: { title: () => t('screen.stats'), icon: 'chart', href: '#/stats' },
     profiles: { title: () => t('tools.profiles'), icon: 'profile', show: showProfiles },
     settings: { title: () => t('screen.settings'), icon: 'gear', href: '#/settings' },
   };
   let toolBody = null; // where the tool open in the drawer draws
+  let toolNav = null; // the drawer's list of tools, while it shows
 
   // A tool's content in the tool drawer, as its sheet had it: its body and
   // `close`, which closes the drawer. A tool the drawer no longer shows (the
@@ -2690,6 +2855,16 @@ function conversation(machineId, sessionId) {
     body.replaceChildren();
     append(body, content);
     return { body, close: () => { if (body.isConnected) drawers.close(); } };
+  }
+
+  // The tool drawer's list, each entry keyed so a redraw keeps the focus.
+  function toolEntries() {
+    return drawerTools({ plan: Boolean(c.todo?.length), history: historyOffered === true }).map((id) => {
+      const entry = TOOLS[id];
+      return entry.href
+        ? h('a', { class: 'dtool', href: entry.href, 'data-key': `tool-${id}`, onclick: (e) => { e.preventDefault(); navigate(entry.href); } }, icon(entry.icon), entry.title())
+        : h('button', { class: 'dtool', type: 'button', 'data-key': `tool-${id}`, onclick: () => drawers.tool(id) }, icon(entry.icon), entry.title());
+    });
   }
 
   // The workspace drawer: each machine's sessions by project, each with its
@@ -2736,13 +2911,9 @@ function conversation(machineId, sessionId) {
     rightDrawer.setAttribute('aria-label', tool ? tool.title() : t('drawer.tools'));
     if (!tool) {
       toolBody = null;
-      rightDrawer.replaceChildren(h('header', { class: 'dhead' }, heading, closeDrawer()),
-        h('nav', { class: 'dbody', 'aria-label': t('drawer.tools') }, drawerTools({ plan: Boolean(c.todo?.length) }).map((id) => {
-          const entry = TOOLS[id];
-          return entry.href
-            ? h('a', { class: 'dtool', href: entry.href, onclick: (e) => { e.preventDefault(); navigate(entry.href); } }, icon(entry.icon), entry.title())
-            : h('button', { class: 'dtool', type: 'button', onclick: () => drawers.tool(id) }, icon(entry.icon), entry.title());
-        })));
+      toolNav = h('nav', { class: 'dbody', 'aria-label': t('drawer.tools') }, toolEntries());
+      rightDrawer.replaceChildren(h('header', { class: 'dhead' }, heading, closeDrawer()), toolNav);
+      askHistory();
       return heading;
     }
     toolBody = h('div', { class: 'dbody tbody' }, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('common.loading')));

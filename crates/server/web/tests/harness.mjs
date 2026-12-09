@@ -91,7 +91,11 @@ export class ServerRefusal {
 // `unsupported_method`, as by a Gentle Shell too old for them, while either
 // is not set). Its subagents are `host.agents`, their threads `host.threads`
 // by id, and the agents defined `host.definitions` (refused the same way
-// while not set). An answer may be a `Refusal`, a `ServerRefusal`, or an
+// while not set). The project's conversations are `host.sessions`, an answer
+// or a function of the `list_sessions` params that gives one, and a switch
+// answers `host.switched` (each refused the same way while not set). The
+// screen's session stream reopened (to read the session anew) is counted in
+// `reopens`. An answer may be a `Refusal`, a `ServerRefusal`, or an
 // `Error`: a read the session never answers (502, as the server says it). It
 // may also be a promise: the read waits for it. The phone asks for reduced
 // motion while `host.reducedMotion` is set. Its texts are in `host.language`,
@@ -203,7 +207,8 @@ export function page(host) {
   let handlers;
   const asked = [];
   const sent = []; // each Desktop request with its params
-  t.setStream((url, hs) => { handlers = hs; return { close() {}, revive() {} }; });
+  const reopens = [];
+  t.setStream((url, hs) => { handlers = hs; return { close() {}, revive() {}, reopen() { reopens.push(url); } }; });
   // An HTTP answer with a JSON body.
   const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, statusText: status === 200 ? 'OK' : '', json: async () => body });
   // Each prompt or steer sent, waiting until the test accepts it or fails it
@@ -242,13 +247,15 @@ export function page(host) {
       get_review_mode: host.review,
       list_agent_definitions: host.definitions,
       get_subagent_thread: host.threads?.[body.params?.id],
+      list_sessions: body.method === 'list_sessions' && typeof host.sessions === 'function' ? host.sessions(body.params) : host.sessions,
+      switch_session: host.switched,
     };
     const answer = await answers[body.method];
     if (answer instanceof Error) return reply(502, { error: answer.message });
     if (answer instanceof ServerRefusal) return reply(answer.status, { error: answer.message });
     if (answer instanceof Refusal) return line({ ok: false, error: { code: answer.code, message: answer.message } });
     // The extension's answer to a method it does not offer.
-    const offered = !body.method.endsWith('_mode') && body.method !== 'list_agent_definitions' && (body.method !== 'get_subagent_thread' || host.threads);
+    const offered = !body.method.endsWith('_mode') && !['list_agent_definitions', 'list_sessions', 'switch_session'].includes(body.method) && (body.method !== 'get_subagent_thread' || host.threads);
     if (!offered && answer === undefined) {
       return line({ ok: false, error: { code: 'unsupported_method', message: `${body.method} is not supported` } });
     }
@@ -332,7 +339,7 @@ export function page(host) {
   };
   return {
     document, view, screen, settle, chip, open, sheet, row, errors, asked, sent, run, button, tap, defined,
-    context, commands, ran, timers, clock, field, type, pick, send, seen, wait,
+    context, commands, ran, timers, clock, field, type, pick, send, seen, wait, reopens,
     snapshot: (snap) => handlers.snapshot(snap),
     record: (r) => handlers.record(r),
     where: () => screen.find((e) => e.className === 'where').textContent,
