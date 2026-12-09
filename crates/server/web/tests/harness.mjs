@@ -114,8 +114,9 @@ export class ServerRefusal {
 // asked for, the same kinds; the desktop's workspaces answer
 // `GET api/workspaces` with `host.workspaces`, an answer or a function that
 // gives one, the same kinds (404, as on a host too old for them, while not
-// set); each GET is in `gets`, and any other GET is
-// 404. An icon is drawn as an `svg` naming it in `data-icon`. The phone asks for reduced
+// set), and the desktop theme `GET api/theme` with `host.theme` the same
+// way; each GET is in `gets`, and any other GET is 404. An icon is drawn as
+// an `svg` naming it in `data-icon`. The phone asks for reduced
 // motion while `host.reducedMotion` is set. Its texts are in `host.language`,
 // English unless set. `clear_queue` answers what it took out of the queue,
 // `host.queue` (`{ steering, followUp }`), and `abort` fails with
@@ -221,7 +222,7 @@ export function page(host) {
   };
   context.globalThis = context;
   context.window = context;
-  vm.runInContext(`${js}\n;globalThis.__t = { conversation, state, setStream: (f) => { stream = f; }, setView: (v) => { view = v; } };`, vm.createContext(context));
+  vm.runInContext(`${js}\n;globalThis.__t = { conversation, state, openEvents, setStream: (f) => { stream = f; }, setView: (v) => { view = v; } };`, vm.createContext(context));
   const t = context.__t;
   // A picked image, as the page reads it (named by its file).
   context.readImage = async (file) => ({ type: 'image', mimeType: 'image/png', data: file.name, url: `data:image/png;base64,${file.name}` });
@@ -244,8 +245,8 @@ export function page(host) {
     if (init?.body === undefined) {
       gets.push(url);
       const [route, query = ''] = url.split('?');
-      const fake = { 'api/git': ['git', 'view'], 'api/browse': ['browse', 'path'], 'api/file': ['file', 'path'], 'api/workspaces': ['workspaces', null] }[route];
-      if (!fake || host[fake[0]] === undefined && fake[0] === 'workspaces') return reply(404, { error: 'no such API' });
+      const fake = { 'api/git': ['git', 'view'], 'api/browse': ['browse', 'path'], 'api/file': ['file', 'path'], 'api/workspaces': ['workspaces', null], 'api/theme': ['theme', null] }[route];
+      if (!fake || host[fake[0]] === undefined && (fake[0] === 'workspaces' || fake[0] === 'theme')) return reply(404, { error: 'no such API' });
       const [name, param] = fake;
       const asked = new URLSearchParams(query).get(param);
       const answer = await (typeof host[name] === 'function' ? host[name](asked) : host[name]);

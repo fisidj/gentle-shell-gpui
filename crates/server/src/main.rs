@@ -42,6 +42,7 @@ mod rpc;
 mod saved;
 mod service;
 mod tailnet;
+mod theme;
 mod web;
 mod workspaces;
 

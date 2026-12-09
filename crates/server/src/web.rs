@@ -8,7 +8,9 @@
 //! - `GET /`, `/app.js`, `/app.css`, `/manifest.webmanifest`, `/sw.js`,
 //!   `/icon.svg`: the client, built into the server (`crates/server/web`).
 //! - `GET /api/events`: Server-Sent Events, `machines` with every machine
-//!   of the hub (`hub.rs`) on connect and on every change.
+//!   of the hub (`hub.rs`) on connect and on every change, and `theme`, as
+//!   `GET /api/theme` answers it, when this computer's desktop theme
+//!   changes (looked at every [`THEME_POLL`]).
 //! - `GET /api/session?machine=<id>&session=<id>[&full=1]`: Server-Sent
 //!   Events, `snapshot` `{messages,state,questions,earlier}` (its latest
 //!   turns, lightened, unless `full=1`: [`first_snapshot`]; one marked
@@ -34,6 +36,8 @@
 //! - `POST /api/favourites` `{machine: "this", folder, starred}`: one
 //!   folder starred or unstarred there; the list as `GET` answers it, or
 //!   `{error, reason}` (`favourites::Refused`).
+//! - `GET /api/theme`: `{name, light, vars, note?}`, this computer's desktop
+//!   theme as the phone's colour tokens (`theme.rs`).
 //!
 //! Who gets in ([`admit`]): only connections from this machine, naming it
 //! (`127.0.0.1`, `localhost`, `::1`) or its own MagicDNS name as the host,
@@ -78,6 +82,10 @@ pub const DEFAULT_PORT: u16 = 47472;
 /// How often an idle event stream gets a comment, so proxies keep it and a
 /// phone that left is noticed.
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
+
+/// How often the machines stream looks for a change of the desktop theme
+/// (`theme::Places::stamp`), as the app looks for theme files.
+const THEME_POLL: Duration = Duration::from_secs(2);
 
 /// The longest request head, and body.
 const HEAD_LIMIT: usize = 16 * 1024;
@@ -296,6 +304,7 @@ impl Bound {
             push,
             workspaces: crate::workspaces::file(),
             favourites: crate::favourites::file(),
+            theme: crate::theme::Places::this_computer(),
         });
         let open = Arc::new(AtomicUsize::new(0));
         let mut running = Running {
@@ -379,6 +388,8 @@ struct Auth {
     workspaces: Option<std::path::PathBuf>,
     /// This computer's desktop `favourite-folders.json` (`favourites.rs`).
     favourites: Option<std::path::PathBuf>,
+    /// Where this computer's desktop theme is read from (`theme.rs`).
+    theme: crate::theme::Places,
 }
 
 /// This machine as Tailscale says it.
@@ -798,7 +809,7 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
     }
     let answered = match (request.method.as_str(), path) {
         ("GET", "/api/events") => {
-            events(stream, hub, stop);
+            events(stream, hub, &auth.theme, stop);
             return;
         }
         ("GET", "/api/session") => {
@@ -812,6 +823,7 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         ("GET", "/api/git") => git(hub, &request),
         ("GET", "/api/workspaces") => Ok(workspaces(auth)),
         ("GET", "/api/favourites") => favourites(auth),
+        ("GET", "/api/theme") => Ok(crate::theme::current(&auth.theme)),
         ("POST", "/api/favourites") => {
             let _ = match star(auth, &request) {
                 Ok(body) => reply(&mut stream, 200, &body),
@@ -834,7 +846,9 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         (_, "/api/events" | "/api/session" | "/api/browse" | "/api/file" | "/api/git")
         | (_, "/api/command" | "/api/answer" | "/api/open" | "/api/desktop")
         | (_, "/api/approve" | "/api/push" | "/api/close" | "/api/workspaces")
-        | (_, "/api/favourites") => Err((405, "that method is not served there".into())),
+        | (_, "/api/favourites" | "/api/theme") => {
+            Err((405, "that method is not served there".into()))
+        }
         (_, path) if path.starts_with("/api/") => Err((404, "no such API".into())),
         ("GET", path) => {
             let _ = match FILES.iter().find(|(served, _, _)| *served == path) {
@@ -1260,13 +1274,18 @@ fn open(hub: &Hub, request: &Request) -> Answer {
     }
 }
 
-/// `GET /api/events`: the machines now, then again on every change.
-fn events(mut stream: TcpStream, hub: &Hub, stop: &AtomicBool) {
+/// `GET /api/events`: the machines now, then again on every change; and
+/// the desktop theme on each change of it (the phone reads the one it
+/// starts with, `GET /api/theme`).
+fn events(mut stream: TcpStream, hub: &Hub, theme: &crate::theme::Places, stop: &AtomicBool) {
     let changes = hub.watch();
     if open_stream(&mut stream).is_err() {
         return;
     }
     let mut sent = Value::Null;
+    let mut stamp = theme.stamp();
+    let mut shown = crate::theme::current(theme);
+    let mut written = Instant::now();
     loop {
         let machines = hub.machines();
         if machines != sent {
@@ -1274,12 +1293,30 @@ fn events(mut stream: TcpStream, hub: &Hub, stop: &AtomicBool) {
                 return;
             }
             sent = machines;
+            written = Instant::now();
         }
-        match changes.recv_timeout(KEEP_ALIVE) {
+        // Only a change of the files it is read from reads the theme again,
+        // and only another theme is sent.
+        let now = theme.stamp();
+        if now != stamp {
+            stamp = now;
+            let current = crate::theme::current(theme);
+            if current != shown {
+                if event(&mut stream, "theme", &current).is_err() {
+                    return;
+                }
+                shown = current;
+                written = Instant::now();
+            }
+        }
+        match changes.recv_timeout(THEME_POLL) {
             Ok(()) => {}
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                if keep_alive(&mut stream).is_err() {
-                    return;
+                if written.elapsed() >= KEEP_ALIVE {
+                    if keep_alive(&mut stream).is_err() {
+                        return;
+                    }
+                    written = Instant::now();
                 }
             }
             // The hub stopped: this machine stepped down.
@@ -1628,6 +1665,7 @@ mod tests {
             push: None,
             workspaces: None,
             favourites: None,
+            theme: Default::default(),
         };
         let start = Instant::now();
         let reads = std::cell::Cell::new(0);
@@ -1788,6 +1826,7 @@ mod tests {
             push: None,
             workspaces: Some(file.clone()),
             favourites: None,
+            theme: Default::default(),
         };
         let get = |target: &str, login: Option<&str>| {
             let login = login
@@ -1839,6 +1878,195 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A scratch app folder and Pi agent folder for the desktop theme,
+    /// served to the owner `me@example.com`; removed when dropped.
+    struct Themed {
+        dir: std::path::PathBuf,
+        hub: Arc<Hub>,
+        auth: Arc<Auth>,
+    }
+
+    impl Themed {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("gss-web-theme-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("app")).unwrap();
+            std::fs::create_dir_all(dir.join("agent")).unwrap();
+            let hub = Hub::start(
+                crate::paths::Paths::in_dir(&dir.join("state")),
+                "test".into(),
+                &[],
+            );
+            let auth = Arc::new(Auth {
+                local: false,
+                prefix: "secret".into(),
+                machine: Mutex::new(Some((Instant::now(), machine("me@example.com").unwrap()))),
+                push: None,
+                workspaces: None,
+                favourites: None,
+                theme: crate::theme::Places {
+                    settings: Some(dir.join("app").join("settings.json")),
+                    app_themes: Some(dir.join("app").join("themes")),
+                    agent: Some(dir.join("agent")),
+                },
+            });
+            Self { dir, hub, auth }
+        }
+
+        /// The desktop app chooses `theme` (its settings file, as it writes it).
+        fn choose(&self, theme: &str) {
+            let settings = json!({"theme": theme, "interfaceScale": 1.0});
+            std::fs::write(
+                self.dir.join("app").join("settings.json"),
+                settings.to_string(),
+            )
+            .unwrap();
+        }
+
+        fn get(&self, target: &str, login: Option<&str>) -> (u16, Value) {
+            get_as(&self.hub, &self.auth, target, login)
+        }
+    }
+
+    impl Drop for Themed {
+        fn drop(&mut self) {
+            self.hub.stop();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// S16: the phone takes the colours of the theme chosen in the desktop
+    /// app on this computer, light ones too; read by the owner alone.
+    #[test]
+    fn the_desktop_theme_answers_this_machines_owner_only() {
+        let pc = Themed::new("get");
+        for login in [None, Some("you@example.com")] {
+            let refused = pc.get("/api/theme", login);
+            assert_eq!(refused.0, 403, "{login:?}");
+            assert_eq!(
+                refused,
+                pc.get("/api/browse?machine=this", login),
+                "{login:?}"
+            );
+        }
+        let owner = Some("me@example.com");
+        // Nothing chosen: Gentleman-Cute, as in the app.
+        let (status, answer) = pc.get("/api/theme", owner);
+        assert_eq!(status, 200);
+        assert_eq!(answer["name"], "Gentleman-Cute");
+        assert_eq!(answer["light"], false);
+        assert_eq!(answer["vars"]["--fg"], "#f6eff3");
+        assert!(answer.get("note").is_none(), "{answer}");
+        // Read again on each request: a light theme chosen on the desktop.
+        pc.choose("Clay Light");
+        let (_, answer) = pc.get("/api/theme", owner);
+        assert_eq!(
+            (answer["name"].as_str(), answer["light"].as_bool()),
+            (Some("Clay Light"), Some(true))
+        );
+        // One the phone can't show: the default, and why.
+        pc.choose("Nord");
+        let (status, answer) = pc.get("/api/theme", owner);
+        assert_eq!(status, 200);
+        assert_eq!(answer["name"], "Gentleman-Cute");
+        assert!(
+            answer["note"].as_str().unwrap().contains("\"Nord\""),
+            "{answer}"
+        );
+        // Only read.
+        let posted = served(
+            &pc.hub,
+            &pc.auth,
+            "POST /secret/api/theme HTTP/1.1\r\nHost: box.tail1.ts.net\r\n\
+             Tailscale-User-Login: me@example.com\r\nContent-Type: application/json\r\n\
+             Content-Length: 0\r\n\r\n",
+        );
+        assert_eq!(posted.0, 405);
+    }
+
+    /// S16: a theme changed on the computer reaches a phone that is
+    /// connected within seconds, on the stream it already holds.
+    #[test]
+    fn a_theme_changed_on_the_desktop_is_sent_on_the_events_stream() {
+        use std::io::{BufRead as _, BufReader};
+
+        let pc = Themed::new("events");
+        pc.choose("Gentleman-Cute");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut phone = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        phone
+            .write_all(
+                b"GET /secret/api/events HTTP/1.1\r\nHost: box.tail1.ts.net\r\n\
+                  Tailscale-User-Login: me@example.com\r\n\r\n",
+            )
+            .unwrap();
+        let (socket, peer) = listener.accept().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let serving = {
+            let (hub, auth, stop) = (pc.hub.clone(), pc.auth.clone(), stop.clone());
+            std::thread::spawn(move || serve(socket, peer, &hub, &auth, &stop))
+        };
+        phone
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut lines = BufReader::new(phone.try_clone().unwrap()).lines();
+        // The events up to `wanted`, each as its name and data.
+        let mut until = |wanted: &str| {
+            let mut seen = Vec::new();
+            loop {
+                let line = lines
+                    .next()
+                    .expect("the stream ended")
+                    .expect("no event in time");
+                if let Some(name) = line.strip_prefix("event: ") {
+                    let data = lines.next().unwrap().unwrap();
+                    let data: Value =
+                        serde_json::from_str(data.strip_prefix("data: ").unwrap()).unwrap();
+                    seen.push(name.to_string());
+                    if name == wanted {
+                        return (seen, data);
+                    }
+                }
+            }
+        };
+        // The machines first; the theme as it was is the phone's to read
+        // (`GET /api/theme`), so nothing is sent for it.
+        let (seen, _) = until("machines");
+        assert_eq!(seen, ["machines"]);
+        let started = Instant::now();
+        pc.choose("Studio Light");
+        let (seen, theme) = until("theme");
+        assert_eq!(seen, ["theme"], "only the theme changed");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            theme,
+            get_as(&pc.hub, &pc.auth, "/api/theme", Some("me@example.com")).1
+        );
+        assert_eq!(
+            (theme["name"].as_str(), theme["light"].as_bool()),
+            (Some("Studio Light"), Some(true))
+        );
+        // Settings saved with the same theme send nothing new: the next
+        // theme event is the next theme.
+        std::fs::write(
+            pc.dir.join("app").join("settings.json"),
+            json!({"theme": "Studio Light", "transparency": 0.2}).to_string(),
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
+        pc.choose("EGDEV Pulso");
+        let (seen, theme) = until("theme");
+        assert_eq!(seen, ["theme"]);
+        assert_eq!(theme["name"], "EGDEV Pulso");
+        stop.store(true, Ordering::SeqCst);
+        serving.join().unwrap();
+    }
+
     /// A scratch app folder with this computer's `favourite-folders.json`
     /// (not made yet) and the folders `a` and `b` to star, served to the
     /// owner `me@example.com`; removed when dropped.
@@ -1868,6 +2096,7 @@ mod tests {
                 push: None,
                 workspaces: None,
                 favourites: Some(dir.join("app").join("favourite-folders.json")),
+                theme: Default::default(),
             };
             Self { dir, hub, auth }
         }
@@ -2289,6 +2518,7 @@ mod tests {
             push: None,
             workspaces: None,
             favourites: None,
+            theme: Default::default(),
         };
         let get = |target: &str, login: Option<&str>| {
             let login = login
@@ -2362,6 +2592,7 @@ mod tests {
             push: None,
             workspaces: None,
             favourites: None,
+            theme: Default::default(),
         };
         let get = |target: &str, login: Option<&str>| {
             let login = login

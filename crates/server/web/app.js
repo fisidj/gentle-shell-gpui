@@ -202,13 +202,44 @@ function openEvents() {
         showBanner();
         view?.machines?.();
       },
+      // The desktop theme changed on the host computer.
+      theme(answer) {
+        applyTheme(document, answer);
+      },
     },
     (up) => {
       state.linked = up;
       state.tried = true;
       showBanner();
+      // Opened (again): the theme now, as it may have changed meanwhile.
+      if (up) request('api/theme').then((answer) => applyTheme(document, answer), () => {});
     },
   );
+}
+
+// The colours of the theme chosen in the desktop app on the host computer
+// (`GET api/theme` and the machines stream's `theme` event: `{name, light,
+// vars}`, `vars` app.css's colour tokens by name), on `doc`'s root; a light
+// theme turns the page's colour scheme and the browser bar light, a dark one
+// gives the bar back the backdrop's colour. The backdrop stays. Anything else
+// is no theme and changes nothing (false), so the colours shown stay.
+export function applyTheme(doc, answer) {
+  const vars = answer?.vars;
+  if (typeof answer?.light !== 'boolean' || !vars || typeof vars !== 'object') return false;
+  const tokens = Object.entries(vars).filter(([name, value]) => name.startsWith('--') && typeof value === 'string');
+  if (!tokens.length) return false;
+  const root = doc.documentElement;
+  for (const [name, value] of tokens) root.style.setProperty(name, value);
+  const scheme = answer.light ? 'light' : 'dark';
+  root.style.setProperty('color-scheme', scheme);
+  doc.querySelector('meta[name="color-scheme"]')?.setAttribute('content', scheme);
+  const bar = doc.querySelector('meta[name="theme-color"]');
+  if (bar) {
+    if (!bar.hasAttribute('data-dark')) bar.setAttribute('data-dark', bar.getAttribute('content'));
+    const light = answer.light && typeof vars['--bg'] === 'string';
+    bar.setAttribute('content', light ? vars['--bg'] : bar.getAttribute('data-dark'));
+  }
+  return true;
 }
 
 function reviveAll() {
