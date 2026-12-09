@@ -102,7 +102,11 @@ export class ServerRefusal {
 // screen's session stream reopened (to read the session anew) is counted in
 // `reopens`. An answer may be a `Refusal`, a `ServerRefusal`, or an
 // `Error`: a read the session never answers (502, as the server says it). It
-// may also be a promise: the read waits for it. The phone asks for reduced
+// may also be a promise: the read waits for it. The session's repository
+// answers `GET api/git` with `host.git`, an answer or a function of the view
+// asked for that gives one, the same kinds as above but for a `Refusal`
+// (its own refusal is `{ error }` with HTTP 200, as the server passes it
+// on); each GET is in `gets`, and any other GET is 404. The phone asks for reduced
 // motion while `host.reducedMotion` is set. Its texts are in `host.language`,
 // English unless set.
 export function page(host) {
@@ -220,7 +224,17 @@ export function page(host) {
   // with the host's message.
   const commands = [];
   const ran = []; // the type of each command sent
+  const gets = []; // the address of each GET
   context.fetch = async (url, init) => {
+    if (init?.body === undefined) {
+      gets.push(url);
+      if (!url.startsWith('api/git?')) return reply(404, { error: 'no such API' });
+      const view = new URLSearchParams(url.slice(url.indexOf('?') + 1)).get('view');
+      const answer = await (typeof host.git === 'function' ? host.git(view) : host.git);
+      if (answer instanceof Error) return reply(502, { error: answer.message });
+      if (answer instanceof ServerRefusal) return reply(answer.status, { error: answer.message });
+      return reply(200, answer ?? { error: 'no answer' });
+    }
     const body = JSON.parse(init.body);
     if (url === 'api/command') ran.push(body.command.type);
     if (url === 'api/command' && (body.command.type === 'prompt' || body.command.type === 'steer')) {
@@ -351,7 +365,7 @@ export function page(host) {
   };
   return {
     document, view, screen, settle, chip, open, sheet, row, errors, asked, sent, run, button, tap, defined,
-    context, commands, ran, timers, clock, field, type, pick, send, seen, wait, reopens,
+    context, commands, ran, gets, timers, clock, field, type, pick, send, seen, wait, reopens,
     snapshot: (snap) => handlers.snapshot(snap),
     record: (r) => handlers.record(r),
     where: () => screen.find((e) => e.className === 'where').textContent,

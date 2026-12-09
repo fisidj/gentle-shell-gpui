@@ -1,7 +1,7 @@
 // Gentle Shell on the phone: the host's sessions across every machine, by
 // state; a session's conversation; and new sessions. It speaks the host
 // server's HTTP API: Server-Sent Events in (api/events, api/session) and JSON
-// POSTs out (api/command, api/answer, api/open), plus api/browse.
+// POSTs out (api/command, api/answer, api/open), plus api/browse and api/git.
 // Agent text is untrusted: it only ever reaches the page as text nodes.
 
 import { h, append, icon } from './dom.js';
@@ -588,7 +588,7 @@ export function projectGroups(machines, current = null) {
 // agent keeps one, the history only once the session's extension offers it,
 // and Stats and Settings, which are screens of their own.
 export function drawerTools({ plan = false, history = false } = {}) {
-  return ['changes', 'agents', 'jobs', ...(plan ? ['plan'] : []), 'session', ...(history ? ['history'] : []), 'stats', 'profiles', 'settings'];
+  return ['changes', 'git', 'agents', 'jobs', ...(plan ? ['plan'] : []), 'session', ...(history ? ['history'] : []), 'stats', 'profiles', 'settings'];
 }
 
 // What the drawers show (`side`: none, `left` or `right`; `tool`: the one open
@@ -1215,6 +1215,37 @@ export function historyPage(shown, answer, more = false) {
     }
   }
   return { rows, cursor: typeof answer.nextCursor === 'string' && answer.nextCursor ? answer.nextCursor : null };
+}
+
+// The views the Git panel reads, the first one when it opens.
+const GIT_VIEWS = ['branches', 'log'];
+
+// The Git panel from the host server's `git` answer (`{ view, branch,
+// branches, commits, truncated }`): its view, the checked-out branch (null
+// on a detached HEAD), and its rows, each a title, whether it is the
+// checked-out branch, and the line under it: a branch's upstream with how
+// far ahead and behind it is (or that it is gone), a commit's short hash,
+// author and how long ago. A branch with no name and a commit with no hash
+// are left out; `truncated` when the list was cut. Null for an answer that
+// is no git answer.
+export function gitView(answer) {
+  if (answer?.type !== 'git' || !GIT_VIEWS.includes(answer.view) || !Array.isArray(answer.branches) || !Array.isArray(answer.commits)) return null;
+  const text = (v) => (typeof v === 'string' ? v : '');
+  const count = (n) => Number.isInteger(n) && n >= 0;
+  const rows = answer.view === 'branches'
+    ? answer.branches.filter((b) => text(b?.name)).map((b) => ({
+      title: b.name,
+      current: b.current === true,
+      line: !text(b.upstream) ? ''
+        : count(b.ahead) && count(b.behind) ? t('git.track', { upstream: b.upstream, ahead: b.ahead, behind: b.behind })
+          : t('git.gone', { upstream: b.upstream }),
+    }))
+    : answer.commits.filter((c) => text(c?.short)).map((c) => ({
+      title: text(c.subject).trim() || c.short,
+      current: false,
+      line: [c.short, text(c.author), ago(typeof c.time === 'number' ? c.time * 1000 : NaN)].filter(Boolean).join(' · '),
+    }));
+  return { view: answer.view, branch: text(answer.branch) || null, rows, truncated: answer.truncated === true };
 }
 
 function diffList(rows, label) {
@@ -3020,12 +3051,64 @@ function conversation(machineId, sessionId) {
     read(false);
   }
 
+  // -- git
+
+  // The branches or the latest commits of the session's repository, as its
+  // machine's server reads them. A view tapped is read anew; while it is on
+  // its way the switch waits, and a read that fails says why and keeps what
+  // was shown.
+  function showGit() {
+    const sheet = toolPanel(t('tools.git'), h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('git.loading')));
+    let shown = null; // gitView's answer
+    let reading = false;
+    let error = '';
+    const draw = () => {
+      const on = shown?.view ?? GIT_VIEWS[0];
+      const views = h('div', { class: 'acts', role: 'group', 'aria-label': t('tools.git') }, GIT_VIEWS.map((view) => h('button', {
+        class: `btn small ${view === on ? 'primary' : 'sec'}`, type: 'button', 'aria-pressed': String(view === on),
+        disabled: reading, 'data-key': `git-${view}`, onclick: () => read(view),
+      }, view === 'log' ? t('git.log') : t('git.branches'))));
+      const cut = shown?.truncated
+        ? h('p', { class: 'note' }, shown.view === 'log' ? t('git.cut_log', { n: shown.rows.length }) : t('git.cut_branches', { n: shown.rows.length }))
+        : null;
+      refill(sheet.body, [
+        views,
+        error ? h('p', { class: 'err', role: 'alert' }, error) : null,
+        shown ? [
+          h('p', { class: 'line' }, shown.branch ? t('git.on_branch', { branch: shown.branch }) : t('git.detached')),
+          shown.rows.length ? h('ul', { class: 'runs' }, shown.rows.map((row) => h('li', { class: row.current ? 'live' : '' },
+            h('div', { class: 'rh' }, h('b', {}, row.title), row.current ? h('span', { class: 'st on' }, t('git.current')) : null),
+            row.line ? h('p', { class: 'meta' }, row.line) : null)))
+            : h('p', { class: 'hint' }, shown.view === 'log' ? t('git.no_commits') : t('git.no_branches')),
+          cut,
+        ] : null,
+      ]);
+    };
+    const read = async (view) => {
+      if (reading) return;
+      reading = true;
+      if (shown || error) draw();
+      try {
+        const answer = gitView(await request(`api/git?machine=${encodeURIComponent(machineId)}&session=${encodeURIComponent(sessionId)}&view=${view}`));
+        if (!answer) throw new Error(t('git.unreadable'));
+        shown = answer;
+        error = '';
+      } catch (err) {
+        error = err.message;
+      }
+      reading = false;
+      draw();
+    };
+    read(GIT_VIEWS[0]);
+  }
+
   // -- the drawers
 
   // The tools of the tool drawer: each opens there with what its sheet
   // showed; Stats and Settings are screens of their own.
   const TOOLS = {
     changes: { title: () => t('tools.changes'), icon: 'diff', show: showChanges },
+    git: { title: () => t('tools.git'), icon: 'code', show: showGit },
     agents: { title: () => t('tools.agents'), icon: 'agents', show: showAgents },
     jobs: { title: () => t('tools.jobs'), icon: 'jobs', show: showJobs },
     plan: { title: () => t('tools.plan'), icon: 'list', show: showTodo },

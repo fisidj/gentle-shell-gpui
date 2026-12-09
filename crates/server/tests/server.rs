@@ -2324,9 +2324,9 @@ fn a_session_folders_text_file_is_read_and_nothing_outside_it() {
     assert_eq!(read("..%2Foutside.txt"), (200, json!({"error": outside})));
 }
 
-/// A session repository's branches and latest commits over the relay; a
-/// folder that is no repository, a view that isn't one and a session that
-/// isn't there say why.
+/// A session repository's branches and latest commits over the relay and
+/// through phone access; a folder that is no repository, a view that isn't
+/// one and a session that isn't there say why.
 #[test]
 fn a_session_repository_answers_its_branches_and_latest_commits() {
     let found = Command::new("git").arg("--version").output();
@@ -2335,7 +2335,19 @@ fn a_session_repository_answers_its_branches_and_latest_commits() {
         return;
     }
     let scratch = Scratch::new("git");
+    let port = free_port();
+    let started = scratch
+        .command("start")
+        .arg(format!("--web={port}"))
+        .arg("--web-local")
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
     let client = scratch.client();
+    client.send(&relay::make_host(&[])).unwrap();
+    let web = web_of(&client);
+    assert_eq!((web.on, web.port, web.error), (true, port, None));
+    let port = (port, web.prefix.as_str());
     let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
     let git = |args: &[&str]| {
         let out = Command::new("git")
@@ -2436,6 +2448,59 @@ fn a_session_repository_answers_its_branches_and_latest_commits() {
     assert_eq!(
         next(&client, "error")["message"],
         "there is no such session"
+    );
+
+    // Through phone access, once the hub reaches this machine.
+    let mut events = Events::open(port, "/api/events");
+    while events.next_of("machines")[0]["sessions"][0]["id"] != session.as_str() {}
+    let read = |session: &str, view: &str| {
+        http(
+            port,
+            "GET",
+            &format!("/api/git?machine=this&session={session}&view={view}"),
+            None,
+            None,
+        )
+    };
+    let (status, answer) = read(&session, "branches");
+    assert_eq!(status, 200, "{answer}");
+    let branches = relay::parse_git(&answer).expect("a git answer");
+    assert_eq!(
+        (
+            branches.view,
+            branches.branch.as_deref(),
+            branches.truncated
+        ),
+        (relay::GitView::Branches, Some("main"), false)
+    );
+    assert_eq!(
+        branches
+            .branches
+            .iter()
+            .map(|branch| (branch.name.as_str(), branch.current))
+            .collect::<Vec<_>>(),
+        vec![("feature", false), ("main", true)]
+    );
+    let (status, answer) = read(&session, "log");
+    assert_eq!(status, 200, "{answer}");
+    let log = relay::parse_git(&answer).expect("a git answer");
+    assert_eq!(
+        log.commits
+            .iter()
+            .map(|commit| commit.subject.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Second", "First"]
+    );
+    assert_eq!(
+        read(&session, "status"),
+        (
+            400,
+            json!({"error": "view must be \"branches\" or \"log\""})
+        )
+    );
+    assert_eq!(
+        read("nope", "log"),
+        (200, json!({"error": "there is no such session"}))
     );
 }
 

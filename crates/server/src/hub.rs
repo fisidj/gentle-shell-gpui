@@ -412,10 +412,6 @@ impl Hub {
 
     /// `view` of the repository of `session`'s folder on `machine`, as its
     /// server's `git`.
-    #[allow(
-        dead_code,
-        reason = "GET /api/git (web.rs) comes with the phone's panel"
-    )]
     pub fn git_read(
         &self,
         machine: &str,

@@ -19,6 +19,9 @@
 //! - `GET /api/file?machine=<id>&session=<id>&path=<path>`: the server's
 //!   `file`, a text file of that session's folder (up to
 //!   `pi_rpc::remote::relay::FILE_LIMIT` bytes), or `{error}`.
+//! - `GET /api/git?machine=<id>&session=<id>&view=branches|log`: the
+//!   server's `git`, that session repository's branches or latest commits,
+//!   or `{error}`; any other view is 400.
 //! - `POST /api/open` `{machine,cwd}`: `{session}`.
 //! - `GET /api/workspaces`: `{machine, workspaces: [{name, root, icon?,
 //!   color}]}`, this computer's desktop workspaces (`workspaces.rs`) for
@@ -55,6 +58,7 @@ use anyhow::{Context as _, Result};
 use pi_rpc::desktop_rpc::{
     BackgroundPolicy, MAX_SESSION_ID_UNITS, MAX_SESSIONS_LIMIT, PermissionMode, ReviewScope,
 };
+use pi_rpc::remote::relay::GitView;
 use serde_json::{Value, json};
 
 use crate::hub::{Failure, Hub};
@@ -794,6 +798,7 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         ("POST", "/api/answer") => answer(hub, &request),
         ("GET", "/api/browse") => browse(hub, &request),
         ("GET", "/api/file") => read_file(hub, &request),
+        ("GET", "/api/git") => git(hub, &request),
         ("GET", "/api/workspaces") => Ok(workspaces(auth)),
         ("POST", "/api/open") => open(hub, &request),
         ("POST", "/api/desktop") => desktop(hub, &request),
@@ -801,7 +806,7 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         ("GET", "/api/push") => push_state(auth, &request),
         ("POST", "/api/push") => push_change(auth, &request),
         ("POST", "/api/close") => close(hub, &request),
-        (_, "/api/events" | "/api/session" | "/api/browse" | "/api/file")
+        (_, "/api/events" | "/api/session" | "/api/browse" | "/api/file" | "/api/git")
         | (_, "/api/command" | "/api/answer" | "/api/open" | "/api/desktop")
         | (_, "/api/approve" | "/api/push" | "/api/close" | "/api/workspaces") => {
             Err((405, "that method is not served there".into()))
@@ -1155,6 +1160,21 @@ fn read_file(hub: &Hub, request: &Request) -> Answer {
     };
     hub.read_file(field("machine")?, field("session")?, field("path")?)
         .or_else(failed)
+}
+
+/// `GET /api/git?machine&session&view`: the branches or the latest commits
+/// of the session's repository; any other view is refused before any
+/// machine is asked.
+fn git(hub: &Hub, request: &Request) -> Answer {
+    let field = |name: &str| {
+        request
+            .query(name)
+            .ok_or((400, format!("{name} is missing")))
+    };
+    let (machine, session) = (field("machine")?, field("session")?);
+    let view = GitView::parse(&json!(field("view")?))
+        .ok_or((400, "view must be \"branches\" or \"log\"".to_string()))?;
+    hub.git_read(machine, session, view).or_else(failed)
 }
 
 /// `GET /api/workspaces`: this computer's desktop workspaces, read again
@@ -1697,6 +1717,108 @@ mod tests {
                  Tailscale-User-Login: me@example.com\r\nContent-Type: application/json\r\n\
                  Content-Length: 0\r\n\r\n"
             ),
+        );
+        assert_eq!(posted.0, 405);
+        hub.stop();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_repository_is_read_behind_the_same_guard_as_a_file() {
+        let dir = std::env::temp_dir().join(format!("gss-web-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // No server answers for this machine here: the hub can't reach it.
+        let hub = Hub::start(
+            crate::paths::Paths::in_dir(&dir.join("state")),
+            "test".into(),
+            &[],
+        );
+        let auth = Auth {
+            local: false,
+            prefix: "secret".into(),
+            machine: Mutex::new(Some((Instant::now(), machine("me@example.com").unwrap()))),
+            push: None,
+            workspaces: None,
+        };
+        let get = |target: &str, login: Option<&str>| {
+            let login = login
+                .map(|login| format!("Tailscale-User-Login: {login}\r\n"))
+                .unwrap_or_default();
+            served(
+                &hub,
+                &auth,
+                &format!("GET /secret{target} HTTP/1.1\r\nHost: box.tail1.ts.net\r\n{login}\r\n"),
+            )
+        };
+
+        // Refused exactly as a file is: without tailscale serve's owner, or
+        // as someone else.
+        for login in [None, Some("you@example.com")] {
+            for view in ["branches", "log"] {
+                let refused = get(
+                    &format!("/api/git?machine=this&session=s1&view={view}"),
+                    login,
+                );
+                assert_eq!(refused.0, 403, "{login:?}");
+                assert_eq!(
+                    refused,
+                    get("/api/file?machine=this&session=s1&path=a.md", login),
+                    "{login:?}"
+                );
+            }
+        }
+        // The owner: the machine's answer, or why there is none, as a file.
+        let owner = Some("me@example.com");
+        for view in ["branches", "log"] {
+            assert_eq!(
+                get(
+                    &format!("/api/git?machine=nope&session=s1&view={view}"),
+                    owner
+                ),
+                (404, json!({"error": "there is no machine \"nope\""}))
+            );
+            let (status, unreachable) = get(
+                &format!("/api/git?machine=this&session=s1&view={view}"),
+                owner,
+            );
+            assert_eq!(status, 502, "{view}");
+            assert!(unreachable["error"].is_string(), "{unreachable}");
+        }
+        for (target, missing) in [
+            ("/api/git?session=s1&view=log", "machine"),
+            ("/api/git?machine=this&view=log", "session"),
+            ("/api/git?machine=this&session=s1", "view"),
+        ] {
+            assert_eq!(
+                get(target, owner),
+                (400, json!({"error": format!("{missing} is missing")})),
+                "{target}"
+            );
+        }
+        // Any other view is refused before any machine is asked: even one
+        // that isn't there.
+        for target in [
+            "/api/git?machine=this&session=s1&view=status",
+            "/api/git?machine=nope&session=s1&view=Log",
+            "/api/git?machine=this&session=s1&view=",
+        ] {
+            assert_eq!(
+                get(target, owner),
+                (
+                    400,
+                    json!({"error": "view must be \"branches\" or \"log\""})
+                ),
+                "{target}"
+            );
+        }
+        // Only read: any other method is not served there.
+        let posted = served(
+            &hub,
+            &auth,
+            "POST /secret/api/git?machine=this&session=s1&view=log HTTP/1.1\r\n\
+             Host: box.tail1.ts.net\r\nTailscale-User-Login: me@example.com\r\n\
+             Content-Type: application/json\r\nContent-Length: 0\r\n\r\n",
         );
         assert_eq!(posted.0, 405);
         hub.stop();

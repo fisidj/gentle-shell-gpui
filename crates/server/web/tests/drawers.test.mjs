@@ -44,7 +44,7 @@ test('in Spanish the drawers, their tools and the way back read in Spanish', asy
   await p.tap(toggle(p, 'right'));
   const right = drawer(p, 'right');
   assert.equal(right.attrs['aria-label'], 'Herramientas');
-  assert.deepEqual(right.find((e) => e.tag === 'nav').children.map((e) => e.textContent), ['Cambios', 'Subagentes', 'Procesos en segundo plano', 'Sesión', 'Estadísticas', 'Perfiles', 'Configuración']);
+  assert.deepEqual(right.find((e) => e.tag === 'nav').children.map((e) => e.textContent), ['Cambios', 'Git', 'Subagentes', 'Procesos en segundo plano', 'Sesión', 'Estadísticas', 'Perfiles', 'Configuración']);
   await p.tap(named(right, 'Subagentes'));
   assert.equal(right.attrs['aria-label'], 'Subagentes');
   assert.equal(right.find((e) => e.className === 'dback').textContent, 'Herramientas');
@@ -180,7 +180,7 @@ test('every tool opens in the tool drawer at full width, with Back to the list a
   const right = drawer(p, 'right');
   const list = () => right.find((e) => e.tag === 'nav').children.map((e) => [e.tag, e.textContent, e.attrs.href || '']);
   assert.deepEqual(list(), [
-    ['button', 'Changes', ''], ['button', 'Subagents', ''], ['button', 'Background processes', ''],
+    ['button', 'Changes', ''], ['button', 'Git', ''], ['button', 'Subagents', ''], ['button', 'Background processes', ''],
     ['button', 'Session', ''], ['a', 'Stats', '#/stats'], ['button', 'Profiles', ''], ['a', 'Settings', '#/settings'],
   ]);
   assert.equal(classes(right).includes('wide'), false);

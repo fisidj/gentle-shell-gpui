@@ -21,6 +21,7 @@ import {
   folderKey,
   folderMemory,
   folderMemoryText,
+  gitView,
   groupOf,
   historyPage,
   historyRow,
@@ -950,13 +951,13 @@ test('projectGroups groups each machine’s sessions by their folder, counts the
 });
 
 test('drawerTools lists the tools of the tool drawer in the desktop rail’s order, the plan only while the agent has one', () => {
-  assert.deepEqual(drawerTools({ plan: false }), ['changes', 'agents', 'jobs', 'session', 'stats', 'profiles', 'settings']);
-  assert.deepEqual(drawerTools({ plan: true }), ['changes', 'agents', 'jobs', 'plan', 'session', 'stats', 'profiles', 'settings']);
+  assert.deepEqual(drawerTools({ plan: false }), ['changes', 'git', 'agents', 'jobs', 'session', 'stats', 'profiles', 'settings']);
+  assert.deepEqual(drawerTools({ plan: true }), ['changes', 'git', 'agents', 'jobs', 'plan', 'session', 'stats', 'profiles', 'settings']);
 });
 
 test('drawerTools lists History after Session once the session’s extension offers it', () => {
-  assert.deepEqual(drawerTools({ history: true }), ['changes', 'agents', 'jobs', 'session', 'history', 'stats', 'profiles', 'settings']);
-  assert.deepEqual(drawerTools({ plan: true, history: true }), ['changes', 'agents', 'jobs', 'plan', 'session', 'history', 'stats', 'profiles', 'settings']);
+  assert.deepEqual(drawerTools({ history: true }), ['changes', 'git', 'agents', 'jobs', 'session', 'history', 'stats', 'profiles', 'settings']);
+  assert.deepEqual(drawerTools({ plan: true, history: true }), ['changes', 'git', 'agents', 'jobs', 'plan', 'session', 'history', 'stats', 'profiles', 'settings']);
 });
 
 test('historyRow names a past conversation by its name, else its first message, with when it was last used, its messages and whether it runs now', () => {
@@ -997,6 +998,45 @@ test('historyPage keeps the rows of the pages read so far and the next page’s 
   assert.equal(again.cursor, null);
   assert.deepEqual(historyPage(null, { sessions: [] }), { rows: [], cursor: null });
   for (const answer of [null, undefined, {}, { sessions: 'a' }, []]) assert.equal(historyPage(first, answer, true), null);
+});
+
+test('gitView reads a git answer: the branches with the checked-out one and how far each is from its upstream, or the commits with hash, author and how long ago; anything else is null', () => {
+  const now = Math.floor(Date.now() / 1000);
+  assert.deepEqual(gitView({
+    type: 'git', view: 'branches', branch: 'main', commits: [], truncated: false,
+    branches: [
+      { name: 'main', current: true, upstream: 'origin/main', ahead: 0, behind: 3 },
+      { name: 'old', current: false, upstream: 'origin/old' },
+      { name: 'local', current: false },
+      { name: '', current: false },
+    ],
+  }), {
+    view: 'branches', branch: 'main', truncated: false,
+    rows: [
+      { title: 'main', current: true, line: 'origin/main · ↑0 ↓3' },
+      { title: 'old', current: false, line: 'origin/old · gone' },
+      { title: 'local', current: false, line: '' },
+    ],
+  });
+  // A detached HEAD has no branch; a commit with no subject goes by its
+  // hash, one with no time it can read says so.
+  assert.deepEqual(gitView({
+    type: 'git', view: 'log', branch: null, branches: [], truncated: true,
+    commits: [
+      { hash: 'abc1234567', short: 'abc1234', subject: 'Fix it', author: 'Ann Lee', time: now - 2 * 3600 },
+      { hash: 'def4567890', short: 'def4567', subject: '  ', author: '', time: 'soon' },
+      { hash: 'x', short: '', subject: 'no hash', author: 'x', time: now },
+    ],
+  }), {
+    view: 'log', branch: null, truncated: true,
+    rows: [
+      { title: 'Fix it', current: false, line: 'abc1234 · Ann Lee · 2h' },
+      { title: 'def4567', current: false, line: 'def4567 · unknown time' },
+    ],
+  });
+  for (const answer of [null, {}, { error: 'not a git repository' }, { type: 'git', view: 'status', branches: [], commits: [] }, { type: 'git', view: 'log', branches: [] }, { type: 'file', view: 'log', branches: [], commits: [] }]) {
+    assert.equal(gitView(answer), null, JSON.stringify(answer));
+  }
 });
 
 test('drawerStep opens one drawer at a time, opens a tool in the right one, and goes back one level', () => {
