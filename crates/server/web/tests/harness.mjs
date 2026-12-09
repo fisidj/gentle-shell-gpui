@@ -123,7 +123,11 @@ export class ServerRefusal {
 // `host.queue` (`{ steering, followUp }`), and `abort` fails with
 // `host.abort` when it is an `Error`. `host.layout(el)`, when set, says
 // where an element sits (`{ top }`). What the reader copies goes in
-// `copied`; the clipboard refuses it while `host.copyFails` is set.
+// `copied`; the clipboard refuses it while `host.copyFails` is set. The
+// session's commands (`get_commands`) answer `host.commands`, a list of them
+// or a function that gives one, as Pi does; an `Error` is a read the session
+// never answers (502), a string Pi's refusal (`success: false`); while not
+// set the answer has no list.
 export function page(host) {
   i18n.setLanguage(host.language ?? 'en');
   const root = new FakeElement('html');
@@ -278,6 +282,12 @@ export function page(host) {
         return reply(200, { type: 'response', command: 'clear_queue', success: true, data: host.queue });
       }
       if (body.command.type === 'abort' && host.abort instanceof Error) return reply(502, { error: host.abort.message });
+      if (body.command.type === 'get_commands' && host.commands !== undefined) {
+        const answer = await (typeof host.commands === 'function' ? host.commands() : host.commands);
+        if (answer instanceof Error) return reply(502, { error: answer.message });
+        if (typeof answer === 'string') return reply(200, { type: 'response', command: 'get_commands', success: false, error: answer });
+        return reply(200, { type: 'response', command: 'get_commands', success: true, data: { commands: answer } });
+      }
       if (body.command.type === 'get_session_stats' && host.stats) {
         return reply(200, { type: 'response', command: 'get_session_stats', success: true, data: host.stats });
       }

@@ -1380,6 +1380,22 @@ export function fileEntries(answer) {
     .sort((a, b) => Number(b.dir) - Number(a.dir) || order(a.name.toLowerCase(), b.name.toLowerCase()) || order(a.name, b.name));
 }
 
+// The commands of a session from Pi's `get_commands` answer (`data`): each
+// one's name and description, in Pi's order; one with no name is left out.
+export function commandRows(data) {
+  if (!Array.isArray(data?.commands)) return [];
+  return data.commands
+    .filter((c) => typeof c?.name === 'string' && c.name)
+    .map((c) => ({ name: c.name, description: typeof c.description === 'string' ? c.description : '' }));
+}
+
+// The commands whose name holds `query`, regardless of case, as the
+// desktop's `/` menu matches them.
+export function matchCommands(rows, query) {
+  const q = String(query).toLowerCase();
+  return rows.filter((row) => row.name.toLowerCase().includes(q));
+}
+
 // A file's size as the desktop's file viewer writes it (`human_size`).
 export function fileSize(bytes) {
   if (bytes < 1024) return `${bytes} B`;
@@ -2366,6 +2382,11 @@ function conversation(machineId, sessionId) {
     e.target.value = '';
   } });
   const attachButton = h('button', { class: 'round attach', type: 'button', 'aria-label': t('conv.attach'), onclick: () => picker.click() }, icon('clip'));
+  // Beside it, the session's commands and a file of its folder, put in the
+  // text; and what typing `/` first offers, over the composer.
+  const slashButton = h('button', { class: 'round slash', type: 'button', 'aria-label': t('commands.title'), onclick: showCommands }, '/');
+  const mentionButton = h('button', { class: 'round mention', type: 'button', 'aria-label': t('mention.title'), onclick: showMention }, '@');
+  const cmdMenu = h('div', { class: 'cmdmenu', hidden: true });
   const thumbs = h('ul', { class: 'thumbs', 'aria-label': t('conv.images') });
   const chips = h('div', { class: 'cbar', role: 'toolbar', 'aria-label': t('conv.session') });
   // A chip's or the task pill's tool, opened in the tool drawer.
@@ -2379,7 +2400,7 @@ function conversation(machineId, sessionId) {
     e.preventDefault();
     send();
   } }, thumbs, h('label', { class: 'sr', for: 'composer' }, t('conv.message_label')), input,
-  h('div', { class: 'ctrls' }, attachButton, chips, sendButton), sendError, picker);
+  h('div', { class: 'ctrls' }, attachButton, slashButton, mentionButton, chips, sendButton), sendError, picker);
   // A swipe up on the composer recalls an earlier prompt, down a later one,
   // while the field is empty or holds one of them and has nothing of its own
   // to scroll.
@@ -2409,7 +2430,7 @@ function conversation(machineId, sessionId) {
   // away from it, and what a copy says.
   const jumpButton = h('button', { class: 'round jump', type: 'button', hidden: true, 'aria-label': t('conv.jump_latest'), onclick: jumpToLatest }, icon('down'));
   const toast = h('p', { class: 'toast', role: 'status', hidden: true });
-  const panel = h('main', { class: 'panel' }, tx, h('div', { class: 'jumpwrap' }, toast, jumpButton), ended, asks, h('div', { class: 'thinkwrap' }, thinking, stopError), queued, form);
+  const panel = h('main', { class: 'panel' }, tx, h('div', { class: 'jumpwrap' }, toast, jumpButton), ended, asks, h('div', { class: 'thinkwrap' }, thinking, stopError), queued, cmdMenu, form);
   const head = h('header', { class: 'convhead' },
     leftButton,
     h('a', { class: 'wschip', href: '#/', 'aria-label': t('nav.back_inbox') }, avatar, h('span', { class: 'tw' }, title, where), icon('chevd', 'cd')),
@@ -2528,6 +2549,7 @@ function conversation(machineId, sessionId) {
   function typed() {
     recalled = -1;
     grow();
+    drawCommandMenu();
   }
 
   // The prompt history: the reader's earlier prompts in this conversation,
@@ -2679,6 +2701,8 @@ function conversation(machineId, sessionId) {
     closeButton.hidden = Boolean(c.ended) || c.gone;
     sendButton.disabled = blocked || blockedSend();
     attachButton.disabled = blocked;
+    slashButton.disabled = blocked;
+    mentionButton.disabled = blocked;
     input.placeholder = working ? t('conv.placeholder_steer') : t('conv.placeholder');
     sendButton.setAttribute('aria-label', working ? t('conv.send_steer') : t('conv.send'));
     follow();
@@ -2763,6 +2787,7 @@ function conversation(machineId, sessionId) {
     recalled = -1;
     drawThumbs();
     grow();
+    drawCommandMenu();
     dispatch(text, sent);
   }
 
@@ -3058,6 +3083,9 @@ function conversation(machineId, sessionId) {
     const tone = contextTone(bar.percent);
     const ring = h('span', { class: `ring ${tone}`.trim(), style: `--p: ${used}`, 'aria-hidden': 'true' });
     items.push(chip(ring, percentText(bar.percent), t('bar.context', { percent: percentText(bar.percent) }), openTool('session'), tone === 'ok' ? '' : tone));
+    // The model, the effort and the context stay in sight together: on a
+    // short row the model's name yields (app.css), the rest scrolls.
+    items.push(h('span', { class: 'cprim' }, items.splice(0)));
     const out = tokenCount(bar.stats?.tokens?.output);
     if (out) items.push(h('span', { class: 'usage' }, t('bar.out', { tokens: out })));
     {
@@ -3071,9 +3099,10 @@ function conversation(machineId, sessionId) {
       const deleted = files.reduce((a, f) => a + (Number(f.deleted) || 0), 0);
       items.push(chip('diff', bar.changes ? (files.length ? `${files.length} · +${added} −${deleted}` : '0') : '…', t('bar.changes', { n: files.length }), openTool('changes')));
     }
-    const focused = document.activeElement?.closest?.('.cbar') ? [...chips.children].indexOf(document.activeElement) : -1;
+    const buttons = () => [...chips.children].flatMap((e) => (e.classList.contains('cprim') ? [...e.children] : [e]));
+    const focused = document.activeElement?.closest?.('.cbar') ? buttons().indexOf(document.activeElement) : -1;
     chips.replaceChildren(...items);
-    if (focused >= 0) chips.children[focused]?.focus();
+    if (focused >= 0) buttons()[focused]?.focus();
   }
 
   async function refreshAgent() {
@@ -3669,11 +3698,68 @@ function conversation(machineId, sessionId) {
 
   // -- files
 
-  // The files of the session's folder, a folder at a time (no further up
-  // than the session's), as its machine's server lists them; a file tapped
-  // is read by its path in that folder and shown as text, with Back to the
-  // listing. While a read is on its way the rows wait, and a read that fails
-  // says why and keeps what was shown.
+  // A folder of the session's folder at a time (no further up than it), as
+  // its machine's server lists it, for the Files panel and the @ mention:
+  // `listing()` is where it is with Up, why a read failed and the rows,
+  // keyed by `key`; a folder tapped is listed, a file tapped goes to
+  // `onFile` with its path in the session's folder (`/` between names).
+  // While a read is on its way the rows wait, a read that fails says why and
+  // keeps what was shown, and one that answers once `shown()` no longer
+  // holds draws nothing; `draw()` shows the rest. `attempt` runs another
+  // read the same way.
+  function folderBrowser(root, { key, shown, draw, onFile }) {
+    const b = {
+      at: [], // the folder listed, as its names below the session's
+      rows: null, // fileEntries' answer for it
+      reading: false,
+      error: '',
+      folderName: () => b.at.at(-1) ?? basename(root),
+      listing: () => [
+        h('div', { class: 'where-row' },
+          h('span', { class: 'path' }, [basename(root), ...b.at].join('/')),
+          h('button', { class: 'btn sec small', type: 'button', disabled: !b.at.length || b.reading, 'data-key': `${key}-up`, onclick: () => b.list(b.at.slice(0, -1)) }, icon('up'), t('open.up'))),
+        b.error ? h('p', { class: 'err', role: 'alert' }, b.error) : null,
+        !b.rows && b.error ? h('button', { class: 'btn sec small', type: 'button', disabled: b.reading, 'data-key': `${key}-retry`, onclick: () => b.list(b.at) }, t('common.try_again')) : null,
+        b.rows && (b.rows.length
+          ? h('ul', { class: 'opts', 'aria-label': t('files.in', { name: b.folderName() }) }, b.rows.map((row) => h('li', {}, h('button', {
+            class: 'opt compact', type: 'button', disabled: b.reading, 'data-key': `${key}-${row.dir ? 'd' : 'f'}-${row.name}`,
+            onclick: () => (row.dir ? b.list([...b.at, row.name]) : onFile([...b.at, row.name].join('/'))),
+          }, h('span', { class: 'oi' }, icon(row.dir ? 'folder' : 'doc')), h('span', { class: 'ol' }, h('b', {}, row.name)), row.dir ? icon('chev', 'go') : null))))
+          : h('p', { class: 'hint' }, t('files.empty'))),
+      ],
+      // Read with `ask`, which throws when the answer is not what it wants;
+      // `done` then keeps it.
+      attempt: async (ask, done) => {
+        if (b.reading) return;
+        b.reading = true;
+        if (b.rows || b.error) draw();
+        try {
+          const answer = await ask();
+          if (!shown()) return;
+          done(answer);
+          b.error = '';
+        } catch (err) {
+          if (!shown()) return;
+          b.error = err.message;
+        }
+        b.reading = false;
+        draw();
+      },
+      list: (path) => b.attempt(async () => {
+        const listed = fileEntries(await request(`api/browse?machine=${encodeURIComponent(machineId)}&path=${encodeURIComponent(path.reduce(joinPath, root))}`));
+        if (!listed) throw new Error(t('files.unreadable_folder'));
+        return listed;
+      }, (listed) => {
+        b.at = path;
+        b.rows = listed;
+      }),
+    };
+    return b;
+  }
+
+  // The files of the session's folder (`folderBrowser`); a file tapped is
+  // read by its path in that folder and shown as text, with Back to the
+  // listing.
   function showFiles() {
     const sheet = toolPanel(t('tools.files'), h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('files.loading')));
     const root = meta().session?.cwd;
@@ -3681,75 +3767,150 @@ function conversation(machineId, sessionId) {
       refill(sheet.body, h('p', { class: 'err', role: 'alert' }, t('files.no_folder')));
       return;
     }
-    let at = []; // the folder listed, as its names below the session's
-    let rows = null; // fileEntries' answer for it
     let open = null; // the file shown: fileView's answer and its path in the folder
-    let reading = false;
-    let error = '';
-    const folderName = () => at.at(-1) ?? basename(root);
     const draw = () => {
-      const failed = error ? h('p', { class: 'err', role: 'alert' }, error) : null;
       if (open) {
         refill(sheet.body, [
-          h('button', { class: 'btn sec small', type: 'button', 'data-key': 'files-back', onclick: () => { open = null; draw(); } }, icon('back'), t('files.back', { name: folderName() })),
+          h('button', { class: 'btn sec small', type: 'button', 'data-key': 'files-back', onclick: () => { open = null; draw(); } }, icon('back'), t('files.back', { name: browser.folderName() })),
           h('div', { class: 'where-row' }, h('span', { class: 'path', title: open.file.path }, open.path), h('span', { class: 'meta' }, open.file.size)),
           h('div', { class: 'tool-detail' }, h('pre', { 'aria-label': t('files.text', { name: basename(open.path) }) }, open.file.text)),
           open.file.truncated ? h('p', { class: 'note' }, t('files.cut', { size: open.file.size })) : null,
         ]);
         return;
       }
-      refill(sheet.body, [
-        h('div', { class: 'where-row' },
-          h('span', { class: 'path' }, [basename(root), ...at].join('/')),
-          h('button', { class: 'btn sec small', type: 'button', disabled: !at.length || reading, 'data-key': 'files-up', onclick: () => list(at.slice(0, -1)) }, icon('up'), t('open.up'))),
-        failed,
-        !rows && error ? h('button', { class: 'btn sec small', type: 'button', disabled: reading, 'data-key': 'files-retry', onclick: () => list(at) }, t('common.try_again')) : null,
-        rows && (rows.length
-          ? h('ul', { class: 'opts', 'aria-label': t('files.in', { name: folderName() }) }, rows.map((row) => h('li', {}, h('button', {
-            class: 'opt compact', type: 'button', disabled: reading, 'data-key': `files-${row.dir ? 'd' : 'f'}-${row.name}`,
-            onclick: () => (row.dir ? list([...at, row.name]) : read(row.name)),
-          }, h('span', { class: 'oi' }, icon(row.dir ? 'folder' : 'doc')), h('span', { class: 'ol' }, h('b', {}, row.name)), row.dir ? icon('chev', 'go') : null))))
-          : h('p', { class: 'hint' }, t('files.empty'))),
-      ]);
+      refill(sheet.body, browser.listing());
     };
-    // Read with `ask`, which throws when the answer is not what it wants;
-    // `done` then keeps it. One that answers after the reader left the
-    // panel is dropped.
-    const attempt = async (ask, done) => {
-      if (reading) return;
-      reading = true;
-      if (rows || error) draw();
-      try {
-        const answer = await ask();
-        if (!sheet.shown()) return;
-        done(answer);
-        error = '';
-      } catch (err) {
-        if (!sheet.shown()) return;
-        error = err.message;
-      }
-      reading = false;
-      draw();
-    };
-    const list = (path) => attempt(async () => {
-      const listed = fileEntries(await request(`api/browse?machine=${encodeURIComponent(machineId)}&path=${encodeURIComponent(path.reduce(joinPath, root))}`));
-      if (!listed) throw new Error(t('files.unreadable_folder'));
-      return listed;
-    }, (listed) => {
-      at = path;
-      rows = listed;
+    const read = (path) => browser.attempt(async () => {
+      const file = fileView(await request(`api/file?machine=${encodeURIComponent(machineId)}&session=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(path)}`));
+      if (!file) throw new Error(t('files.unreadable_file'));
+      return file;
+    }, (file) => {
+      open = { path, file };
     });
-    const read = (name) => {
-      const path = [...at, name].join('/');
-      return attempt(async () => {
-        const file = fileView(await request(`api/file?machine=${encodeURIComponent(machineId)}&session=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(path)}`));
-        if (!file) throw new Error(t('files.unreadable_file'));
-        return file;
-      }, (file) => {
-        open = { path, file };
+    const browser = folderBrowser(root, { key: 'files', shown: () => sheet.shown(), draw, onFile: read });
+    browser.list([]);
+  }
+
+  // -- commands and mentions
+
+  // The session's commands (Pi's `get_commands`: extension commands, prompt
+  // templates and skills), read once for the screen's life; a read that
+  // fails says why where they show, and the next look asks again.
+  let commandList = null;
+  let commandError = '';
+  let commandRead = null;
+  function readCommands() {
+    if (!commandList && !commandRead) {
+      commandError = '';
+      commandRead = command({ type: 'get_commands' }).then((answer) => {
+        commandList = commandRows(answer?.data);
+      }, (error) => {
+        commandError = t('commands.unreadable', { error: error.message });
+      }).finally(() => {
+        commandRead = null;
       });
+    }
+    return commandRead || Promise.resolve();
+  }
+
+  // The commands as rows, each tapped going to `pick` by its name; or what
+  // stands for them while they are read or can't be.
+  function commandsView(rows, pick) {
+    if (rows) {
+      return h('ul', { class: 'opts', 'aria-label': t('commands.title') }, rows.map((row) => h('li', {}, h('button', {
+        class: 'opt compact', type: 'button', 'data-key': `cmd-${row.name}`, onclick: () => pick(row.name),
+      }, h('span', { class: 'ol' }, h('b', {}, row.name), row.description ? h('span', { class: 'd' }, row.description) : null)))));
+    }
+    return commandError
+      ? h('p', { class: 'err', role: 'alert' }, commandError)
+      : h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('commands.loading'));
+  }
+
+  // The / button's sheet: the commands, narrowed by its search.
+  function showCommands() {
+    const search = h('input', { type: 'search', class: 'search', 'aria-label': t('commands.search'), placeholder: t('commands.search'), autocomplete: 'off', oninput: () => draw() });
+    const list = h('div', { class: 'cmds' });
+    const sheet = openSheet(t('commands.title'), [search, list]);
+    const pick = (name) => {
+      sheet.close();
+      putCommand(name);
     };
-    list([]);
+    const draw = () => {
+      if (!commandList) {
+        refill(list, commandsView(null, pick));
+        return;
+      }
+      const rows = matchCommands(commandList, search.value.trim());
+      refill(list, rows.length ? commandsView(rows, pick) : h('p', { class: 'hint' }, commandList.length ? t('commands.no_match') : t('commands.none')));
+    };
+    if (!commandList) readCommands().then(() => { if (sheet.body.isConnected) draw(); });
+    draw();
+  }
+
+  // What typing `/` first offers over the composer, as the desktop's menu:
+  // the commands whose name holds what follows it, until a space ends it.
+  // Shown, it is a look: commands not read yet are asked for.
+  function drawCommandMenu() {
+    const query = /^\/(\S*)$/.exec(input.value)?.[1];
+    if (query === undefined) {
+      cmdMenu.hidden = true;
+      return;
+    }
+    if (cmdMenu.hidden && !commandList) readCommands().then(() => { if (title.isConnected) drawCommandMenu(); });
+    const rows = commandList && matchCommands(commandList, query);
+    if (rows && !rows.length) {
+      cmdMenu.hidden = true;
+      return;
+    }
+    cmdMenu.hidden = false;
+    refill(cmdMenu, commandsView(rows, putCommand));
+  }
+
+  // `/name ` at the start of the field, in place of a command being typed
+  // there; the rest of the text follows it. Nothing is sent.
+  function putCommand(name) {
+    const typing = /^\/\S*/.exec(input.value)?.[0] ?? '';
+    const head = `/${name} `;
+    input.value = head + input.value.slice(typing.length).replace(/^\s+/, '');
+    typed();
+    input.focus();
+    input.setSelectionRange?.(head.length, head.length);
+  }
+
+  // The @ button's sheet: the session's folder to browse (`folderBrowser`);
+  // a file tapped goes into the text where the cursor was.
+  function showMention() {
+    const from = input.selectionStart ?? input.value.length;
+    const to = input.selectionEnd ?? from;
+    const sheet = openSheet(t('mention.title'), h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('files.loading')));
+    const root = meta().session?.cwd;
+    if (!root) {
+      refill(sheet.body, h('p', { class: 'err', role: 'alert' }, t('files.no_folder')));
+      return;
+    }
+    const browser = folderBrowser(root, {
+      key: 'mention',
+      shown: () => sheet.body.isConnected,
+      draw: () => refill(sheet.body, browser.listing()),
+      onFile: (path) => {
+        sheet.close();
+        mention(path, from, to);
+      },
+    });
+    browser.list([]);
+  }
+
+  // `@path` in place of the text from `from` to `to`, as the desktop's `@`
+  // menu writes it (path_menu.rs): a reference that opens a word, and a
+  // space after it only when it ends the text. Nothing is sent.
+  function mention(path, from, to) {
+    const before = input.value.slice(0, from);
+    const after = input.value.slice(to);
+    const ref = `${before && !/\s$/.test(before) ? ' ' : ''}@${path}${after ? '' : ' '}`;
+    input.value = before + ref + after;
+    typed();
+    input.focus();
+    input.setSelectionRange?.(before.length + ref.length, before.length + ref.length);
   }
 
   // -- git

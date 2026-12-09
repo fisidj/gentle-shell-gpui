@@ -278,7 +278,9 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .convhead h1 { font-size: var(--body-size); font-weight: 600; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .convhead .where { font: var(--meta-size)/1.45 var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .wschip .cd { width: .875rem; height: .875rem; color: var(--faint) }
-.panel { position: relative; margin: 0 var(--gutter) var(--gutter); background: var(--panel); border: 1px solid var(--edge); border-radius: var(--panel-radius); overflow: hidden }
+/* It clips its corners without being a box the browser can scroll: a focus
+   would scroll it to the caret and leave it so once the keyboard went. */
+.panel { position: relative; margin: 0 var(--gutter) var(--gutter); background: var(--panel); border: 1px solid var(--edge); border-radius: var(--panel-radius); overflow: hidden; overflow: clip }
 .tx { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: var(--inset) 10px; display: flex; flex-direction: column; gap: var(--inset); font-size: var(--body-size) }
 .has-todo .tx { padding-top: calc(44px + 2 * var(--gap)) }
 .tx > :first-child { margin-top: auto }
@@ -382,7 +384,7 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .ended { flex: none; margin: 0 var(--inset) var(--gutter); padding: var(--gap) var(--inset); border-radius: var(--row-radius); background: var(--well); color: var(--muted); font-size: var(--tab-size) }
 
 /* A pending question or permission */
-.asks { flex: none; max-height: 55dvh; overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--inset); display: grid; gap: var(--gutter) }
+.asks { flex: 0 1 auto; min-height: 0; max-height: 55dvh; overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--inset); display: grid; gap: var(--gutter) }
 .ask { display: grid; gap: var(--gap); padding: var(--inset); border-radius: var(--panel-radius); background: var(--surface); border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent) }
 .ask .q { font-size: var(--title-size); font-weight: 650; overflow-wrap: anywhere }
 .ask .msg { color: var(--muted); font-size: var(--tab-size); white-space: pre-wrap; overflow-wrap: anywhere }
@@ -420,7 +422,7 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .composer textarea { display: block; width: 100%; min-height: 1.5em; max-height: 9.5rem; margin: 0; padding: 2px; resize: none; border: 0; outline: 0; background: none; color: var(--fg); font-size: var(--title-size); line-height: 1.5; caret-color: var(--petal) }
 .composer textarea::placeholder { color: var(--muted) }
 .composer textarea:disabled { cursor: not-allowed }
-.ctrls { display: flex; align-items: center; gap: 2px; margin: 2px calc(var(--gutter) * -1) 0 }
+.ctrls { display: flex; align-items: center; gap: 0; margin: 2px calc(var(--gutter) * -1) 0 }
 .round { width: 44px; height: 44px; border-radius: 999px; display: grid; place-items: center; flex: none }
 /* A 34 px disc in a 44 px target. */
 .round.send { background: var(--petal); background-clip: padding-box; border: 5px solid transparent; color: var(--on-accent) }
@@ -616,8 +618,15 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .plan li.blocked .ck { border-color: var(--warning); color: var(--warning) }
 
 /* The composer's images and bar */
-.round.attach { color: var(--muted) }
-.round.attach:hover:not(:disabled) { color: var(--fg); background: var(--hover) }
+.round.attach, .round.slash, .round.mention { color: var(--muted) }
+.round.attach:hover:not(:disabled), .round.slash:hover:not(:disabled), .round.mention:hover:not(:disabled) { color: var(--fg); background: var(--hover) }
+/* `/` (the session's commands) and `@` (a file to mention), as typed. */
+.round.slash, .round.mention { font: 600 var(--title-size)/1 var(--mono) }
+/* What typing `/` first offers, over the composer. It gives up its height
+   before the composer does, so the field stays in sight. */
+.cmdmenu { flex: 0 1 auto; min-height: 0; max-height: 10rem; overflow-y: auto; overscroll-behavior: contain; margin: 0 var(--gutter) var(--gap); padding: 4px; background: var(--popover); border: 1px solid var(--border); border-radius: var(--card-radius); box-shadow: var(--island-shadow) }
+.cmdmenu .err, .cmdmenu .loading { padding: var(--gap) var(--inset) }
+.sheet .search { width: 100%; min-height: 44px; padding: var(--gap) var(--inset); border-radius: var(--row-radius); border: 1px solid var(--edge); background: var(--well); font-size: var(--title-size) }
 /* Over the transcript's foot, taking no room: back to the latest message
    (at the right) and what a copy says (in the middle). */
 .jumpwrap { flex: none; position: relative; height: 0; z-index: 3 }
@@ -632,7 +641,11 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 /* The session's chips between attach and Send: model, effort, context,
    output tokens, then profile, subagents, processes and changes. A short row
    scrolls them sideways; attach and Send stay put. */
-.cbar { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none }
+.cbar { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; container-type: inline-size }
+/* The model, the effort and the context, in sight together: the group is
+   the row's width at most, and on a short row the model's name yields
+   (its chevron first); what follows scrolls. */
+.cprim { flex: none; max-width: 100%; display: flex; align-items: center; gap: 2px }
 .cbar::-webkit-scrollbar { display: none }
 .chip-btn { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 44px; max-width: 14rem; padding: 0 var(--gap); border-radius: var(--row-radius); color: var(--muted); font-size: var(--text-xs) }
 .chip-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
@@ -642,7 +655,10 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .chip-btn.live { color: var(--petal) }
 .chip-btn svg { flex: none; width: .9rem; height: .9rem }
 .chip-btn:focus-visible { outline-offset: -2px }
-.chip-btn.model { max-width: min(12rem, 100%); color: var(--petal-active) }
+.chip-btn.model { flex: 0 1 auto; min-width: 44px; overflow: hidden; max-width: 12rem; color: var(--petal-active) }
+@container (max-width: 15rem) {
+  .chip-btn.model > svg { display: none }
+}
 .chip-btn.model svg { width: .75rem; height: .75rem; color: var(--faint) }
 .chip-btn .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--warning) }
 /* The context ring: its share of the context filled clockwise from the top. */
@@ -651,6 +667,12 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .ring.warn { --ring: var(--warning) }
 .ring.bad { --ring: var(--error) }
 .cbar .usage { flex: none; display: inline-flex; align-items: center; padding: 0 var(--gutter); font-size: var(--duration); color: var(--muted); white-space: nowrap }
+/* The output tokens go first on a row too short for them after the widest
+   model, effort and context: hidden whole, never cut (the session's stats
+   keep them). */
+@container (max-width: 25rem) {
+  .cbar .usage { display: none }
+}
 
 /* Sheets */
 .sheet-back { position: fixed; inset: 0; z-index: 20; background: rgb(0 0 0 / 55%); display: flex; align-items: flex-end; justify-content: center; overscroll-behavior: contain }

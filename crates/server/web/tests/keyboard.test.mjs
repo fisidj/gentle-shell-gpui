@@ -168,6 +168,40 @@ test('a layout read short while it still changes is looked at again as it settle
   assert.deepEqual(h.vars, { '--app-top': '0px', '--app-height': '470px' });
 });
 
+test('the keyboard closing gives the shell back the whole layout, whichever comes first, with no event of its own too', () => {
+  for (const order of ['viewport', 'layout', 'none']) {
+    const h = harness();
+    h.focus('TEXTAREA');
+    h.pan();
+    h.fire('resize');
+    assert.deepEqual(h.vars, { '--app-top': '0px', '--app-height': '447px' }, order);
+    h.blur();
+    const viewport = () => Object.assign(h.viewport, { offsetTop: 0, height: 796 });
+    const layout = () => { h.root.clientHeight = 796; };
+    if (order === 'viewport') { viewport(); h.fire('resize'); layout(); h.resize(); }
+    if (order === 'layout') { layout(); h.resize(); viewport(); h.fire('resize'); }
+    if (order === 'none') { layout(); viewport(); }
+    h.window.scrollY = 0;
+    h.run(150);
+    assert.deepEqual(h.vars, { '--app-top': '0px', '--app-height': '796px' }, order);
+    assert.equal(h.root.classList.contains('keyboard'), false, order);
+  }
+});
+
+test('the panel is never scrolled away from its content, and a question card gives up height before the composer', () => {
+  // The panel clips its corners without being a box the browser can scroll:
+  // with the keyboard up, a question card and the composer taller than the
+  // panel had iOS scroll it to the caret, and that offset stayed once the
+  // keyboard went (the composer mid-screen, the panel empty under it).
+  const css = readFileSync(new URL('../app.css', import.meta.url), 'utf8');
+  const rule = (selector) => new RegExp(`^${selector.replace('.', '\\.')} \\{([^}]*)\\}`, 'm').exec(css)?.[1] ?? '';
+  assert.match(rule('.panel'), /overflow: hidden; overflow: clip/);
+  // The questions scroll in what is left; the composer keeps its height.
+  assert.match(rule('.asks'), /flex: 0 1 auto; min-height: 0;/);
+  assert.match(rule('.asks'), /overflow-y: auto/);
+  assert.match(rule('.composer'), /flex: none/);
+});
+
 test('the keyboard handling starts with the app', () => {
   assert.match(js, /function boot\(\) \{\r?\n\s*fitViewport\(\);/);
 });
