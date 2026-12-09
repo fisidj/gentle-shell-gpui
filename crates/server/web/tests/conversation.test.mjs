@@ -874,3 +874,129 @@ test('in Spanish each subagent\u2019s state reads in Spanish with its colour, an
   await en.open('Subagents');
   assert.deepEqual(agents.map((a) => en.run(a.agent).find((e) => e.className.startsWith('st ')).textContent), ['running', 'completed', 'cancelled', 'failed', 'parked']);
 });
+
+// S10 (T11): the images a user message carries show as the desktop shows
+// them: thumbnails in the bubble, a tap opens one large.
+const PNG = 'iVBORw0KGgo=';
+const JPEG = '/9j/4AAQSkZJRg==';
+const shot = (mimeType, data) => ({ type: 'image', mimeType, data });
+const VISTO = { role: 'user', content: [{ type: 'text', text: 'Visto' }, shot('image/png', PNG), shot('image/jpeg', JPEG)] };
+// The reader's messages on the page, in order.
+function bubbles(p) {
+  const found = [];
+  p.screen.find((e) => { if (e.className.startsWith('prompt')) found.push(e); return false; });
+  return found;
+}
+// Each thumbnail of `bubble`: its name and, when it shows the image, the
+// image's source and how it loads.
+const tiles = (bubble) => (bubble.find((e) => e.className === 'shots')?.children || []).map((tile) => {
+  const img = tile.find((e) => e.tag === 'img');
+  return img
+    ? { tag: tile.tag, name: tile.attrs['aria-label'], src: img.attrs.src, loading: img.attrs.loading, decoding: img.attrs.decoding, width: img.attrs.width, height: img.attrs.height }
+    : { tag: tile.tag, name: tile.attrs['aria-label'], placeholder: tile.textContent };
+});
+const thumb = (n, count, mime, data) => ({ tag: 'button', name: `Image ${n} of ${count}`, src: `data:${mime};base64,${data}`, loading: 'lazy', decoding: 'async', width: '160', height: '120' });
+const VISTO_TILES = [thumb(1, 2, 'image/png', PNG), thumb(2, 2, 'image/jpeg', JPEG)];
+
+test('a user message with images shows them as thumbnails above its text, from the snapshot and live', async () => {
+  const p = await conversationWith();
+  p.snapshot({ state: { model: MODELS.opus }, messages: [...HISTORY, VISTO] });
+  await p.settle();
+  assert.deepEqual(p.seen().transcript, [...SAID, 'you: Visto [2 images]']);
+  assert.deepEqual(tiles(bubbles(p).at(-1)), VISTO_TILES);
+  // The thumbnails come before the text, as on the desktop, and no count.
+  assert.deepEqual(bubbles(p).at(-1).children.map((e) => e.className || e.tag), ['shots', 'span']);
+
+  const q = await conversationWith();
+  q.record({ type: 'message_start', message: VISTO });
+  q.record({ type: 'message_end', message: VISTO });
+  await q.settle();
+  assert.deepEqual(q.seen().transcript, [...SAID, 'you: Visto [2 images]']);
+  assert.deepEqual(tiles(bubbles(q).at(-1)), VISTO_TILES);
+  // A message of images only shows them.
+  q.record({ type: 'message_start', message: { role: 'user', content: [shot('image/png', PNG)] } });
+  await q.settle();
+  assert.deepEqual(tiles(bubbles(q).at(-1)), [thumb(1, 1, 'image/png', PNG)]);
+});
+
+test('a tap on a thumbnail opens the image large in a dialog that Close or Escape shuts, giving focus back to the thumbnail', async () => {
+  const p = await conversationWith();
+  p.snapshot({ state: { model: MODELS.opus }, messages: [...HISTORY, VISTO] });
+  await p.settle();
+  const [, second] = bubbles(p).at(-1).find((e) => e.className === 'shots').children;
+  await p.tap(second);
+  const dialog = p.sheet('Image 2 of 2');
+  assert.ok(dialog, 'the large view is open');
+  assert.equal(dialog.attrs['aria-modal'], 'true');
+  const big = dialog.find((e) => e.tag === 'img');
+  assert.equal(big.attrs.src, `data:image/jpeg;base64,${JPEG}`);
+  assert.equal(big.attrs.alt, 'Image 2 of 2');
+  await p.key('Escape');
+  assert.equal(p.sheet('Image 2 of 2'), null);
+  assert.equal(p.document.activeElement, second);
+  // Close does the same; the conversation is still there.
+  await p.tap(second);
+  await p.tap(p.sheet('Image 2 of 2').find((e) => e.tag === 'button' && e.attrs['aria-label'] === 'Close'));
+  assert.equal(p.sheet('Image 2 of 2'), null);
+  assert.equal(p.document.activeElement, second);
+  assert.deepEqual(p.seen().transcript, [...SAID, 'you: Visto [2 images]']);
+});
+
+test('an image of a type the phone does not show, or whose data is not plain base64, is a placeholder and never reaches the page as an image', async () => {
+  const p = await conversationWith();
+  const hostile = [
+    shot('image/svg+xml', PNG),
+    shot('text/html', PNG),
+    shot('image/png;charset=utf-8', PNG),
+    shot('image/png', 'AAAA" onerror="alert(1)'),
+    shot('image/png', `${PNG}<script>alert(1)</script>`),
+    shot('image/png', `${PNG}\n`),
+    shot('image/png', ''),
+    { type: 'image', data: PNG },
+    shot('image/gif', 'R0lGODlh'),
+  ];
+  p.snapshot({ state: { model: MODELS.opus }, messages: [...HISTORY, { role: 'user', content: [{ type: 'text', text: 'Look' }, ...hostile] }] });
+  await p.settle();
+  const bubble = bubbles(p).at(-1);
+  const placeholder = (n) => ({ tag: 'div', name: `Image ${n} of 9`, placeholder: `Image ${n}` });
+  assert.deepEqual(tiles(bubble), [1, 2, 3, 4, 5, 6, 7, 8].map(placeholder).concat([thumb(9, 9, 'image/gif', 'R0lGODlh')]));
+  const imgs = [];
+  bubble.find((e) => { if (e.tag === 'img') imgs.push(e.attrs.src); return false; });
+  assert.deepEqual(imgs, ['data:image/gif;base64,R0lGODlh']);
+  // No payload reaches the page as text or as an attribute either.
+  const everything = [];
+  bubble.find((e) => { everything.push(e.textContent, ...Object.values(e.attrs)); return false; });
+  assert.ok(!everything.some((x) => /onerror|script|svg|text\/html/.test(x)), everything.join(' | '));
+  // The placeholders are not buttons: there is nothing to open.
+  assert.equal(bubble.find((e) => e.tag === 'button' && e.attrs['aria-label'] === 'Image 1 of 9'), null);
+});
+
+test('the message on its way shows the picked images as the same thumbnails, and the real message keeps them in the same place', async () => {
+  const p = await conversationWith();
+  await p.pick(PNG);
+  p.type('Visto');
+  await p.send();
+  assert.deepEqual(p.seen().transcript, [...SAID, 'you (sending): Visto [1 image]']);
+  const pending = bubbles(p).at(-1);
+  assert.equal(pending.className, 'prompt pending');
+  assert.deepEqual(tiles(pending), [thumb(1, 1, 'image/png', PNG)]);
+  assert.equal(pending.find((e) => e.className === 'imgs'), null, 'no count where the thumbnails show');
+  p.commands[0].accept();
+  p.record({ type: 'agent_start' });
+  p.record({ type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: 'Visto' }, shot('image/png', PNG)] } });
+  await p.settle();
+  assert.deepEqual(p.seen().transcript, [...SAID, 'you: Visto [1 image]']);
+  const real = bubbles(p).at(-1);
+  assert.equal(real.className, 'prompt');
+  assert.deepEqual(tiles(real), tiles(pending));
+  assert.deepEqual(real.children.map((e) => e.className || e.tag), pending.children.slice(0, 2).map((e) => e.className || e.tag));
+});
+
+test('in Spanish each thumbnail is named “Imagen n de N”', async () => {
+  const p = page({ language: 'es', model: MODELS.mythos, binding: INHERITED });
+  p.snapshot({ state: { model: MODELS.opus }, messages: [...HISTORY, VISTO, { role: 'user', content: [shot('image/bmp', PNG)] }] });
+  await p.settle();
+  const [, visto, bmp] = bubbles(p);
+  assert.deepEqual(tiles(visto).map((x) => x.name), ['Imagen 1 de 2', 'Imagen 2 de 2']);
+  assert.deepEqual(tiles(bmp), [{ tag: 'div', name: 'Imagen 1 de 1', placeholder: 'Imagen 1' }]);
+});

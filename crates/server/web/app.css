@@ -288,6 +288,14 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .prompt.pending { position: relative }
 .prompt .pmark { position: absolute; right: calc(100% + 6px); bottom: 12px; display: grid }
 .prompt .imgs { margin-top: 2px; font-size: var(--text-xs); color: var(--muted) }
+/* A message's images, as the desktop's bubble shows them: 160 x 120
+   thumbnails, cropped, rounded, numbered; a fixed box so nothing moves while
+   one loads or when the real message takes the place of the one sent. */
+.shots { display: flex; flex-wrap: wrap; gap: var(--gap); margin-bottom: var(--gap) }
+.shot { position: relative; flex: none; width: 160px; max-width: 100%; height: 120px; padding: 0; border-radius: var(--row-radius); overflow: hidden; border: 1px solid var(--border-strong); background: var(--well); display: grid; place-items: center; color: var(--faint); font-size: var(--text-xs) }
+.shot img { width: 100%; height: 100%; object-fit: cover; display: block }
+.shot .no { position: absolute; left: 3px; bottom: 3px; padding: 0 4px; border-radius: var(--small-radius); background: var(--well); font: 650 0.625rem/1.5 var(--mono); color: var(--info) }
+.shot-full { display: block; max-width: 100%; height: auto; margin: 0 auto; border-radius: var(--row-radius) }
 .unsent { align-self: flex-end; max-width: min(88%, 35rem); display: grid; justify-items: end; gap: var(--gap) }
 .unsent .prompt { max-width: 100% }
 .unsent .fail { color: var(--error); font-size: var(--tab-size); overflow-wrap: anywhere }

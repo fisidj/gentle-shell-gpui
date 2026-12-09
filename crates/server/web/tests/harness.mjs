@@ -290,14 +290,18 @@ export function page(host) {
     await settle();
   };
   // What the reader sees of the conversation: the field, the transcript (each
-  // message as `you` or `agent`, a message on its way or not sent marked so),
-  // the queued list, the working line, the images waiting, and whether Send
-  // and Stop can be tapped.
+  // message as `you` or `agent`, a message on its way or not sent marked so,
+  // the images it carries counted, as thumbnails or as a count), the queued
+  // list, the working line, the images waiting, and whether Send and Stop can
+  // be tapped.
   const said = (el) => {
     if (!(el instanceof FakeElement) || el.hidden) return [];
     if (el.className === 'outbox') return el.children.flatMap(said);
-    const images = (bubble) => bubble.find((e) => e.className === 'imgs')?.textContent;
-    const text = (bubble) => [bubble.children[0].textContent, images(bubble) && `[${images(bubble)}]`].filter(Boolean).join(' ');
+    const images = (bubble) => {
+      const shots = bubble.find((e) => e.className === 'shots');
+      return shots ? i18n.t('count.images', { n: shots.children.length }) : bubble.find((e) => e.className === 'imgs')?.textContent;
+    };
+    const text = (bubble) => [bubble.children.find((e) => e.tag === 'span')?.textContent, images(bubble) && `[${images(bubble)}]`].filter(Boolean).join(' ');
     if (el.className === 'prompt') return [`you: ${text(el)}`];
     if (el.className === 'prompt pending') return [`you (sending): ${text(el)}`];
     if (el.className === 'unsent') {

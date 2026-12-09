@@ -1274,20 +1274,65 @@ export function pendingGrace(text) {
   return isSlash(text) ? SLASH_GRACE_MS : PROMPT_GRACE_MS;
 }
 
-// The reader's message. One sent from this phone that the session hasn't
-// shown yet (`pending`) has a spinner beside it; one the host did not take
-// (`failed`) says why, with Retry and Edit (`ctx.retry(id)`, `ctx.edit(id)`,
-// blocked while `ctx.busy()`). Both count the images they carry, which the
-// real message does not draw.
+// The image blocks of a message's `content`, as they came: their data is
+// not copied.
+const imagesOf = (content) => (Array.isArray(content) ? content.filter((b) => b?.type === 'image') : []);
+
+// The source an image block (`{mimeType, data}`, as Pi keeps a user
+// message's image and as a picked one is sent) is shown from: a `data:` URL
+// of a type the browser draws, whose data is base64 and nothing else; null
+// for any other, which is never drawn as an image. Built once per block,
+// however often its message is drawn.
+const SHOWN_IMAGE = /^image\/(png|jpeg|gif|webp)$/;
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const imageSrcs = new WeakMap();
+function imageSrc(block) {
+  if (!imageSrcs.has(block)) {
+    const { mimeType, data } = block;
+    const shown = typeof mimeType === 'string' && SHOWN_IMAGE.test(mimeType) && typeof data === 'string' && BASE64.test(data);
+    imageSrcs.set(block, shown ? `data:${mimeType};base64,${data}` : null);
+  }
+  return imageSrcs.get(block);
+}
+
+// The images a reader's message carries, as the desktop draws them: a row
+// of thumbnails of a fixed size over its text, each numbered, which a tap
+// opens large. One the phone can't show is a placeholder that opens nothing.
+function imageStrip(images) {
+  const count = images.length;
+  return h('div', { class: 'shots' }, images.map((block, i) => {
+    const n = i + 1;
+    const name = t('image.of', { n, count });
+    const src = imageSrc(block);
+    if (!src) return h('div', { class: 'shot none', role: 'img', 'aria-label': name }, t('image.alt', { n }));
+    return h('button', { class: 'shot', type: 'button', 'aria-label': name, onclick: (e) => viewImage(src, name, e.currentTarget) },
+      h('img', { src, alt: '', width: 160, height: 120, loading: 'lazy', decoding: 'async' }),
+      h('b', { class: 'no', 'aria-hidden': 'true' }, `#${n}`));
+  }));
+}
+
+// An image large, in a full-screen sheet; closing it gives the focus back
+// to its thumbnail (focused first: a tap doesn't focus a button on iOS).
+function viewImage(src, name, thumbnail) {
+  thumbnail?.focus?.();
+  openSheet(name, h('img', { class: 'shot-full', src, alt: name, decoding: 'async' }), { full: true });
+}
+
+// The reader's message, with the images it carries (counted when only how
+// many is known). One sent from this phone that the session hasn't shown yet
+// (`pending`) has a spinner beside it; one the host did not take (`failed`)
+// says why, with Retry and Edit (`ctx.retry(id)`, `ctx.edit(id)`, blocked
+// while `ctx.busy()`).
 function userBubble(item, ctx) {
-  const images = item.images ? h('span', { class: 'imgs' }, t('count.images', { n: item.images })) : null;
+  const strip = Array.isArray(item.images) && item.images.length ? imageStrip(item.images) : null;
+  const images = typeof item.images === 'number' && item.images ? h('span', { class: 'imgs' }, t('count.images', { n: item.images })) : null;
   if (!item.failed) {
-    return h('div', { class: item.pending ? 'prompt pending' : 'prompt' }, h('span', {}, item.text), images,
+    return h('div', { class: item.pending ? 'prompt pending' : 'prompt' }, strip, h('span', {}, item.text), images,
       item.pending ? [h('span', { class: 'pmark', 'aria-hidden': 'true' }, icon('spin', 'spin')), h('span', { class: 'sr', role: 'status' }, t('send.sending'))] : null);
   }
   const busy = Boolean(ctx.busy?.());
   return h('div', { class: 'unsent' },
-    h('div', { class: 'prompt failed' }, h('span', {}, item.text), images),
+    h('div', { class: 'prompt failed' }, strip, h('span', {}, item.text), images),
     h('p', { class: 'fail', role: 'alert' }, t('send.not_sent', { error: item.failed })),
     h('div', { class: 'acts' },
       h('button', { class: 'btn sec small', type: 'button', disabled: busy, 'data-key': `unsent-${item.id}-retry`, onclick: () => ctx.retry?.(item.id) }, t('send.retry')),
@@ -1299,7 +1344,7 @@ function userBubble(item, ctx) {
 export function renderItem(item, expanded = new Set(), ctx = {}) {
   switch (item.kind) {
     case 'user':
-      return item.pending || item.failed ? userBubble(item, ctx) : h('div', { class: 'prompt' }, h('span', {}, item.text));
+      return userBubble(item, ctx);
     case 'assistant': {
       const text = item.blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n\n').trim();
       const thoughts = item.blocks.filter((b) => b.type === 'thinking').map((b) => thinkingRow(thinkingLook(b, item.streaming)));
@@ -1498,7 +1543,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
       switch (m?.role) {
         case 'user': {
           const text = userText(m);
-          if (text != null) push({ kind: 'user', text });
+          if (text != null) push({ kind: 'user', text, images: imagesOf(m.content) });
           break;
         }
         case 'assistant': {
@@ -1606,7 +1651,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
             if (prompt) unsend((e) => e === prompt);
             unsend((e) => !e.steer && e.failed && e.started && e.text === text);
             for (const e of c.outbox) if (e.failed) e.started = false;
-            push({ kind: 'user', text });
+            push({ kind: 'user', text, images: imagesOf(m.content) });
           } else {
             // A wake-up: the turn is the agent's own, not a prompt's.
             wakeTurn = true;
@@ -1886,7 +1931,7 @@ function conversation(machineId, sessionId) {
     const drawn = JSON.stringify([shown.map((e) => [e.id, e.failed]), blockedSend()]);
     if (drawn !== outboxDrawn) {
       outboxDrawn = drawn;
-      refill(outboxEl, shown.map((e) => renderItem({ kind: 'user', id: e.id, text: e.text, images: e.images.length, pending: !e.failed, failed: e.failed }, expanded, rctx)));
+      refill(outboxEl, shown.map((e) => renderItem({ kind: 'user', id: e.id, text: e.text, images: e.images, pending: !e.failed, failed: e.failed }, expanded, rctx)));
     }
     if (tx.lastElementChild !== outboxEl) tx.append(outboxEl);
   }
