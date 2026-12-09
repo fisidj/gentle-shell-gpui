@@ -16,6 +16,9 @@
 //! - `POST /api/answer` `{machine,session,id,value|confirmed|cancelled}`:
 //!   `{ok:true}`, or `{error}`.
 //! - `GET /api/browse?machine=<id>&path=<path>`: the server's `folder`.
+//! - `GET /api/file?machine=<id>&session=<id>&path=<path>`: the server's
+//!   `file`, a text file of that session's folder (up to
+//!   `pi_rpc::remote::relay::FILE_LIMIT` bytes), or `{error}`.
 //! - `POST /api/open` `{machine,cwd}`: `{session}`.
 //! - `GET /api/workspaces`: `{machine, workspaces: [{name, root, icon?,
 //!   color}]}`, this computer's desktop workspaces (`workspaces.rs`) for
@@ -763,6 +766,7 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         ("POST", "/api/command") => command(hub, &request),
         ("POST", "/api/answer") => answer(hub, &request),
         ("GET", "/api/browse") => browse(hub, &request),
+        ("GET", "/api/file") => read_file(hub, &request),
         ("GET", "/api/workspaces") => Ok(workspaces(auth)),
         ("POST", "/api/open") => open(hub, &request),
         ("POST", "/api/desktop") => desktop(hub, &request),
@@ -770,7 +774,7 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         ("GET", "/api/push") => push_state(auth, &request),
         ("POST", "/api/push") => push_change(auth, &request),
         ("POST", "/api/close") => close(hub, &request),
-        (_, "/api/events" | "/api/session" | "/api/browse")
+        (_, "/api/events" | "/api/session" | "/api/browse" | "/api/file")
         | (_, "/api/command" | "/api/answer" | "/api/open" | "/api/desktop")
         | (_, "/api/approve" | "/api/push" | "/api/close" | "/api/workspaces") => {
             Err((405, "that method is not served there".into()))
@@ -992,6 +996,17 @@ fn browse(hub: &Hub, request: &Request) -> Answer {
         .query("machine")
         .ok_or((400, "machine is missing".to_string()))?;
     hub.browse(machine, request.query("path").unwrap_or_default())
+        .or_else(failed)
+}
+
+/// `GET /api/file?machine&session&path`: a text file of the session's folder.
+fn read_file(hub: &Hub, request: &Request) -> Answer {
+    let field = |name: &str| {
+        request
+            .query(name)
+            .ok_or((400, format!("{name} is missing")))
+    };
+    hub.read_file(field("machine")?, field("session")?, field("path")?)
         .or_else(failed)
 }
 
@@ -1463,6 +1478,78 @@ mod tests {
             "POST /secret/api/workspaces HTTP/1.1\r\nHost: box.tail1.ts.net\r\n\
              Tailscale-User-Login: me@example.com\r\nContent-Type: application/json\r\n\
              Content-Length: 0\r\n\r\n",
+        );
+        assert_eq!(posted.0, 405);
+        hub.stop();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_read_behind_the_same_guard_as_browsing() {
+        let dir = std::env::temp_dir().join(format!("gss-web-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // No server answers for this machine here: the hub can't reach it.
+        let hub = Hub::start(
+            crate::paths::Paths::in_dir(&dir.join("state")),
+            "test".into(),
+            &[],
+        );
+        let auth = Auth {
+            local: false,
+            prefix: "secret".into(),
+            machine: Mutex::new(Some((Instant::now(), machine("me@example.com").unwrap()))),
+            push: None,
+            workspaces: None,
+        };
+        let get = |target: &str, login: Option<&str>| {
+            let login = login
+                .map(|login| format!("Tailscale-User-Login: {login}\r\n"))
+                .unwrap_or_default();
+            served(
+                &hub,
+                &auth,
+                &format!("GET /secret{target} HTTP/1.1\r\nHost: box.tail1.ts.net\r\n{login}\r\n"),
+            )
+        };
+        let file = "/api/file?machine=this&session=s1&path=notes%2Fa.md";
+
+        // Refused exactly as browsing is: without tailscale serve's owner,
+        // or as someone else.
+        for login in [None, Some("you@example.com")] {
+            let refused = get(file, login);
+            assert_eq!(refused.0, 403, "{login:?}");
+            assert_eq!(refused, get("/api/browse?machine=this", login), "{login:?}");
+        }
+        // The owner: the machine's answer, or why there is none.
+        let owner = Some("me@example.com");
+        assert_eq!(
+            get("/api/file?machine=nope&session=s1&path=a.md", owner),
+            (404, json!({"error": "there is no machine \"nope\""}))
+        );
+        let (status, unreachable) = get(file, owner);
+        assert_eq!(status, 502);
+        assert!(unreachable["error"].is_string(), "{unreachable}");
+        for (target, missing) in [
+            ("/api/file?session=s1&path=a.md", "machine"),
+            ("/api/file?machine=this&path=a.md", "session"),
+            ("/api/file?machine=this&session=s1", "path"),
+        ] {
+            assert_eq!(
+                get(target, owner),
+                (400, json!({"error": format!("{missing} is missing")})),
+                "{target}"
+            );
+        }
+        // Only read: any other method is not served there.
+        let posted = served(
+            &hub,
+            &auth,
+            &format!(
+                "POST /secret{file} HTTP/1.1\r\nHost: box.tail1.ts.net\r\n\
+                 Tailscale-User-Login: me@example.com\r\nContent-Type: application/json\r\n\
+                 Content-Length: 0\r\n\r\n"
+            ),
         );
         assert_eq!(posted.0, 405);
         hub.stop();

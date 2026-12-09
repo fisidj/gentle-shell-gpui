@@ -2236,6 +2236,94 @@ fn phone_access_streams_machines_and_sessions_and_drives_them() {
     panic!("the closed session is still listed");
 }
 
+/// A text file of a session's folder, over the relay and through phone
+/// access; nothing outside that folder, and nothing of a session that
+/// isn't there.
+#[test]
+fn a_session_folders_text_file_is_read_and_nothing_outside_it() {
+    let scratch = Scratch::new("file");
+    let port = free_port();
+    let started = scratch
+        .command("start")
+        .arg(format!("--web={port}"))
+        .arg("--web-local")
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let client = scratch.client();
+    client.send(&relay::make_host(&[])).unwrap();
+    let web = web_of(&client);
+    assert_eq!((web.on, web.port, web.error), (true, port, None));
+    let port = (port, web.prefix.as_str());
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    std::fs::write(project.join("readme.md"), "hello").unwrap();
+    std::fs::write(scratch.project().join("outside.txt"), "secret").unwrap();
+    client
+        .send(&relay::open("o1", project.to_str().unwrap()))
+        .unwrap();
+    let session = next(&client, "opened")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let outside = "that file is outside the session's folder";
+
+    // Over the relay.
+    client
+        .send(&relay::read_file("r1", &session, "readme.md"))
+        .unwrap();
+    let file = next(&client, "file");
+    assert_eq!(file["id"], "r1");
+    assert_eq!(
+        relay::parse_file(&file),
+        Some(relay::FileText {
+            path: project.join("readme.md").to_str().unwrap().into(),
+            size: 5,
+            text: "hello".into(),
+            truncated: false,
+        })
+    );
+    client
+        .send(&relay::read_file("r2", &session, "../outside.txt"))
+        .unwrap();
+    let refused = next(&client, "error");
+    assert_eq!(
+        (&refused["id"], &refused["message"]),
+        (&json!("r2"), &json!(outside))
+    );
+    client
+        .send(&relay::read_file("r3", "nope", "readme.md"))
+        .unwrap();
+    assert_eq!(
+        next(&client, "error")["message"],
+        "there is no such session"
+    );
+
+    // Through phone access, once the hub reaches this machine.
+    let mut events = Events::open(port, "/api/events");
+    while events.next_of("machines")[0]["sessions"][0]["id"] != session.as_str() {}
+    let read = |path: &str| {
+        http(
+            port,
+            "GET",
+            &format!("/api/file?machine=this&session={session}&path={path}"),
+            None,
+            None,
+        )
+    };
+    let (status, answer) = read("readme.md");
+    assert_eq!(status, 200);
+    assert_eq!(
+        (
+            &answer["type"],
+            &answer["text"],
+            &answer["size"],
+            &answer["truncated"]
+        ),
+        (&json!("file"), &json!("hello"), &json!(5), &json!(false))
+    );
+    assert_eq!(read("..%2Foutside.txt"), (200, json!({"error": outside})));
+}
+
 /// Through `tailscale serve`, only this machine's owner in Tailscale gets
 /// in; without its header, nobody unless `--web-local`; never a page that
 /// names another host.

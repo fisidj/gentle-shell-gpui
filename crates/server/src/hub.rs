@@ -402,6 +402,14 @@ impl Hub {
         }
     }
 
+    /// The text file `path` of `session`'s folder on `machine`, as its
+    /// server's `file`.
+    pub fn read_file(&self, machine: &str, session: &str, path: &str) -> Result<Value, Failure> {
+        let link = self.link(machine)?;
+        let id = self.next("file");
+        file_answer(&link.ask(&id, &wire::read_file(&id, session, path))?)
+    }
+
     /// Attach to `session` on `machine` as one more client: its snapshot,
     /// then its records, until the returned viewer is dropped.
     pub fn view(&self, machine: &str, session: &str) -> Result<Watching, Failure> {
@@ -674,6 +682,16 @@ fn refusal(reply: &Value) -> Failure {
     )
 }
 
+/// A `read_file`'s `reply` as the phone gets it: the `file`, its own fields
+/// only, or the server's refusal (a server before `read_file` refuses it as
+/// a type it doesn't know).
+fn file_answer(reply: &Value) -> Result<Value, Failure> {
+    match wire::parse_file(reply) {
+        Some(read) => Ok(wire::file(reply["id"].as_str().unwrap_or_default(), &read)),
+        None => Err(refusal(reply)),
+    }
+}
+
 /// Keep `link` connected until it is stopped or the hub is gone.
 fn keep(hub: &Weak<Hub>, link: &Arc<Link>, woken: &mpsc::Receiver<()>) {
     let mut delay = FIRST_RETRY;
@@ -922,6 +940,40 @@ mod tests {
             desktop_key("web-1"),
             "web-1",
             "apart from the relay's own ids"
+        );
+    }
+
+    #[test]
+    fn a_file_read_reaches_the_phone_as_its_fields_and_an_older_server_refuses() {
+        let read = wire::FileText {
+            path: "/home/me/web/readme.md".into(),
+            size: 5,
+            text: "hello".into(),
+            truncated: false,
+        };
+        let sent = wire::file("web-file-1", &read);
+        assert_eq!(file_answer(&sent), Ok(sent.clone()));
+        // Nothing but its fields crosses.
+        let mut more = sent.clone();
+        more["extra"] = json!("x");
+        assert_eq!(file_answer(&more), Ok(sent.clone()));
+        // A server before `read_file` refuses it as a type it doesn't know.
+        let older = wire::error(
+            &wire::read_file("web-file-2", "s", "a.md"),
+            "unknown message type \"read_file\"",
+        );
+        assert_eq!(
+            file_answer(&older),
+            Err(Failure::Refused(
+                "unknown message type \"read_file\"".into()
+            ))
+        );
+        // A malformed answer is no file.
+        let mut malformed = sent.clone();
+        malformed["text"] = json!(7);
+        assert_eq!(
+            file_answer(&malformed),
+            Err(Failure::Refused("refused".into()))
         );
     }
 

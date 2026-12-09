@@ -47,6 +47,12 @@
 //! - `{"type":"browse","id":"…","path":"…"}`: list the host's folder `path`
 //!   (`~` or empty is the account's home); the host answers `folder` with
 //!   the device's `id`, so a device can pick where to `open`.
+//! - `{"type":"read_file","id":"…","session":"…","path":"…"}`: read a
+//!   text file in the folder of the host's session `session`: `path`
+//!   relative to that folder, or absolute; the host answers `file` with
+//!   the device's `id`, or `error` when the file, links followed, is not a
+//!   regular file inside that folder, can't be read, or is not text. Hosts
+//!   before it answer `error` ("unknown message type").
 //! - To a server, from a client on its own machine only, its pairing host
 //!   (paired devices, a phone's way in): `{"type":"host"}` asks how it
 //!   stands and `{"type":"host","enabled":true,"address":"0.0.0.0","port":47470}`
@@ -101,6 +107,11 @@
 //!   [`FOLDER_LIMIT`]. On Windows, `roots` names the host's drives that are
 //!   ready, in the same form, to browse from; elsewhere, and from hosts
 //!   before it, there is none. Readers ignore what they don't know.
+//! - `{"type":"file","id":"…","path":"…","size":1234,"text":"…","truncated":false}`:
+//!   what `read_file` `id` read: the file's absolute path (with `/`, as
+//!   `folder`'s), its size in bytes, and its text, valid UTF-8: the first
+//!   [`FILE_LIMIT`] bytes at most, cut at a character boundary, with
+//!   `truncated` when there is more.
 //! - `{"type":"snapshot","session":"…","messages":[…],"state":{…},"questions":[…]}`:
 //!   the backend's `get_messages` and `get_state` data and the open
 //!   questions (`extension_ui_request` records).
@@ -134,6 +145,9 @@ const PATH_LIMIT: usize = 4096;
 
 /// The most entries a `folder` lists.
 pub const FOLDER_LIMIT: usize = 5_000;
+
+/// The most bytes of a file's text a `file` carries.
+pub const FILE_LIMIT: usize = 256 * 1024;
 
 /// The longest list of variables, extensions or folders a launch carries.
 const LAUNCH_LIMIT: usize = 64;
@@ -293,6 +307,12 @@ pub enum DeviceMessage {
     /// `path` may be empty: the home.
     Browse {
         id: String,
+        path: String,
+    },
+    /// `path` is not empty; the host checks it is inside `session`'s folder.
+    ReadFile {
+        id: String,
+        session: String,
         path: String,
     },
     /// `undo`: seconds the agent keeps running, hidden, before it stops.
@@ -606,6 +626,14 @@ impl DeviceMessage {
                     Some(_) => {
                         return Err(format!("path must be text of up to {PATH_LIMIT} bytes"));
                     }
+                },
+            },
+            "read_file" => Self::ReadFile {
+                id: id(message, "id")?,
+                session: id(message, "session")?,
+                path: match message["path"].as_str() {
+                    Some(path) if !path.is_empty() && path.len() <= PATH_LIMIT => path.to_string(),
+                    _ => return Err(format!("path must be text of 1 to {PATH_LIMIT} bytes")),
                 },
             },
             "close" => Self::Close {
@@ -1520,6 +1548,47 @@ pub fn parse_folder(message: &Value) -> Option<(String, Vec<FolderEntry>)> {
     Some((path, entries))
 }
 
+/// `read_file`, from a device: the text file `path` of `session`'s folder,
+/// which the host answers `file` under `id`.
+pub fn read_file(id: &str, session: &str, path: &str) -> Value {
+    json!({"type": "read_file", "id": id, "session": session, "path": path})
+}
+
+/// What a `file` carries: the file's absolute path, its size in bytes, and
+/// its text, up to [`FILE_LIMIT`] bytes, `truncated` when there is more.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileText {
+    pub path: String,
+    pub size: u64,
+    pub text: String,
+    pub truncated: bool,
+}
+
+/// `file`: what `read_file` `id` read.
+pub fn file(id: &str, read: &FileText) -> Value {
+    json!({"type": "file", "id": id, "path": read.path, "size": read.size,
+        "text": read.text, "truncated": read.truncated})
+}
+
+/// A `file` message's contents; `None` when it is not one: another type, a
+/// field missing or of another kind, an empty path, text past
+/// [`FILE_LIMIT`], or a size smaller than its text.
+pub fn parse_file(message: &Value) -> Option<FileText> {
+    if message["type"] != "file" {
+        return None;
+    }
+    let read = FileText {
+        path: message["path"]
+            .as_str()
+            .filter(|p| !p.is_empty())?
+            .to_string(),
+        size: message["size"].as_u64()?,
+        text: message["text"].as_str()?.to_string(),
+        truncated: message["truncated"].as_bool()?,
+    };
+    (read.text.len() <= FILE_LIMIT && read.size >= read.text.len() as u64).then_some(read)
+}
+
 pub fn snapshot(session: &str, messages: Value, state: Value, questions: Vec<Value>) -> Value {
     json!({"type": "snapshot", "session": session, "messages": messages, "state": state,
         "questions": questions})
@@ -1918,6 +1987,78 @@ mod tests {
             parse_folder(&sent),
             Some(("/home/me".to_string(), entries.to_vec()))
         );
+    }
+
+    #[test]
+    fn read_file_names_a_session_and_a_path_and_file_round_trips() {
+        let Ok(DeviceMessage::ReadFile { id, session, path }) =
+            DeviceMessage::parse(&read_file("r", "s1", "src/main.rs"))
+        else {
+            panic!("a read_file with a session and a path");
+        };
+        assert_eq!(
+            (id.as_str(), session.as_str(), path.as_str()),
+            ("r", "s1", "src/main.rs")
+        );
+        let long = "a".repeat(PATH_LIMIT + 1);
+        for bad in [
+            json!({"type": "read_file", "id": "r", "session": "s1"}),
+            json!({"type": "read_file", "id": "r", "session": "s1", "path": ""}),
+            json!({"type": "read_file", "id": "r", "session": "s1", "path": 3}),
+            json!({"type": "read_file", "id": "r", "session": "s1", "path": long}),
+            json!({"type": "read_file", "id": "r", "path": "a"}),
+            json!({"type": "read_file", "session": "s1", "path": "a"}),
+        ] {
+            assert!(DeviceMessage::parse(&bad).is_err(), "{bad}");
+        }
+
+        let read = FileText {
+            path: "/home/me/web/readme.md".into(),
+            size: 300_000,
+            text: "ñ".repeat(10),
+            truncated: true,
+        };
+        let sent = file("r", &read);
+        assert_eq!(
+            sent,
+            json!({"type": "file", "id": "r", "path": "/home/me/web/readme.md",
+                "size": 300_000, "text": "ñ".repeat(10), "truncated": true})
+        );
+        assert_eq!(parse_file(&sent), Some(read.clone()));
+
+        // Anything else is no file: another type, a field missing or of
+        // another kind, more text than a file answer carries, or a size
+        // smaller than its text.
+        let without = |field: &str| {
+            let mut message = sent.clone();
+            message.as_object_mut().unwrap().remove(field);
+            message
+        };
+        let with = |field: &str, value: Value| {
+            let mut message = sent.clone();
+            message[field] = value;
+            message
+        };
+        for bad in [
+            with("type", json!("folder")),
+            without("path"),
+            without("size"),
+            without("text"),
+            without("truncated"),
+            with("path", json!("")),
+            with("size", json!(-1)),
+            with("size", json!("300000")),
+            with("text", json!(null)),
+            with("truncated", json!("yes")),
+            with("text", json!("a".repeat(FILE_LIMIT + 1))),
+            with("size", json!(3)),
+            error(
+                &read_file("r", "s1", "a"),
+                "unknown message type \"read_file\"",
+            ),
+        ] {
+            assert_eq!(parse_file(&bad), None, "{bad}");
+        }
     }
 
     #[test]
