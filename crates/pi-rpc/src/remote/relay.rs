@@ -53,6 +53,12 @@
 //!   the device's `id`, or `error` when the file, links followed, is not a
 //!   regular file inside that folder, can't be read, or is not text. Hosts
 //!   before it answer `error` ("unknown message type").
+//! - `{"type":"git_read","id":"…","session":"…","view":"branches"}` (or
+//!   `"log"`, [`GitView`]): read the git repository of the host's session
+//!   `session`'s folder, its branches or its latest commits; the host
+//!   answers `git` with the device's `id`, or `error` when the folder is no
+//!   repository, git is missing, or it does not answer in time. Hosts
+//!   before it answer `error` ("unknown message type").
 //! - To a server, from a client on its own machine only, its pairing host
 //!   (paired devices, a phone's way in): `{"type":"host"}` asks how it
 //!   stands and `{"type":"host","enabled":true,"address":"0.0.0.0","port":47470}`
@@ -112,6 +118,14 @@
 //!   `folder`'s), its size in bytes, and its text, valid UTF-8: the first
 //!   [`FILE_LIMIT`] bytes at most, cut at a character boundary, with
 //!   `truncated` when there is more.
+//! - `{"type":"git","id":"…","view":"log","branch":"main","branches":[],"commits":[{"hash":"…","short":"…","subject":"…","author":"…","time":1700000000}],"truncated":false}`:
+//!   what `git_read` `id` read: the checked-out branch (`null` on a
+//!   detached HEAD) and the asked view's list, the other one empty:
+//!   `branches`, each `{"name","current"}` plus `"upstream"`, `"ahead"`
+//!   and `"behind"` when it tracks one (counts left out when the upstream
+//!   is gone), at most [`GIT_BRANCH_LIMIT`]; or `commits`, the latest
+//!   [`GIT_LOG_LIMIT`] from HEAD, newest first, `time` committed in Unix
+//!   seconds. `truncated` when the list was cut.
 //! - `{"type":"snapshot","session":"…","messages":[…],"state":{…},"questions":[…]}`:
 //!   the backend's `get_messages` and `get_state` data and the open
 //!   questions (`extension_ui_request` records).
@@ -148,6 +162,12 @@ pub const FOLDER_LIMIT: usize = 5_000;
 
 /// The most bytes of a file's text a `file` carries.
 pub const FILE_LIMIT: usize = 256 * 1024;
+
+/// The most branches a `git` answer lists.
+pub const GIT_BRANCH_LIMIT: usize = 1_000;
+
+/// The most commits a `git` answer lists: the latest.
+pub const GIT_LOG_LIMIT: usize = 50;
 
 /// The longest list of variables, extensions or folders a launch carries.
 const LAUNCH_LIMIT: usize = 64;
@@ -314,6 +334,11 @@ pub enum DeviceMessage {
         id: String,
         session: String,
         path: String,
+    },
+    GitRead {
+        id: String,
+        session: String,
+        view: GitView,
     },
     /// `undo`: seconds the agent keeps running, hidden, before it stops.
     Close {
@@ -635,6 +660,12 @@ impl DeviceMessage {
                     Some(path) if !path.is_empty() && path.len() <= PATH_LIMIT => path.to_string(),
                     _ => return Err(format!("path must be text of 1 to {PATH_LIMIT} bytes")),
                 },
+            },
+            "git_read" => Self::GitRead {
+                id: id(message, "id")?,
+                session: id(message, "session")?,
+                view: GitView::parse(&message["view"])
+                    .ok_or("view must be \"branches\" or \"log\"")?,
             },
             "close" => Self::Close {
                 session: id(message, "session")?,
@@ -1589,6 +1620,165 @@ pub fn parse_file(message: &Value) -> Option<FileText> {
     (read.text.len() <= FILE_LIMIT && read.size >= read.text.len() as u64).then_some(read)
 }
 
+/// What a `git_read` asks for: the repository's branches, or its latest
+/// commits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitView {
+    Branches,
+    Log,
+}
+
+impl GitView {
+    /// `"branches"` or `"log"`; anything else is no view.
+    pub fn parse(view: &Value) -> Option<Self> {
+        match view.as_str()? {
+            "branches" => Some(Self::Branches),
+            "log" => Some(Self::Log),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Branches => "branches",
+            Self::Log => "log",
+        }
+    }
+}
+
+/// A local branch; `upstream` the branch it tracks, with how many commits
+/// it is `ahead` and `behind` (none when that upstream is gone).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitBranch {
+    pub name: String,
+    pub current: bool,
+    pub upstream: Option<String>,
+    pub ahead: Option<u64>,
+    pub behind: Option<u64>,
+}
+
+/// A commit: its full and short hash, its subject, its author's name and
+/// when it was committed, in Unix seconds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitCommit {
+    pub hash: String,
+    pub short: String,
+    pub subject: String,
+    pub author: String,
+    pub time: i64,
+}
+
+/// What a `git` carries: the checked-out branch (`None` on a detached
+/// HEAD) and the asked view's list, the other one empty, `truncated` when
+/// it was cut.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitRead {
+    pub view: GitView,
+    pub branch: Option<String>,
+    pub branches: Vec<GitBranch>,
+    pub commits: Vec<GitCommit>,
+    pub truncated: bool,
+}
+
+/// `git_read`, from a device: `view` of `session`'s repository, which the
+/// host answers `git` under `id`.
+pub fn git_read(id: &str, session: &str, view: GitView) -> Value {
+    json!({"type": "git_read", "id": id, "session": session, "view": view.as_str()})
+}
+
+/// `git`: what `git_read` `id` read.
+pub fn git(id: &str, read: &GitRead) -> Value {
+    let branches: Vec<Value> = read
+        .branches
+        .iter()
+        .map(|branch| {
+            let mut entry = json!({"name": branch.name, "current": branch.current});
+            for (key, value) in [
+                ("upstream", branch.upstream.as_ref().map(|name| json!(name))),
+                ("ahead", branch.ahead.map(|n| json!(n))),
+                ("behind", branch.behind.map(|n| json!(n))),
+            ] {
+                if let Some(value) = value {
+                    entry[key] = value;
+                }
+            }
+            entry
+        })
+        .collect();
+    let commits: Vec<Value> = read
+        .commits
+        .iter()
+        .map(|commit| {
+            json!({"hash": commit.hash, "short": commit.short, "subject": commit.subject,
+                "author": commit.author, "time": commit.time})
+        })
+        .collect();
+    json!({"type": "git", "id": id, "view": read.view.as_str(), "branch": read.branch,
+        "branches": branches, "commits": commits, "truncated": read.truncated})
+}
+
+/// A `git` message's contents; `None` when it is not one: another type or
+/// view, a field missing or of another kind, an empty name or hash, the
+/// other view's list filled, or a list past its limit.
+pub fn parse_git(message: &Value) -> Option<GitRead> {
+    if message["type"] != "git" {
+        return None;
+    }
+    let view = GitView::parse(&message["view"])?;
+    let branch = match message.get("branch")? {
+        Value::Null => None,
+        name => Some(name.as_str()?.to_string()),
+    };
+    let text = |entry: &Value, key: &str| entry[key].as_str().map(str::to_string);
+    let named = |entry: &Value, key: &str| text(entry, key).filter(|text| !text.is_empty());
+    let branches = message["branches"]
+        .as_array()?
+        .iter()
+        .map(|entry| {
+            // Absent is `None`; present, it must be of its kind.
+            let count = |key| match entry.get(key) {
+                None => Some(None),
+                Some(n) => n.as_u64().map(Some),
+            };
+            Some(GitBranch {
+                name: named(entry, "name")?,
+                current: entry["current"].as_bool()?,
+                upstream: match entry.get("upstream") {
+                    None => None,
+                    Some(name) => Some(name.as_str()?.to_string()),
+                },
+                ahead: count("ahead")?,
+                behind: count("behind")?,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let commits = message["commits"]
+        .as_array()?
+        .iter()
+        .map(|entry| {
+            Some(GitCommit {
+                hash: named(entry, "hash")?,
+                short: named(entry, "short")?,
+                subject: text(entry, "subject")?,
+                author: text(entry, "author")?,
+                time: entry["time"].as_i64()?,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let truncated = message["truncated"].as_bool()?;
+    let fits = match view {
+        GitView::Branches => commits.is_empty() && branches.len() <= GIT_BRANCH_LIMIT,
+        GitView::Log => branches.is_empty() && commits.len() <= GIT_LOG_LIMIT,
+    };
+    fits.then_some(GitRead {
+        view,
+        branch,
+        branches,
+        commits,
+        truncated,
+    })
+}
+
 pub fn snapshot(session: &str, messages: Value, state: Value, questions: Vec<Value>) -> Value {
     json!({"type": "snapshot", "session": session, "messages": messages, "state": state,
         "questions": questions})
@@ -2058,6 +2248,171 @@ mod tests {
             ),
         ] {
             assert_eq!(parse_file(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn git_read_names_a_session_and_a_view_and_git_round_trips() {
+        for view in [GitView::Branches, GitView::Log] {
+            let Ok(DeviceMessage::GitRead {
+                id,
+                session,
+                view: asked,
+            }) = DeviceMessage::parse(&git_read("g", "s1", view))
+            else {
+                panic!("a git_read with a session and a view");
+            };
+            assert_eq!((id.as_str(), session.as_str(), asked), ("g", "s1", view));
+        }
+        assert_eq!(
+            git_read("g", "s1", GitView::Log),
+            json!({"type": "git_read", "id": "g", "session": "s1", "view": "log"})
+        );
+        let view = "view must be \"branches\" or \"log\"";
+        for (bad, why) in [
+            (
+                json!({"type": "git_read", "id": "g", "session": "s1"}),
+                view,
+            ),
+            (
+                json!({"type": "git_read", "id": "g", "session": "s1", "view": "status"}),
+                view,
+            ),
+            (
+                json!({"type": "git_read", "id": "g", "session": "s1", "view": "Log"}),
+                view,
+            ),
+            (
+                json!({"type": "git_read", "id": "g", "session": "s1", "view": 1}),
+                view,
+            ),
+            (
+                json!({"type": "git_read", "id": "g", "view": "log"}),
+                "session must be text of 1 to 256 bytes",
+            ),
+            (
+                json!({"type": "git_read", "session": "s1", "view": "log"}),
+                "id must be text of 1 to 256 bytes",
+            ),
+        ] {
+            assert_eq!(
+                DeviceMessage::parse(&bad).err().as_deref(),
+                Some(why),
+                "{bad}"
+            );
+        }
+
+        let branches = GitRead {
+            view: GitView::Branches,
+            branch: Some("main".into()),
+            branches: vec![
+                GitBranch {
+                    name: "función-ñ".into(),
+                    current: false,
+                    upstream: Some("origin/función-ñ".into()),
+                    ahead: Some(2),
+                    behind: Some(0),
+                },
+                GitBranch {
+                    name: "main".into(),
+                    current: true,
+                    upstream: None,
+                    ahead: None,
+                    behind: None,
+                },
+            ],
+            commits: vec![],
+            truncated: false,
+        };
+        let sent = git("g", &branches);
+        assert_eq!(
+            sent,
+            json!({"type": "git", "id": "g", "view": "branches", "branch": "main",
+                "branches": [
+                    {"name": "función-ñ", "current": false, "upstream": "origin/función-ñ",
+                        "ahead": 2, "behind": 0},
+                    {"name": "main", "current": true}],
+                "commits": [], "truncated": false})
+        );
+        assert_eq!(parse_git(&sent), Some(branches.clone()));
+
+        let log = GitRead {
+            view: GitView::Log,
+            branch: None,
+            branches: vec![],
+            commits: vec![GitCommit {
+                hash: "a".repeat(40),
+                short: "aaaaaaa".into(),
+                subject: "Fix it \u{1f}\u{1e} twice".into(),
+                author: "Ann Lee".into(),
+                time: 1_700_000_000,
+            }],
+            truncated: true,
+        };
+        let sent_log = git("g", &log);
+        assert_eq!(
+            sent_log,
+            json!({"type": "git", "id": "g", "view": "log", "branch": null, "branches": [],
+                "commits": [{"hash": "a".repeat(40), "short": "aaaaaaa",
+                    "subject": "Fix it \u{1f}\u{1e} twice", "author": "Ann Lee",
+                    "time": 1_700_000_000}],
+                "truncated": true})
+        );
+        assert_eq!(parse_git(&sent_log), Some(log.clone()));
+
+        // Anything else is no git answer: another type or view, a field
+        // missing or of another kind, the other view's list filled, or
+        // more than a git answer carries.
+        let with = |message: &Value, pointer: &str, value: Value| {
+            let mut message = message.clone();
+            *message.pointer_mut(pointer).unwrap() = value;
+            message
+        };
+        let without = |message: &Value, field: &str| {
+            let mut message = message.clone();
+            message.as_object_mut().unwrap().remove(field);
+            message
+        };
+        let branch = sent["branches"][1].clone();
+        let commit = sent_log["commits"][0].clone();
+        for bad in [
+            with(&sent, "/type", json!("file")),
+            with(&sent, "/view", json!("status")),
+            without(&sent, "view"),
+            without(&sent, "branch"),
+            without(&sent, "branches"),
+            without(&sent, "commits"),
+            without(&sent, "truncated"),
+            with(&sent, "/branch", json!(3)),
+            with(&sent, "/truncated", json!("no")),
+            with(&sent, "/branches/0/name", json!("")),
+            with(&sent, "/branches/0/current", json!("yes")),
+            with(&sent, "/branches/0/upstream", json!(1)),
+            with(&sent, "/branches/0/ahead", json!(-1)),
+            with(&sent, "/branches/0/behind", json!("0")),
+            with(&sent, "/commits", json!([commit])),
+            with(
+                &sent,
+                "/branches",
+                json!(vec![branch.clone(); GIT_BRANCH_LIMIT + 1]),
+            ),
+            with(&sent_log, "/branches", json!([branch])),
+            with(&sent_log, "/commits/0/hash", json!("")),
+            with(&sent_log, "/commits/0/short", json!(null)),
+            with(&sent_log, "/commits/0/subject", json!(1)),
+            with(&sent_log, "/commits/0/author", json!(null)),
+            with(&sent_log, "/commits/0/time", json!("1700000000")),
+            with(
+                &sent_log,
+                "/commits",
+                json!(vec![commit.clone(); GIT_LOG_LIMIT + 1]),
+            ),
+            error(
+                &git_read("g", "s1", GitView::Log),
+                "unknown message type \"git_read\"",
+            ),
+        ] {
+            assert_eq!(parse_git(&bad), None, "{bad}");
         }
     }
 

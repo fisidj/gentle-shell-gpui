@@ -1374,6 +1374,15 @@ impl Server {
                 let read = read_session_file(&cwd, &path)?;
                 Ok(Some(wire::file(&id, &read)))
             }
+            // As `read_file`: whoever may browse this machine.
+            DeviceMessage::GitRead { id, session, view } => {
+                let cwd = {
+                    let mut state = self.state.lock().unwrap();
+                    state.session(&session).ok_or(NO_SESSION)?.cwd.clone()
+                };
+                let read = crate::git::read(&cwd, view)?;
+                Ok(Some(wire::git(&id, &read)))
+            }
             DeviceMessage::Close { session, undo } => {
                 let mut state = self.state.lock().unwrap();
                 // Another client still follows it: a close it could undo

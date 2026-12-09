@@ -2324,6 +2324,121 @@ fn a_session_folders_text_file_is_read_and_nothing_outside_it() {
     assert_eq!(read("..%2Foutside.txt"), (200, json!({"error": outside})));
 }
 
+/// A session repository's branches and latest commits over the relay; a
+/// folder that is no repository, a view that isn't one and a session that
+/// isn't there say why.
+#[test]
+fn a_session_repository_answers_its_branches_and_latest_commits() {
+    let found = Command::new("git").arg("--version").output();
+    if !found.is_ok_and(|out| out.status.success()) {
+        eprintln!("git is not on PATH here: git_read was not checked");
+        return;
+    }
+    let scratch = Scratch::new("git");
+    let client = scratch.client();
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&project)
+            .args([
+                "-c",
+                "user.name=Ann Lee",
+                "-c",
+                "user.email=ann@example.com",
+            ])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=no-hooks",
+            ])
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    client
+        .send(&relay::open("o1", project.to_str().unwrap()))
+        .unwrap();
+    let session = next(&client, "opened")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    client
+        .send(&relay::git_read("g1", &session, relay::GitView::Log))
+        .unwrap();
+    let refused = next(&client, "error");
+    assert_eq!(refused["id"], "g1");
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|why| why.contains("not a git repository")),
+        "{refused}"
+    );
+
+    git(&["init", "-q", "-b", "main"]);
+    git(&[
+        "commit",
+        "-q",
+        "--no-verify",
+        "--allow-empty",
+        "-m",
+        "First",
+    ]);
+    git(&["branch", "feature"]);
+    git(&[
+        "commit",
+        "-q",
+        "--no-verify",
+        "--allow-empty",
+        "-m",
+        "Second",
+    ]);
+    client
+        .send(&relay::git_read("g2", &session, relay::GitView::Branches))
+        .unwrap();
+    let answer = next(&client, "git");
+    assert_eq!(answer["id"], "g2");
+    let read = relay::parse_git(&answer).expect("a git answer");
+    assert_eq!(read.branch.as_deref(), Some("main"));
+    assert_eq!(
+        read.branches
+            .iter()
+            .map(|branch| (branch.name.as_str(), branch.current))
+            .collect::<Vec<_>>(),
+        vec![("feature", false), ("main", true)]
+    );
+    client
+        .send(&relay::git_read("g3", &session, relay::GitView::Log))
+        .unwrap();
+    let log = relay::parse_git(&next(&client, "git")).expect("a git answer");
+    assert_eq!(
+        log.commits
+            .iter()
+            .map(|commit| commit.subject.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Second", "First"]
+    );
+
+    client
+        .send(&json!({"type": "git_read", "id": "g4", "session": session, "view": "status"}))
+        .unwrap();
+    assert_eq!(
+        next(&client, "error")["message"],
+        "view must be \"branches\" or \"log\""
+    );
+    client
+        .send(&relay::git_read("g5", "nope", relay::GitView::Log))
+        .unwrap();
+    assert_eq!(
+        next(&client, "error")["message"],
+        "there is no such session"
+    );
+}
+
 /// Through `tailscale serve`, only this machine's owner in Tailscale gets
 /// in; without its header, nobody unless `--web-local`; never a page that
 /// names another host.

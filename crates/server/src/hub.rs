@@ -410,6 +410,23 @@ impl Hub {
         file_answer(&link.ask(&id, &wire::read_file(&id, session, path))?)
     }
 
+    /// `view` of the repository of `session`'s folder on `machine`, as its
+    /// server's `git`.
+    #[allow(
+        dead_code,
+        reason = "GET /api/git (web.rs) comes with the phone's panel"
+    )]
+    pub fn git_read(
+        &self,
+        machine: &str,
+        session: &str,
+        view: wire::GitView,
+    ) -> Result<Value, Failure> {
+        let link = self.link(machine)?;
+        let id = self.next("git");
+        git_answer(&link.ask(&id, &wire::git_read(&id, session, view))?)
+    }
+
     /// Attach to `session` on `machine` as one more client: its snapshot,
     /// then its records, until the returned viewer is dropped.
     pub fn view(&self, machine: &str, session: &str) -> Result<Watching, Failure> {
@@ -688,6 +705,16 @@ fn refusal(reply: &Value) -> Failure {
 fn file_answer(reply: &Value) -> Result<Value, Failure> {
     match wire::parse_file(reply) {
         Some(read) => Ok(wire::file(reply["id"].as_str().unwrap_or_default(), &read)),
+        None => Err(refusal(reply)),
+    }
+}
+
+/// A `git_read`'s `reply` as the phone gets it: the `git`, its own fields
+/// only, or the server's refusal (a server before `git_read` refuses it as
+/// a type it doesn't know).
+fn git_answer(reply: &Value) -> Result<Value, Failure> {
+    match wire::parse_git(reply) {
+        Some(read) => Ok(wire::git(reply["id"].as_str().unwrap_or_default(), &read)),
         None => Err(refusal(reply)),
     }
 }
@@ -973,6 +1000,56 @@ mod tests {
         malformed["text"] = json!(7);
         assert_eq!(
             file_answer(&malformed),
+            Err(Failure::Refused("refused".into()))
+        );
+    }
+
+    #[test]
+    fn a_git_read_reaches_the_phone_as_its_fields_and_an_older_server_refuses() {
+        let read = wire::GitRead {
+            view: wire::GitView::Branches,
+            branch: Some("main".into()),
+            branches: vec![wire::GitBranch {
+                name: "main".into(),
+                current: true,
+                upstream: Some("origin/main".into()),
+                ahead: Some(1),
+                behind: Some(0),
+            }],
+            commits: vec![],
+            truncated: false,
+        };
+        let sent = wire::git("web-git-1", &read);
+        assert_eq!(git_answer(&sent), Ok(sent.clone()));
+        // Nothing but its fields crosses.
+        let mut more = sent.clone();
+        more["extra"] = json!("x");
+        more["branches"][0]["path"] = json!("/home/me");
+        assert_eq!(git_answer(&more), Ok(sent.clone()));
+        // A server before `git_read` refuses it as a type it doesn't know.
+        let older = wire::error(
+            &wire::git_read("web-git-2", "s", wire::GitView::Log),
+            "unknown message type \"git_read\"",
+        );
+        assert_eq!(
+            git_answer(&older),
+            Err(Failure::Refused("unknown message type \"git_read\"".into()))
+        );
+        // Its own refusal, and a malformed answer, are no git answer.
+        let refused = wire::error(
+            &wire::git_read("web-git-3", "s", wire::GitView::Log),
+            "not a git repository (or any of the parent directories): .git",
+        );
+        assert_eq!(
+            git_answer(&refused),
+            Err(Failure::Refused(
+                "not a git repository (or any of the parent directories): .git".into()
+            ))
+        );
+        let mut malformed = sent.clone();
+        malformed["branches"][0]["current"] = json!("yes");
+        assert_eq!(
+            git_answer(&malformed),
             Err(Failure::Refused("refused".into()))
         );
     }
