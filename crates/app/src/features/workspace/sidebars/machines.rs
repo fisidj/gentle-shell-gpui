@@ -18,9 +18,7 @@ use super::*;
 use crate::features::remote::{self, MachineState, SavedMachine, SessionRef};
 use gentle_core::remote_machines::{self as machines, Placement, SessionStatus, Tone};
 
-/// Whether folders compare without case: the file system doesn't tell
-/// `Repo` from `repo` apart.
-pub(super) const IGNORE_CASE: bool = cfg!(any(windows, target_os = "macos"));
+pub(super) use crate::features::workspaces::IGNORE_CASE;
 
 /// One of this machine's sessions no tab holds, as the sidebar lists it.
 pub(super) struct Detached {

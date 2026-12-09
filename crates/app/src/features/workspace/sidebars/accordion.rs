@@ -4,6 +4,7 @@
 //! workspace with a match opens. After its tabs come this machine's
 //! sessions no tab holds whose folder is in it, detached; those in no
 //! workspace's folder list after the workspaces, each under its own folder.
+//! Places follows them (`places`), then Machines.
 
 use super::machines::Detached;
 use super::parts::INDENT;
@@ -93,7 +94,8 @@ impl Workspace {
                 0.,
             ));
         }
-        list = list.children(elsewhere).children(machines);
+        let places = self.places_section(cx);
+        list = list.children(elsewhere).children(places).children(machines);
         v_flex()
             .size_full()
             .pt_2()

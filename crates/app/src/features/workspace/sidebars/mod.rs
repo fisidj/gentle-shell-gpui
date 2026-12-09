@@ -13,9 +13,11 @@ mod compact;
 mod keys;
 mod machines;
 mod parts;
+mod places;
 
 pub use keys::bind_keys;
 pub(super) use keys::{TabList, TabListKind};
+pub(super) use places::Places;
 
 /// One tab as the sidebar draws it.
 #[derive(Clone)]

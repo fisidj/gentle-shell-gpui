@@ -556,6 +556,7 @@ mod tests {
                     tab_list: crate::features::workspace::sidebars::TabList::new(cx),
                     closed: vec![closed],
                     recent_folders: Vec::new(),
+                    places: Default::default(),
                     music: cx.new(|cx| Music::new(window, cx)),
                     devices: cx.new(DevicePanel::new),
                     focus: cx.focus_handle(),

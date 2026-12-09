@@ -8,7 +8,7 @@
 //! counts them in a corner badge and names them on hover. The choice is the
 //! navigator's own folding, saved with the workspace and open by default.
 //! A session's row opens it; only the current workspace has the button to
-//! add one.
+//! add one. Places is one button at the foot that opens the explorer.
 
 use super::super::menu::WorkspaceMenuSource;
 use super::*;
@@ -348,6 +348,7 @@ impl Workspace {
                 d.child(self.sidebar_compact_button(true, cx))
             })
             .child(list)
+            .child(self.places_rail_button(cx))
             .child(Self::new_workspace_button(
                 "compact-new-workspace",
                 IconName::FolderPlus,

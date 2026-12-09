@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::shared::language;
 use crate::shared::pane::{PaneKind, PaneTree};
 
+pub mod favourites;
 mod presentation;
 mod store;
 
@@ -22,6 +23,10 @@ mod tests;
 
 pub use gentle_core::workspaces::{TabStamps, unique_name};
 pub use store::{load, save};
+
+/// Whether folders compare without case: the file system doesn't tell
+/// `Repo` from `repo` apart.
+pub const IGNORE_CASE: bool = cfg!(any(windows, target_os = "macos"));
 
 /// One pane as saved: enough to build it again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

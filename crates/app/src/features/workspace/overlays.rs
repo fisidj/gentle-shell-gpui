@@ -383,13 +383,32 @@ impl Workspace {
             self.selected_machine = None;
         }
         let dir = self.active_cwd(cx);
+        self.open_explorer_at(dir, window, cx);
+    }
+
+    /// The folder explorer on this computer, opened on `dir`.
+    pub(super) fn open_explorer_at(
+        &mut self,
+        dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let recent = self.recent_folders();
         let backend = crate::features::backend::saved();
-        let view = cx.new(|cx| ExplorerView::new(dir, recent, backend, window, cx));
+        let favourites = self.places.favourites.clone();
+        let view = cx.new(|cx| {
+            let mut view = ExplorerView::new(dir, recent, backend, window, cx);
+            view.set_favourites(favourites, cx);
+            view
+        });
         let subscription = cx.subscribe_in(
             &view,
             window,
-            |this, _, event: &ExplorerEvent, window, cx| {
+            |this, view, event: &ExplorerEvent, window, cx| {
+                if let ExplorerEvent::ToggleFavourite(folder) = event {
+                    this.toggle_favourite(folder, view, window, cx);
+                    return;
+                }
                 this.close_overlay(window, cx);
                 match event {
                     ExplorerEvent::OpenAgent(folder) => {
@@ -405,11 +424,39 @@ impl Workspace {
                         this.open_tab(PaneKind::Terminal, folder.clone(), None, None, window, cx);
                     }
                     ExplorerEvent::OpenFile(path) => this.open_file(path.clone(), window, cx),
-                    ExplorerEvent::Close => {}
+                    ExplorerEvent::ToggleFavourite(_) | ExplorerEvent::Close => {}
                 }
             },
         );
         self.show_overlay(Overlay::Explorer(view), subscription, window, cx);
+    }
+
+    /// The explorer's star on `folder`: it joins or leaves Favourites, which
+    /// is saved, and the explorer and Places show the new list.
+    fn toggle_favourite(
+        &mut self,
+        folder: &Path,
+        view: &Entity<ExplorerView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gentle_core::favourite_folders::{MAX, Toggled, toggle};
+        let favourites = &mut self.places.favourites;
+        let path = folder.to_string_lossy();
+        if toggle(favourites, &path, workspaces::IGNORE_CASE) == Toggled::Full {
+            let full =
+                language::text(cx, "explorer.favourites_full").replace("{}", &MAX.to_string());
+            window.push_notification(Notification::warning(full), cx);
+            return;
+        }
+        if let Err(error) = workspaces::favourites::save(favourites) {
+            let why = language::text(cx, "explorer.favourites_not_saved")
+                .replace("{}", &error.to_string());
+            window.push_notification(Notification::warning(why), cx);
+        }
+        let favourites = favourites.clone();
+        view.update(cx, |view, cx| view.set_favourites(favourites, cx));
+        cx.notify();
     }
 
     /// The folder explorer on the machine whose key is `fingerprint`: its

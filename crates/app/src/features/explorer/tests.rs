@@ -517,3 +517,42 @@ fn the_tree_switch_keeps_open_here_in_the_panel_at_any_zoom(cx: &mut TestAppCont
         assert!(bounds("explorer-crumbs", cx).right() <= switch.left());
     }
 }
+
+/// The star asks the workspace (which keeps Favourites) to star the folder
+/// shown, and shows it filled once the list handed back holds that folder,
+/// however it is spelled; it sits before Open here at any zoom.
+#[gpui_kit::test]
+fn the_star_asks_for_the_folder_shown_and_follows_the_list(cx: &mut TestAppContext) {
+    let root = temp("star");
+    let (view, cx) = open(cx, root.0.clone());
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let seen = asked.clone();
+    let _subscription = cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &ExplorerEvent, _| {
+            if let ExplorerEvent::ToggleFavourite(folder) = event {
+                seen.borrow_mut().push(folder.clone());
+            }
+        })
+    });
+    assert!(!view.read_with(cx, |this, _| this.starred()));
+
+    view.update(cx, |this, cx| this.toggle_favourite(cx));
+    assert_eq!(*asked.borrow(), std::slice::from_ref(&root.0));
+    // Asking changes nothing by itself: the list comes back from the workspace.
+    assert!(!view.read_with(cx, |this, _| this.starred()));
+    let spelled = format!("{}{}", root.0.display(), std::path::MAIN_SEPARATOR);
+    view.update(cx, |this, cx| this.set_favourites(vec![spelled], cx));
+    assert!(view.read_with(cx, |this, _| this.starred()));
+    view.update(cx, |this, cx| this.set_favourites(Vec::new(), cx));
+    assert!(!view.read_with(cx, |this, _| this.starred()));
+
+    for (rem, width) in [(24., 1920.), (24., 800.), (16., 560.), (12.8, 1920.)] {
+        zoom(&view, rem, width, cx);
+        let at = format!("{rem} px rem, {width} px window");
+        let star = bounds("explorer-favourite", cx);
+        let open = bounds("explorer-open-agent", cx);
+        assert!(inside(star, bounds("explorer", cx)), "star clipped at {at}");
+        assert!(star.right() <= open.left(), "star under Open here at {at}");
+        assert!(bounds("explorer-crumbs", cx).right() <= star.left());
+    }
+}

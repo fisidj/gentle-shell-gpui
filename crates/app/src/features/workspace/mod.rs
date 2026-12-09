@@ -643,6 +643,8 @@ pub struct Workspace {
     /// Folders last opened or closed as workspaces (canonical), most recent
     /// first; saved with the workspaces.
     recent_folders: Vec<PathBuf>,
+    /// Favourites and this computer's drives, for the sidebar's Places.
+    places: sidebars::Places,
     /// gentle-stream, behind the title bar's ♪ button.
     music: Entity<Music>,
     /// Simulators and emulators, docked at the right or floating.
@@ -772,7 +774,10 @@ impl Workspace {
                 },
             ),
             // Back from a terminal where Gentle Shell may have been updated.
-            cx.observe_window_activation(window, |this, window, cx| this.check_shell(window, cx)),
+            cx.observe_window_activation(window, |this, window, cx| {
+                this.check_shell(window, cx);
+                this.refresh_drives(cx);
+            }),
         ];
         lifecycle.push(
             cx.subscribe_in(&tab_search, window, |_, _, _: &InputEvent, _, cx| {
@@ -845,6 +850,7 @@ impl Workspace {
             tab_list: sidebars::TabList::new(cx),
             closed: Vec::new(),
             recent_folders: saved.recent_folders,
+            places: sidebars::Places::load(),
             music,
             devices,
             focus: cx.focus_handle(),
@@ -863,6 +869,7 @@ impl Workspace {
             _lifecycle: lifecycle,
         };
         this.shell_check.watch = Some(Self::watch_shell(window, cx));
+        this.refresh_drives(cx);
         // Restore every workspace's tab list as cheap unbuilt placeholders now,
         // so the sidebar, counts, search and menus see one model everywhere.
         for (index, (tabs, active)) in restored.into_iter().enumerate() {

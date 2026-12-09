@@ -8,7 +8,9 @@
 //! ⌘↵ / Ctrl+↵ opens an agent tab in the selected folder (or the one shown),
 //! ⌥↵ / Alt+↵ a terminal; both show the workspace rooted there, creating it,
 //! like `gsd <folder>`. The folders last opened or closed as workspaces top
-//! the folder it opens on while nothing is typed.
+//! the folder it opens on while nothing is typed. The star in its header
+//! adds the folder shown to Favourites (the left panel's Places), or
+//! takes it out.
 //! On a machine running `gentle-shell-server` ([`ExplorerView::remote`]) it
 //! browses that machine's folders through its connection instead, and
 //! opening a folder starts a session there.
@@ -43,6 +45,9 @@ pub enum ExplorerEvent {
     /// Open a terminal tab in this folder's workspace.
     OpenTerminal(PathBuf),
     OpenFile(PathBuf),
+    /// Star or unstar this folder: the workspace keeps Favourites and
+    /// hands the list back ([`ExplorerView::set_favourites`]).
+    ToggleFavourite(PathBuf),
     Close,
 }
 
@@ -85,6 +90,8 @@ pub struct ExplorerView {
     filter: Entity<InputState>,
     /// Why `dir` couldn't be listed.
     error: Option<String>,
+    /// The folders starred as Favourites: the star shows whether `dir` is.
+    favourites: Vec<String>,
     scroll: UniformListScrollHandle,
     /// The folder being read off the UI thread; a newer navigation replaces
     /// it, which drops the older read.
@@ -187,9 +194,38 @@ impl ExplorerView {
             selected: 0,
             filter,
             error: None,
+            favourites: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             listing: Task::ready(()),
             _subscription: subscription,
+        }
+    }
+
+    /// Browse `dir` now, whatever tree [`Self::new`] started in: a place
+    /// picked in the left panel opens exactly there.
+    pub fn browse(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.load(dir, None, window, cx);
+    }
+
+    /// The folders starred as Favourites, as the workspace keeps them.
+    pub fn set_favourites(&mut self, favourites: Vec<String>, cx: &mut Context<Self>) {
+        self.favourites = favourites;
+        cx.notify();
+    }
+
+    /// Whether the folder shown is starred.
+    fn starred(&self) -> bool {
+        gentle_core::favourite_folders::contains(
+            &self.favourites,
+            &self.dir.to_string_lossy(),
+            crate::features::workspaces::IGNORE_CASE,
+        )
+    }
+
+    /// The star: this computer's folders only, once one is shown.
+    fn toggle_favourite(&mut self, cx: &mut Context<Self>) {
+        if self.remote.is_none() && !self.dir.as_os_str().is_empty() {
+            cx.emit(ExplorerEvent::ToggleFavourite(self.dir.clone()));
         }
     }
 
@@ -832,6 +868,39 @@ impl ExplorerView {
             })
     }
 
+    /// The header's star, filled while the folder shown is a favourite;
+    /// none for another machine's folders.
+    fn render_star(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.remote.is_some() || self.dir.as_os_str().is_empty() {
+            return None;
+        }
+        let starred = self.starred();
+        let tip = crate::shared::language::text(
+            cx,
+            if starred {
+                "explorer.favourite_remove"
+            } else {
+                "explorer.favourite_add"
+            },
+        );
+        Some(
+            ActionButton::new("explorer-favourite")
+                .ghost()
+                .xsmall()
+                .flex_none()
+                .debug_selector(|| "explorer-favourite".into())
+                .when(starred, |button| button.text_color(ui::accent()))
+                .icon(Icon::new(if starred {
+                    IconName::StarFill
+                } else {
+                    IconName::Star
+                }))
+                .tooltip(tip)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_favourite(cx)))
+                .into_any_element(),
+        )
+    }
+
     /// With agents in a WSL distro, the button that crosses trees: to this
     /// computer's folders from the distro's, to the distro's from anywhere
     /// else. On a remote machine, its name instead.
@@ -1023,6 +1092,7 @@ impl Render for ExplorerView {
                     )
                     .child(self.render_crumbs(cx))
                     .children(self.render_switch(cx))
+                    .children(self.render_star(cx))
                     .child(
                         ActionButton::new("explorer-open-agent")
                             .primary()

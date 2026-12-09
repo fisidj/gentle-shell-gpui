@@ -1425,7 +1425,7 @@ fn drive_roots_in(mask: u32, mut ready: impl FnMut(&str) -> bool) -> Vec<String>
 /// Windows' "insert a disk" box, which would wait for a person, switched
 /// off for that call.
 #[cfg(windows)]
-fn drive_roots() -> Vec<String> {
+pub fn drive_roots() -> Vec<String> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetLogicalDrives() -> u32;
@@ -1502,7 +1502,7 @@ fn drive_roots() -> Vec<String> {
 /// This machine's drives to browse from: none, on a system whose folders
 /// all hang from `/`.
 #[cfg(not(windows))]
-fn drive_roots() -> Vec<String> {
+pub fn drive_roots() -> Vec<String> {
     Vec::new()
 }
 
