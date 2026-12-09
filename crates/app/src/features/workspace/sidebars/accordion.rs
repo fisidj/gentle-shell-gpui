@@ -3,7 +3,7 @@
 //! marker. A tab of another workspace opens it. While searching, every
 //! workspace with a match opens. After its tabs come this machine's
 //! sessions no tab holds whose folder is in it, detached; those in no
-//! workspace's folder list after the workspaces.
+//! workspace's folder list after the workspaces, each under its own folder.
 
 use super::machines::Detached;
 use super::parts::INDENT;
@@ -85,9 +85,9 @@ impl Workspace {
             }
             list = list.child(guide);
         }
-        let elsewhere = self.other_folders_group(&detached, cx);
+        let elsewhere = self.elsewhere_groups(&detached, cx);
         let machines = self.machines_section(cx);
-        if searching && matches == 0 && elsewhere.is_none() && machines.is_none() {
+        if searching && matches == 0 && elsewhere.is_empty() && machines.is_none() {
             list = list.child(Self::quiet_row(
                 language::text(cx, "workspace.sidebar.no_match"),
                 0.,

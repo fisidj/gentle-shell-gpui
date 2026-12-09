@@ -158,6 +158,24 @@ pub fn place_sessions(
         .collect()
 }
 
+/// The group a session placed [`Placement::Elsewhere`] that runs in `cwd`
+/// lists under, after the workspaces: its key, the same for every spelling
+/// of the folder [`place_sessions`] takes as one (either separator, a
+/// trailing one, the `\\?\` prefix, case with `ignore_case`), and its name,
+/// the folder's last name (the path itself when it is only separators).
+pub fn folder_group(cwd: &str, ignore_case: bool) -> (String, String) {
+    let key = crate::paths::normalize(cwd);
+    let key = if ignore_case {
+        key.to_ascii_lowercase()
+    } else {
+        key
+    };
+    let trimmed = cwd.trim_end_matches(['/', '\\']);
+    let name = trimmed.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name = if name.is_empty() { cwd } else { name };
+    (key, name.to_string())
+}
+
 /// Whether a machine's row offers Make host: making it the machine that
 /// keeps the machine list every computer shares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -739,6 +757,26 @@ mod tests {
             place_sessions(&sessions, &[], &roots, false),
             [Placement::Workspace(0), Placement::Elsewhere]
         );
+    }
+
+    #[test]
+    fn a_session_in_no_workspace_s_folder_groups_under_its_own_folder() {
+        let key = |cwd, ignore_case| folder_group(cwd, ignore_case).0;
+        let name = |cwd| folder_group(cwd, false).1;
+        // A trailing separator is the same folder.
+        assert_eq!(key("/code/site/", false), key("/code/site", false));
+        assert_ne!(key("/code/site", false), key("/code/sites", false));
+        // Either separator in a Windows path; case only where it doesn't count.
+        assert_eq!(key(r"C:\Work\Site", false), key("C:/Work/Site/", false));
+        assert_eq!(key(r"C:\Work\Site", true), key("c:/work/site", true));
+        assert_ne!(key(r"C:\Work\Site", false), key("c:/work/site", false));
+        // Named after its last folder, with either separator.
+        assert_eq!(name("/code/site/"), "site");
+        assert_eq!(name(r"C:\Work\Site\"), "Site");
+        assert_eq!(name(r"\\server\share"), "share");
+        // A root: its drive, or the path itself.
+        assert_eq!(name(r"C:\"), "C:");
+        assert_eq!(name("/"), "/");
     }
 
     #[test]

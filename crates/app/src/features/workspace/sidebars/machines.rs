@@ -8,7 +8,10 @@
 //! the tab that holds it, or, held by none (left running in background;
 //! a closed tab's runs on hidden), detached under the workspace
 //! whose folder holds its own (`remote_machines::place_sessions`), where
-//! opening it gives a tab attached to it and its × stops it.
+//! opening it gives a tab attached to it and its × stops it. Those in no
+//! workspace's folder list after the workspaces, under their own folder
+//! (`remote_machines::folder_group`), or under Other folders when their
+//! server didn't say where they run.
 
 use super::parts::{INDENT, ROW};
 use super::*;
@@ -17,7 +20,7 @@ use gentle_core::remote_machines::{self as machines, Placement, SessionStatus, T
 
 /// Whether folders compare without case: the file system doesn't tell
 /// `Repo` from `repo` apart.
-const IGNORE_CASE: bool = cfg!(any(windows, target_os = "macos"));
+pub(super) const IGNORE_CASE: bool = cfg!(any(windows, target_os = "macos"));
 
 /// One of this machine's sessions no tab holds, as the sidebar lists it.
 pub(super) struct Detached {
@@ -27,6 +30,14 @@ pub(super) struct Detached {
     pub cwd: Option<String>,
     /// Under which workspace it lists; never [`Placement::Tab`].
     pub placement: Placement,
+}
+
+/// Detached sessions in no workspace's folder that list together: those
+/// in one folder (`folder`: its name and path as the first one gives it),
+/// or, with none, those whose server didn't say where they run.
+pub(super) struct FolderGroup<'a> {
+    pub folder: Option<(String, String)>,
+    pub sessions: Vec<&'a Detached>,
 }
 
 /// A machine as the sidebar lists it: saved, its connection, how many
@@ -215,26 +226,83 @@ impl Workspace {
             .unwrap_or_default()
     }
 
-    /// This machine's detached sessions no workspace holds: a group of
-    /// their own after the workspaces; while searching, those that match.
-    /// Opening one adds the workspace of its folder.
-    pub(super) fn other_folders_group(
+    /// This machine's detached sessions no workspace holds, grouped by
+    /// folder in order of first appearance.
+    pub(super) fn folder_groups(detached: &[Detached]) -> Vec<FolderGroup<'_>> {
+        let mut groups: Vec<(Option<String>, FolderGroup)> = Vec::new();
+        for d in detached
+            .iter()
+            .filter(|d| d.placement == Placement::Elsewhere)
+        {
+            let folder = d.cwd.as_deref().map(|cwd| {
+                let (key, name) = machines::folder_group(cwd, IGNORE_CASE);
+                (key, name, cwd.to_string())
+            });
+            let key = folder.as_ref().map(|(key, _, _)| key.clone());
+            match groups.iter_mut().find(|(known, _)| *known == key) {
+                Some((_, group)) => group.sessions.push(d),
+                None => groups.push((
+                    key,
+                    FolderGroup {
+                        folder: folder.map(|(_, name, path)| (name, path)),
+                        sessions: vec![d],
+                    },
+                )),
+            }
+        }
+        groups.into_iter().map(|(_, group)| group).collect()
+    }
+
+    /// This machine's detached sessions no workspace holds: a group for
+    /// each folder after the workspaces, named after it, and Other folders
+    /// for those whose server didn't say where they run; while searching,
+    /// the sessions that match, or all of a folder whose name does.
+    /// Opening one in a folder adds the workspace of that folder.
+    pub(super) fn elsewhere_groups(
         &self,
         detached: &[Detached],
         cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    ) -> Vec<Div> {
         let query = self.tab_search.read(cx).value().trim().to_lowercase();
-        let rows: Vec<&Detached> = detached
-            .iter()
-            .filter(|d| d.placement == Placement::Elsewhere)
-            .filter(|d| query.is_empty() || d.at.title.to_lowercase().contains(&query))
-            .collect();
-        if rows.is_empty() {
-            return None;
+        let mut drawn = Vec::new();
+        for (ix, group) in Self::folder_groups(detached).into_iter().enumerate() {
+            let named = group
+                .folder
+                .as_ref()
+                .is_some_and(|(name, _)| name.to_lowercase().contains(&query));
+            let rows: Vec<&Detached> = group
+                .sessions
+                .into_iter()
+                .filter(|d| named || d.at.title.to_lowercase().contains(&query))
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            let (id, label, tip): (ElementId, String, SharedString) = match group.folder {
+                Some((name, path)) => (("sidebar-folder-group", ix).into(), name, path.into()),
+                None => (
+                    "sidebar-other-folders".into(),
+                    language::text(cx, "workspace.sidebar.other_folders"),
+                    language::text(cx, "workspace.sidebar.other_folders_tip").into(),
+                ),
+            };
+            drawn.push(self.folder_group(id, label, tip, rows, cx));
         }
-        let tip: SharedString = language::text(cx, "workspace.sidebar.other_folders_tip").into();
+        drawn
+    }
+
+    /// One group of [`Self::elsewhere_groups`]: its header, then its
+    /// sessions on an indent guide.
+    fn folder_group(
+        &self,
+        id: ElementId,
+        label: String,
+        tip: SharedString,
+        rows: Vec<&Detached>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let header = h_flex()
-            .id("sidebar-other-folders")
+            .id(id)
             .flex_none()
             .w_full()
             .h(rems(ROW / 16.))
@@ -253,7 +321,7 @@ impl Workspace {
                     .text_size(rems(ui::SIDEBAR_TEXT_SIZE / 16.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(ui::muted())
-                    .child(language::text(cx, "workspace.sidebar.other_folders")),
+                    .child(label),
             );
         let mut guide = v_flex()
             .flex_none()
@@ -265,7 +333,7 @@ impl Workspace {
         for d in rows {
             guide = guide.child(self.detached_row(d, cx));
         }
-        Some(v_flex().gap_px().child(header).child(guide))
+        v_flex().gap_px().child(header).child(guide)
     }
 
     /// One of this machine's detached sessions as a row.
@@ -1026,31 +1094,47 @@ mod tests {
         workspace.update(&mut cx, |ws, cx| {
             // Only this machine: no Machines section.
             assert!(ws.machines_section(cx).is_none());
-            let detached: Vec<_> = ws
-                .detached_sessions(cx)
-                .into_iter()
-                .map(|d| (d.at.session, d.placement))
+            let detached = ws.detached_sessions(cx);
+            let placed: Vec<_> = detached
+                .iter()
+                .map(|d| (d.at.session.clone(), d.placement))
                 .collect();
             assert_eq!(
-                detached,
+                placed,
                 [
                     ("loose".to_string(), Placement::Workspace(0)),
                     ("stray".to_string(), Placement::Elsewhere),
                 ]
             );
+            // The one in no workspace's folder lists under its own folder.
+            let groups: Vec<_> = super::super::super::Workspace::folder_groups(&detached)
+                .into_iter()
+                .map(|group| {
+                    let names: Vec<_> = group
+                        .sessions
+                        .iter()
+                        .map(|d| d.at.session.clone())
+                        .collect();
+                    (group.folder.map(|(name, _)| name), names)
+                })
+                .collect();
+            assert_eq!(
+                groups,
+                [(Some("elsewhere".to_string()), vec!["stray".to_string()])]
+            );
             // Each session once among the tabs and the detached ones.
             let mut titles: Vec<_> = ws
                 .palette_tabs(cx)
                 .into_iter()
-                .map(|tab| (tab.title, tab.detached.is_some()))
+                .map(|tab| (tab.title, tab.detached.is_some(), tab.workspace))
                 .collect();
             titles.sort();
             assert_eq!(
                 titles,
                 [
-                    ("held".to_string(), false),
-                    ("loose".to_string(), true),
-                    ("stray".to_string(), true),
+                    ("held".to_string(), false, "app".to_string()),
+                    ("loose".to_string(), true, "app".to_string()),
+                    ("stray".to_string(), true, "elsewhere".to_string()),
                 ]
             );
         });

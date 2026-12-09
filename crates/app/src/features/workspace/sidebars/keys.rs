@@ -236,7 +236,8 @@ impl Workspace {
     }
 
     /// Every workspace's tabs, for the palette, then this machine's
-    /// sessions no tab holds, under the workspace the sidebar lists them in.
+    /// sessions no tab holds, under the workspace or folder the sidebar
+    /// lists them in.
     pub(in super::super) fn palette_tabs(&self, cx: &App) -> Vec<TabRow> {
         let tabs = (0..self.spaces.len())
             .flat_map(|space| self.sidebar_tabs(space, cx))
@@ -251,9 +252,12 @@ impl Workspace {
         let detached = self.detached_sessions(cx).into_iter().map(|d| TabRow {
             id: 0,
             title: d.at.title.clone(),
-            workspace: match d.placement {
-                gentle_core::remote_machines::Placement::Workspace(index) => {
+            workspace: match (d.placement, d.cwd.as_deref()) {
+                (gentle_core::remote_machines::Placement::Workspace(index), _) => {
                     self.spaces[index].name.clone()
+                }
+                (_, Some(cwd)) => {
+                    gentle_core::remote_machines::folder_group(cwd, super::machines::IGNORE_CASE).1
                 }
                 _ => language::text(cx, "workspace.sidebar.other_folders"),
             },
