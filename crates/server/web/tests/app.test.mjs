@@ -21,6 +21,9 @@ import {
   folderKey,
   folderMemory,
   folderMemoryText,
+  fileEntries,
+  fileSize,
+  fileView,
   gitView,
   groupOf,
   historyPage,
@@ -951,13 +954,13 @@ test('projectGroups groups each machine’s sessions by their folder, counts the
 });
 
 test('drawerTools lists the tools of the tool drawer in the desktop rail’s order, the plan only while the agent has one', () => {
-  assert.deepEqual(drawerTools({ plan: false }), ['changes', 'git', 'agents', 'jobs', 'session', 'stats', 'profiles', 'settings']);
-  assert.deepEqual(drawerTools({ plan: true }), ['changes', 'git', 'agents', 'jobs', 'plan', 'session', 'stats', 'profiles', 'settings']);
+  assert.deepEqual(drawerTools({ plan: false }), ['changes', 'files', 'git', 'agents', 'jobs', 'session', 'stats', 'profiles', 'settings']);
+  assert.deepEqual(drawerTools({ plan: true }), ['changes', 'files', 'git', 'agents', 'jobs', 'plan', 'session', 'stats', 'profiles', 'settings']);
 });
 
 test('drawerTools lists History after Session once the session’s extension offers it', () => {
-  assert.deepEqual(drawerTools({ history: true }), ['changes', 'git', 'agents', 'jobs', 'session', 'history', 'stats', 'profiles', 'settings']);
-  assert.deepEqual(drawerTools({ plan: true, history: true }), ['changes', 'git', 'agents', 'jobs', 'plan', 'session', 'history', 'stats', 'profiles', 'settings']);
+  assert.deepEqual(drawerTools({ history: true }), ['changes', 'files', 'git', 'agents', 'jobs', 'session', 'history', 'stats', 'profiles', 'settings']);
+  assert.deepEqual(drawerTools({ plan: true, history: true }), ['changes', 'files', 'git', 'agents', 'jobs', 'plan', 'session', 'history', 'stats', 'profiles', 'settings']);
 });
 
 test('historyRow names a past conversation by its name, else its first message, with when it was last used, its messages and whether it runs now', () => {
@@ -1036,6 +1039,56 @@ test('gitView reads a git answer: the branches with the checked-out one and how 
   });
   for (const answer of [null, {}, { error: 'not a git repository' }, { type: 'git', view: 'status', branches: [], commits: [] }, { type: 'git', view: 'log', branches: [] }, { type: 'file', view: 'log', branches: [], commits: [] }]) {
     assert.equal(gitView(answer), null, JSON.stringify(answer));
+  }
+});
+
+test('fileEntries lists a folder answer as the desktop’s file tree does: folders first, then files, each by name regardless of case, .git left out; anything else is null', () => {
+  assert.deepEqual(fileEntries({
+    type: 'folder', path: '/w',
+    entries: [
+      { name: 'b.md', dir: false },
+      { name: 'src', dir: true, repo: false },
+      { name: '.git', dir: true },
+      { name: 'A.txt', dir: false },
+      { name: '.env', dir: false },
+      { name: 'Docs', dir: true },
+      { name: 'a.txt' },
+      { name: '', dir: false },
+      { dir: true },
+      null,
+    ],
+  }), [
+    { name: 'Docs', dir: true },
+    { name: 'src', dir: true },
+    { name: '.env', dir: false },
+    { name: 'A.txt', dir: false },
+    { name: 'a.txt', dir: false },
+    { name: 'b.md', dir: false },
+  ]);
+  assert.deepEqual(fileEntries({ type: 'folder', path: '/w', entries: [] }), []);
+  for (const answer of [null, {}, { error: 'denied' }, { type: 'folder', path: '/w' }, { type: 'file', entries: [] }]) {
+    assert.equal(fileEntries(answer), null, JSON.stringify(answer));
+  }
+});
+
+test('fileSize writes a size as the desktop’s file viewer does: bytes, then KB and MB with one decimal', () => {
+  assert.equal(fileSize(0), '0 B');
+  assert.equal(fileSize(1023), '1023 B');
+  assert.equal(fileSize(1024), '1.0 KB');
+  assert.equal(fileSize(262144), '256.0 KB');
+  assert.equal(fileSize(1024 * 1024 - 1), '1024.0 KB');
+  assert.equal(fileSize(1024 * 1024), '1.0 MB');
+  assert.equal(fileSize(5 * 1024 * 1024 + 512 * 1024), '5.5 MB');
+});
+
+test('fileView reads a file answer: its text as it came, its size written out and whether it was cut; anything else is null', () => {
+  assert.deepEqual(fileView({ type: 'file', id: 'web-file-1', path: '/w/src/a.rs', size: 2048, text: 'fn main() {}\n', truncated: false }),
+    { path: '/w/src/a.rs', size: '2.0 KB', text: 'fn main() {}\n', truncated: false });
+  assert.deepEqual(fileView({ type: 'file', path: '/w/big.log', size: 300000, text: '<b>x</b>', truncated: true }),
+    { path: '/w/big.log', size: '293.0 KB', text: '<b>x</b>', truncated: true });
+  assert.deepEqual(fileView({ type: 'file', path: '/w/empty', size: 0, text: '' }), { path: '/w/empty', size: '0 B', text: '', truncated: false });
+  for (const answer of [null, {}, { error: 'not a text file' }, { type: 'file', path: '/w/a', size: 1 }, { type: 'file', path: '/w/a', size: -1, text: '' }, { type: 'file', path: '/w/a', size: '1', text: '' }, { type: 'folder', path: '/w/a', size: 1, text: '' }]) {
+    assert.equal(fileView(answer), null, JSON.stringify(answer));
   }
 });
 

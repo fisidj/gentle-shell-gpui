@@ -1,7 +1,8 @@
 // Gentle Shell on the phone: the host's sessions across every machine, by
 // state; a session's conversation; and new sessions. It speaks the host
 // server's HTTP API: Server-Sent Events in (api/events, api/session) and JSON
-// POSTs out (api/command, api/answer, api/open), plus api/browse and api/git.
+// POSTs out (api/command, api/answer, api/open), plus api/browse, api/file
+// and api/git.
 // Agent text is untrusted: it only ever reaches the page as text nodes.
 
 import { h, append, icon } from './dom.js';
@@ -588,7 +589,7 @@ export function projectGroups(machines, current = null) {
 // agent keeps one, the history only once the session's extension offers it,
 // and Stats and Settings, which are screens of their own.
 export function drawerTools({ plan = false, history = false } = {}) {
-  return ['changes', 'git', 'agents', 'jobs', ...(plan ? ['plan'] : []), 'session', ...(history ? ['history'] : []), 'stats', 'profiles', 'settings'];
+  return ['changes', 'files', 'git', 'agents', 'jobs', ...(plan ? ['plan'] : []), 'session', ...(history ? ['history'] : []), 'stats', 'profiles', 'settings'];
 }
 
 // What the drawers show (`side`: none, `left` or `right`; `tool`: the one open
@@ -1246,6 +1247,34 @@ export function gitView(answer) {
       line: [c.short, text(c.author), ago(typeof c.time === 'number' ? c.time * 1000 : NaN)].filter(Boolean).join(' · '),
     }));
   return { view: answer.view, branch: text(answer.branch) || null, rows, truncated: answer.truncated === true };
+}
+
+// A folder of the Files panel from the host server's `folder` answer: its
+// entries as the desktop's file tree lists them, folders first, then files,
+// each by name regardless of case; `.git` is left out, and so is an entry
+// with no name. Null for an answer that is no folder.
+export function fileEntries(answer) {
+  if (answer?.type !== 'folder' || !Array.isArray(answer.entries)) return null;
+  const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  return answer.entries
+    .filter((e) => typeof e?.name === 'string' && e.name && e.name !== '.git')
+    .map((e) => ({ name: e.name, dir: e.dir === true }))
+    .sort((a, b) => Number(b.dir) - Number(a.dir) || order(a.name.toLowerCase(), b.name.toLowerCase()) || order(a.name, b.name));
+}
+
+// A file's size as the desktop's file viewer writes it (`human_size`).
+export function fileSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+// A file of the Files panel from the host server's `file` answer: its path,
+// its size written out, its text as it came, and whether only its
+// beginning came. Null for an answer that is no file.
+export function fileView(answer) {
+  if (answer?.type !== 'file' || typeof answer.text !== 'string' || !Number.isInteger(answer.size) || answer.size < 0) return null;
+  return { path: typeof answer.path === 'string' ? answer.path : '', size: fileSize(answer.size), text: answer.text, truncated: answer.truncated === true };
 }
 
 function diffList(rows, label) {
@@ -3051,6 +3080,87 @@ function conversation(machineId, sessionId) {
     read(false);
   }
 
+  // -- files
+
+  // The files of the session's folder, a folder at a time (no further up
+  // than the session's), as its machine's server lists them; a file tapped
+  // is read by its path in that folder and shown as text, with Back to the
+  // listing. While a read is on its way the rows wait, and a read that fails
+  // says why and keeps what was shown.
+  function showFiles() {
+    const sheet = toolPanel(t('tools.files'), h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('files.loading')));
+    const root = meta().session?.cwd;
+    if (!root) {
+      refill(sheet.body, h('p', { class: 'err', role: 'alert' }, t('files.no_folder')));
+      return;
+    }
+    let at = []; // the folder listed, as its names below the session's
+    let rows = null; // fileEntries' answer for it
+    let open = null; // the file shown: fileView's answer and its path in the folder
+    let reading = false;
+    let error = '';
+    const folderName = () => at.at(-1) ?? basename(root);
+    const draw = () => {
+      const failed = error ? h('p', { class: 'err', role: 'alert' }, error) : null;
+      if (open) {
+        refill(sheet.body, [
+          h('button', { class: 'btn sec small', type: 'button', 'data-key': 'files-back', onclick: () => { open = null; draw(); } }, icon('back'), t('files.back', { name: folderName() })),
+          h('div', { class: 'where-row' }, h('span', { class: 'path', title: open.file.path }, open.path), h('span', { class: 'meta' }, open.file.size)),
+          h('div', { class: 'tool-detail' }, h('pre', { 'aria-label': t('files.text', { name: basename(open.path) }) }, open.file.text)),
+          open.file.truncated ? h('p', { class: 'note' }, t('files.cut', { size: open.file.size })) : null,
+        ]);
+        return;
+      }
+      refill(sheet.body, [
+        h('div', { class: 'where-row' },
+          h('span', { class: 'path' }, [basename(root), ...at].join('/')),
+          h('button', { class: 'btn sec small', type: 'button', disabled: !at.length || reading, 'data-key': 'files-up', onclick: () => list(at.slice(0, -1)) }, icon('up'), t('open.up'))),
+        failed,
+        !rows && error ? h('button', { class: 'btn sec small', type: 'button', disabled: reading, 'data-key': 'files-retry', onclick: () => list(at) }, t('common.try_again')) : null,
+        rows && (rows.length
+          ? h('ul', { class: 'opts', 'aria-label': t('files.in', { name: folderName() }) }, rows.map((row) => h('li', {}, h('button', {
+            class: 'opt compact', type: 'button', disabled: reading, 'data-key': `files-${row.dir ? 'd' : 'f'}-${row.name}`,
+            onclick: () => (row.dir ? list([...at, row.name]) : read(row.name)),
+          }, h('span', { class: 'oi' }, icon(row.dir ? 'folder' : 'doc')), h('span', { class: 'ol' }, h('b', {}, row.name)), row.dir ? icon('chev', 'go') : null))))
+          : h('p', { class: 'hint' }, t('files.empty'))),
+      ]);
+    };
+    // Read with `ask`, which throws when the answer is not what it wants;
+    // `done` then keeps it.
+    const attempt = async (ask, done) => {
+      if (reading) return;
+      reading = true;
+      if (rows || error) draw();
+      try {
+        done(await ask());
+        error = '';
+      } catch (err) {
+        error = err.message;
+      }
+      reading = false;
+      draw();
+    };
+    const list = (path) => attempt(async () => {
+      const listed = fileEntries(await request(`api/browse?machine=${encodeURIComponent(machineId)}&path=${encodeURIComponent(path.reduce(joinPath, root))}`));
+      if (!listed) throw new Error(t('files.unreadable_folder'));
+      return listed;
+    }, (listed) => {
+      at = path;
+      rows = listed;
+    });
+    const read = (name) => {
+      const path = [...at, name].join('/');
+      return attempt(async () => {
+        const file = fileView(await request(`api/file?machine=${encodeURIComponent(machineId)}&session=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(path)}`));
+        if (!file) throw new Error(t('files.unreadable_file'));
+        return file;
+      }, (file) => {
+        open = { path, file };
+      });
+    };
+    list([]);
+  }
+
   // -- git
 
   // The branches or the latest commits of the session's repository, as its
@@ -3108,6 +3218,7 @@ function conversation(machineId, sessionId) {
   // showed; Stats and Settings are screens of their own.
   const TOOLS = {
     changes: { title: () => t('tools.changes'), icon: 'diff', show: showChanges },
+    files: { title: () => t('tools.files'), icon: 'folder', show: showFiles },
     git: { title: () => t('tools.git'), icon: 'code', show: showGit },
     agents: { title: () => t('tools.agents'), icon: 'agents', show: showAgents },
     jobs: { title: () => t('tools.jobs'), icon: 'jobs', show: showJobs },

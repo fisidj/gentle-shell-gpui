@@ -106,7 +106,10 @@ export class ServerRefusal {
 // answers `GET api/git` with `host.git`, an answer or a function of the view
 // asked for that gives one, the same kinds as above but for a `Refusal`
 // (its own refusal is `{ error }` with HTTP 200, as the server passes it
-// on); each GET is in `gets`, and any other GET is 404. The phone asks for reduced
+// on); a folder answers `GET api/browse` with `host.browse` and a file
+// `GET api/file` with `host.file`, each an answer or a function of the `path`
+// asked for, the same kinds; each GET is in `gets`, and any other GET is
+// 404. The phone asks for reduced
 // motion while `host.reducedMotion` is set. Its texts are in `host.language`,
 // English unless set.
 export function page(host) {
@@ -228,9 +231,12 @@ export function page(host) {
   context.fetch = async (url, init) => {
     if (init?.body === undefined) {
       gets.push(url);
-      if (!url.startsWith('api/git?')) return reply(404, { error: 'no such API' });
-      const view = new URLSearchParams(url.slice(url.indexOf('?') + 1)).get('view');
-      const answer = await (typeof host.git === 'function' ? host.git(view) : host.git);
+      const [route, query = ''] = url.split('?');
+      const fake = { 'api/git': ['git', 'view'], 'api/browse': ['browse', 'path'], 'api/file': ['file', 'path'] }[route];
+      if (!fake) return reply(404, { error: 'no such API' });
+      const [name, param] = fake;
+      const asked = new URLSearchParams(query).get(param);
+      const answer = await (typeof host[name] === 'function' ? host[name](asked) : host[name]);
       if (answer instanceof Error) return reply(502, { error: answer.message });
       if (answer instanceof ServerRefusal) return reply(answer.status, { error: answer.message });
       return reply(200, answer ?? { error: 'no answer' });

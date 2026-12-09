@@ -59,7 +59,7 @@ const switches = (p) => p.sent.filter((r) => r.method === 'switch_session').map(
 test('the History tool lists the project’s past conversations, the current one marked, and Load more reads the next page through its cursor', async () => {
   const p = await conversation({ sessions: project(ENTRIES) });
   await openTools(p);
-  assert.deepEqual(tools(p), ['Changes', 'Git', 'Subagents', 'Background processes', 'Session', 'History', 'Stats', 'Profiles', 'Settings']);
+  assert.deepEqual(tools(p), ['Changes', 'Files', 'Git', 'Subagents', 'Background processes', 'Session', 'History', 'Stats', 'Profiles', 'Settings']);
   await p.tap(named(drawer(p), 'History'));
   assert.equal(drawer(p).attrs['aria-label'], 'History');
   assert.deepEqual(rows(p), [
@@ -177,10 +177,10 @@ test('the first page that fails says why in the panel', async () => {
 test('a Gentle Shell too old for the history leaves the tool out, asked once', async () => {
   const p = await conversation();
   await openTools(p);
-  assert.deepEqual(tools(p), ['Changes', 'Git', 'Subagents', 'Background processes', 'Session', 'Stats', 'Profiles', 'Settings']);
+  assert.deepEqual(tools(p), ['Changes', 'Files', 'Git', 'Subagents', 'Background processes', 'Session', 'Stats', 'Profiles', 'Settings']);
   await p.key('Escape');
   await openTools(p);
-  assert.deepEqual(tools(p), ['Changes', 'Git', 'Subagents', 'Background processes', 'Session', 'Stats', 'Profiles', 'Settings']);
+  assert.deepEqual(tools(p), ['Changes', 'Files', 'Git', 'Subagents', 'Background processes', 'Session', 'Stats', 'Profiles', 'Settings']);
   assert.deepEqual(reads(p), [{ scope: 'project', limit: 1 }]);
   assert.deepEqual(p.errors(), []);
 });
@@ -188,7 +188,7 @@ test('a Gentle Shell too old for the history leaves the tool out, asked once', a
 test('in Spanish the History tool, its rows, the confirmation and the notes read in Spanish', async () => {
   const p = await conversation({ language: 'es', sessions: project(ENTRIES), switched: { id: 's2', changed: false, cancelled: true } });
   await openTools(p);
-  assert.deepEqual(tools(p), ['Cambios', 'Git', 'Subagentes', 'Procesos en segundo plano', 'Sesión', 'Historial', 'Estadísticas', 'Perfiles', 'Configuración']);
+  assert.deepEqual(tools(p), ['Cambios', 'Archivos', 'Git', 'Subagentes', 'Procesos en segundo plano', 'Sesión', 'Historial', 'Estadísticas', 'Perfiles', 'Configuración']);
   await p.tap(named(drawer(p), 'Historial'));
   assert.equal(drawer(p).attrs['aria-label'], 'Historial');
   assert.deepEqual(rows(p), [
