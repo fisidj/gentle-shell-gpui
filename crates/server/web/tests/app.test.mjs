@@ -287,27 +287,33 @@ test('a prompt sent before the transcript loaded is not taken for shown by a sna
   assert.deepEqual(c.outbox, []);
 });
 
-test('a steer on its way ends when the queue lists it or once the host took it, and never enters the transcript', () => {
+test('a steer on its way stays until Pi delivers it: its user message, or the queue no longer listing it once it did', () => {
   const { c, loadSnapshot, applyRecord, outgoing } = transcriptModel();
   loadSnapshot({ messages: [], state: { isStreaming: true } });
   const first = outgoing({ text: 'Use rg', steer: true });
   const second = outgoing({ text: 'And skip docs', steer: true });
-  // An earlier change to the queue lists neither: both stay.
+  // Queued, taken, or listed with another: all stay.
   applyRecord({ type: 'queue_update', steering: ['older'], followUp: [] });
-  assert.deepEqual(c.outbox, [first, second]);
-  applyRecord({ type: 'queue_update', steering: ['older', 'Use rg'], followUp: [] });
-  assert.deepEqual(c.outbox, [second]);
-  // Taken, and already delivered by the time the queue changes.
   second.acked = true;
-  applyRecord({ type: 'queue_update', steering: [], followUp: [] });
+  applyRecord({ type: 'queue_update', steering: ['older', 'Use rg'], followUp: [] });
+  assert.deepEqual(c.outbox, [first, second]);
+  // Listed, then no more: delivered.
+  applyRecord({ type: 'queue_update', steering: ['Use rg', 'And skip docs'], followUp: [] });
+  applyRecord({ type: 'queue_update', steering: ['And skip docs'], followUp: [] });
+  assert.deepEqual(c.outbox, [second]);
+  // Its user message: delivered, shown once as the reader's message.
+  applyRecord({ type: 'message_start', message: { role: 'user', content: 'And skip docs' } });
   assert.deepEqual(c.outbox, []);
-  // A turn's records leave a steer alone: only the queue ends it.
+  assert.deepEqual(c.items.filter((i) => i.kind === 'user').map((i) => i.text), ['And skip docs']);
+  // A turn's other records leave a steer alone.
   const third = outgoing({ text: 'Later', steer: true });
   applyRecord({ type: 'agent_start' });
   applyRecord({ type: 'message_start', message: { role: 'assistant', content: [] } });
   applyRecord({ type: 'agent_settled' });
   assert.deepEqual(c.outbox, [third]);
-  assert.deepEqual(c.items.filter((i) => i.kind === 'user'), []);
+  // A snapshot that holds it after it was sent: delivered meanwhile.
+  loadSnapshot({ messages: [{ role: 'user', content: 'And skip docs' }, { role: 'user', content: 'Later' }], state: { isStreaming: true } });
+  assert.deepEqual(c.outbox, []);
 });
 
 test('parentPath and joinPath handle POSIX and Windows paths', () => {

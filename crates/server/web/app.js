@@ -1590,10 +1590,20 @@ function viewImage(src, name, thumbnail) {
 // start while it does (`waiting`); one the host did not take (`failed`)
 // says why, with Retry and Edit (`ctx.retry(id)`, `ctx.edit(id)`; Retry
 // blocked while `ctx.busy()`, and while a turn that may be its own runs
-// (`started`), as sending it again could repeat it).
+// (`started`), as sending it again could repeat it). One sent while the
+// agent worked (`steer`) says it reaches the agent when its current step
+// ends, with Send now (`ctx.sendNow(id)`; once the host has it, `ready`,
+// and not while `ctx.nowBusy()`).
 function userBubble(item, ctx) {
   const strip = Array.isArray(item.images) && item.images.length ? imageStrip(item.images) : null;
   const images = typeof item.images === 'number' && item.images ? h('span', { class: 'imgs' }, t('count.images', { n: item.images })) : null;
+  if (item.steer) {
+    return h('div', { class: 'steer' },
+      h('div', { class: 'prompt pending' }, strip, h('span', {}, item.text), images),
+      h('p', { class: 'pnote', role: 'status' }, t('send.steer_note')),
+      h('div', { class: 'acts' },
+        h('button', { class: 'btn sec small', type: 'button', disabled: !item.ready || Boolean(ctx.nowBusy?.()), 'data-key': `steer-${item.id}-now`, onclick: () => ctx.sendNow?.(item.id) }, t('send.send_now'))));
+  }
   if (!item.failed) {
     return h('div', { class: item.pending ? 'prompt pending' : 'prompt' }, strip, h('span', {}, item.text), images,
       item.pending ? [h('span', { class: 'pmark', 'aria-hidden': 'true' }, icon('spin', 'spin')),
@@ -1792,7 +1802,8 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     // in order: {id, text, images, steer, at (the tap), users (the user
     // messages shown then), acked (the host took it), started (its turn
     // did), failed (why the host didn't take it), held (why the host stopped
-    // waiting for the agent while it started)}.
+    // waiting for the agent while it started)}; a steer also `queued` (the
+    // queue listed it) and `now` (Send now is taking it out of the queue).
     outbox: [],
   };
   let outboxSeq = 0;
@@ -2007,6 +2018,8 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
       if (prompt && inSnapshot(prompt)) unsend((e) => e === prompt);
       else if (prompt && streaming && !wakeTurn) prompt.started = true;
       unsend((e) => !e.steer && e.failed && inSnapshot(e));
+      // A steer whose message is now the last one, sent after it: delivered.
+      unsend((e) => e.steer && lastUserText() === e.text && shownAtSend.get(e).last !== e.text);
     }
     // An idle session ran no turn of a prompt not sent: its end was lost.
     if (!streaming) for (const e of c.outbox) if (e.failed) e.started = false;
@@ -2066,12 +2079,18 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
           const text = userText(m);
           if (text != null) {
             wakeTurn = false;
-            // The real message takes the place of the one on its way, or of
-            // the one not sent whose turn this is: the host took it after all.
-            const prompt = sendingPrompt();
-            if (prompt) unsend((e) => e === prompt);
-            unsend((e) => !e.steer && e.failed && e.started && e.text === text);
-            for (const e of c.outbox) if (e.failed) e.started = false;
+            // The real message takes the place of the steer Pi delivered,
+            // or of the one on its way, or of the one not sent whose turn
+            // this is: the host took it after all.
+            const steer = c.outbox.find((e) => e.steer && e.text === text);
+            if (steer) {
+              unsend((e) => e === steer);
+            } else {
+              const prompt = sendingPrompt();
+              if (prompt) unsend((e) => e === prompt);
+              unsend((e) => !e.steer && e.failed && e.started && e.text === text);
+              for (const e of c.outbox) if (e.failed) e.started = false;
+            }
             push({ kind: 'user', text, images: imagesOf(m.content) });
           } else {
             // A wake-up: the turn is the agent's own, not a prompt's.
@@ -2187,11 +2206,25 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
           if (label !== undefined) c.feedPhase = label;
         }
         break;
-      case 'queue_update':
+      case 'queue_update': {
         c.queue = [...(r.steering || []), ...(r.followUp || [])].map(String);
-        // A steer sent from here shows as queued now, or was already taken.
-        unsend((e) => e.steer && (e.acked || c.queue.includes(e.text)));
+        // A steer sent from here is queued now, or delivered once the queue
+        // no longer lists it after it did; not while Send now takes it out.
+        const left = [...c.queue];
+        const delivered = new Set();
+        for (const e of c.outbox) {
+          if (!e.steer || e.now) continue;
+          const at = left.indexOf(e.text);
+          if (at >= 0) {
+            left.splice(at, 1);
+            e.queued = true;
+          } else if (e.queued) {
+            delivered.add(e);
+          }
+        }
+        unsend((e) => delivered.has(e));
         break;
+      }
       case 'auto_retry_start':
         push({ kind: 'notice', tone: 'warn', text: t('notice.retrying', { attempt: r.attempt || 0, max: r.maxAttempts || 0, error: r.errorMessage || t('notice.provider_error') }) });
         break;
@@ -2245,6 +2278,8 @@ function conversation(machineId, sessionId) {
     busy: () => blockedSend(),
     retry: (id) => retry(id),
     edit: (id) => edit(id),
+    sendNow: (id) => sendNow(id),
+    nowBusy: () => Boolean(nowAsked),
   };
   const command = (cmd) => request('api/command', { machine: machineId, session: sessionId, command: cmd });
   const ask = (method, params) => desktop(machineId, sessionId, method, params);
@@ -2323,6 +2358,29 @@ function conversation(machineId, sessionId) {
   const follow = () => {
     if (c.stick) tx.scrollTop = tx.scrollHeight;
   };
+  // The question the transcript last showed the agent's text for.
+  let shownFor = null;
+  // A question just asked: the agent's latest text in this turn, the one
+  // that asks it, shows from its start (as far as the transcript scrolls),
+  // and stays so while it waits; once answered, the end is followed again.
+  function showAsked() {
+    const open = [...c.questions.values()].filter((q) => !q.done).at(-1);
+    if (!open) {
+      if (shownFor != null) c.stick = true;
+      shownFor = null;
+      return;
+    }
+    if (open.req.id === shownFor) return;
+    shownFor = open.req.id;
+    for (let i = c.items.length - 1; i >= 0; i--) {
+      const item = c.items[i];
+      if (item.kind === 'user') return;
+      if (item.kind !== 'assistant' || !item.el?.isConnected || !item.blocks.some((b) => b.type === 'text' && b.text.trim())) continue;
+      tx.scrollTop += item.el.getBoundingClientRect().top - tx.getBoundingClientRect().top;
+      c.stick = false;
+      return;
+    }
+  }
   tx.addEventListener('scroll', () => {
     c.stick = tx.scrollHeight - tx.scrollTop - tx.clientHeight < 80;
   });
@@ -2341,7 +2399,9 @@ function conversation(machineId, sessionId) {
   // A prompt sent from here whose turn hasn't started: the working line
   // shows for it, and nothing else is sent meanwhile.
   const waitingTurn = () => c.outbox.find((e) => !e.steer && !e.failed && !e.started) || null;
-  const blockedSend = () => c.sending || c.switching || Boolean(waitingTurn());
+  // Send now asked: until its prompt goes, nothing else is sent.
+  let nowAsked = false;
+  const blockedSend = () => c.sending || c.switching || nowAsked || Boolean(waitingTurn());
 
   // -- view
 
@@ -2356,11 +2416,14 @@ function conversation(machineId, sessionId) {
   const outboxEl = h('div', { class: 'outbox' });
   let outboxDrawn = '';
   function drawOutbox() {
-    const shown = c.outbox.filter((e) => !e.steer && (e.failed || !isSlash(e.text)));
-    const drawn = JSON.stringify([shown.map((e) => [e.id, e.failed, e.failed && e.started]), blockedSend(), c.starting]);
+    const shown = c.outbox.filter((e) => e.failed || !isSlash(e.text));
+    // A steer is drawn as one until Send now takes it: then as on its way.
+    const steer = (e) => e.steer && !e.now;
+    const ready = (e) => Boolean(e.acked || e.queued);
+    const drawn = JSON.stringify([shown.map((e) => [e.id, e.failed, e.failed && e.started, steer(e), ready(e)]), blockedSend(), c.starting]);
     if (drawn !== outboxDrawn) {
       outboxDrawn = drawn;
-      refill(outboxEl, shown.map((e) => renderItem({ kind: 'user', id: e.id, text: e.text, images: e.images, pending: !e.failed, waiting: c.starting, failed: e.failed, started: e.started }, expanded, rctx)));
+      refill(outboxEl, shown.map((e) => renderItem({ kind: 'user', id: e.id, text: e.text, images: e.images, pending: !e.failed, waiting: c.starting, failed: e.failed, started: e.started, steer: steer(e), ready: ready(e) }, expanded, rctx)));
     }
     if (tx.lastElementChild !== outboxEl) tx.append(outboxEl);
   }
@@ -2377,6 +2440,7 @@ function conversation(machineId, sessionId) {
           left ? t('transcript.earlier') : t('transcript.full')));
       }
       for (const item of c.items) tx.append((item.el = renderItem(item, expanded, rctx)));
+      shownFor = null;
       startingLine = c.starting ? h('p', { class: 'line starting', role: 'status' }, t('conv.starting')) : null;
       if (startingLine) tx.append(startingLine);
       else if (c.loaded && !c.items.length && !c.outbox.length) tx.append(h('p', { class: 'line first' }, t('conv.empty')));
@@ -2439,9 +2503,18 @@ function conversation(machineId, sessionId) {
       c.asked = asked;
       refill(asks, [...c.questions.values()].map(askCard));
     }
+    showAsked();
+    // What is queued, but this phone's steers, which the transcript shows;
+    // slash text, drawn there as nothing, shows here until the queue has it.
+    const mine = c.outbox.filter((e) => e.steer && !isSlash(e.text)).map((e) => e.text);
+    const others = c.queue.filter((text) => {
+      const at = mine.indexOf(text);
+      if (at >= 0) mine.splice(at, 1);
+      return at < 0;
+    });
     refill(queued, [
-      ...c.queue.map((text) => h('li', {}, t('conv.queued_item', { text: firstLine(text, 120) }))),
-      ...c.outbox.filter((e) => e.steer).map((e) => h('li', { class: 'sending' }, t('conv.sending_item', { text: firstLine(e.text, 120) }))),
+      ...others.map((text) => h('li', {}, t('conv.queued_item', { text: firstLine(text, 120) }))),
+      ...c.outbox.filter((e) => e.steer && isSlash(e.text) && !e.queued).map((e) => h('li', { class: 'sending' }, t('conv.sending_item', { text: firstLine(e.text, 120) }))),
     ]);
     drawTodo();
     drawBar();
@@ -2537,9 +2610,9 @@ function conversation(machineId, sessionId) {
   }
 
   // Send `text` and `sent` (the images): a prompt is drawn in the transcript
-  // as on its way, with the working line; a steer, in the queued list. A
-  // prompt the host doesn't take stays as not sent; a steer's text and
-  // images go back in the field.
+  // as on its way, with the working line; a steer, as reaching the agent
+  // when its current step ends. A prompt the host doesn't take stays as not
+  // sent; a steer's text and images go back in the field.
   const graceWaits = new Set(); // the grace waits pending, cleared when the screen is left
   // Prompts sent while the agent started whose answer the host stopped
   // waiting for: the agent reads them once up. Their grace starts then.
@@ -2584,8 +2657,11 @@ function conversation(machineId, sessionId) {
       await command(cmd);
       entry.acked = true;
       // Taken, it may start no turn (an extension command): the wait ends
-      // after the grace unless the turn started.
-      graceFor(entry, () => { c.outbox = c.outbox.filter((e) => e !== entry); });
+      // after the grace unless the turn started. A steer queued waits for
+      // the step to end, however long it takes.
+      graceFor(entry, () => {
+        if (!entry.queued && !entry.now) c.outbox = c.outbox.filter((e) => e !== entry);
+      });
     } catch (error) {
       // A steer, or a prompt with no transcript to show it in yet: its text
       // and images go back in the field, with the error.
@@ -2636,6 +2712,73 @@ function conversation(machineId, sessionId) {
     restore(entry.text, entry.images);
     input.focus();
     schedule();
+  }
+
+  // Send now, on a steer: as Pi's Esc twice does with what is queued, take
+  // it out of the queue (`clear_queue`; Pi resumes queued messages after an
+  // abort), stop the turn, and once the agent has settled send what came out
+  // (a blank line apart, the desktop's queued ones too) with this phone's
+  // images as one prompt. With nothing queued any more it was delivered:
+  // nothing stops. A failed stop puts it all back in the field, unsent.
+  // `nowAsked`, until then; `{message, images, entries}` once stopped.
+  async function sendNow(id) {
+    if (nowAsked || !c.outbox.some((e) => e.id === id && e.steer && !e.now)) return;
+    nowAsked = true;
+    sendError.textContent = '';
+    stopError.textContent = '';
+    const steers = c.outbox.filter((e) => e.steer && !isSlash(e.text));
+    for (const e of steers) e.now = true;
+    schedule();
+    let texts;
+    try {
+      const answer = await command({ type: 'clear_queue' });
+      texts = [...(answer?.data?.steering || []), ...(answer?.data?.followUp || [])].map(String);
+    } catch (error) {
+      for (const e of steers) e.now = false;
+      nowAsked = false;
+      sendError.textContent = error.message;
+      schedule();
+      return;
+    }
+    // This phone's steers that came out of the queue; any other was
+    // delivered meanwhile or isn't queued yet, and stays as it was.
+    const left = [...texts];
+    const taken = c.outbox.filter((e) => {
+      const at = e.now ? left.indexOf(e.text) : -1;
+      if (at >= 0) left.splice(at, 1);
+      return at >= 0;
+    });
+    for (const e of c.outbox) if (e.now && !taken.includes(e)) e.now = false;
+    const message = texts.join('\n\n');
+    const images = taken.flatMap((e) => e.images);
+    if (!texts.length) {
+      nowAsked = false;
+      schedule();
+      return;
+    }
+    try {
+      await command({ type: 'abort' });
+    } catch (error) {
+      // The turn may still run: a send could steer it.
+      c.outbox = c.outbox.filter((e) => !taken.includes(e));
+      restore(message, images);
+      stopError.textContent = t('conv.stop_failed', { error: error.message });
+      nowAsked = false;
+      schedule();
+      return;
+    }
+    nowAsked = { message, images, entries: taken };
+    sendLater();
+  }
+
+  // What Send now took out of the queue, as a prompt once the agent has
+  // settled (never a steer).
+  function sendLater() {
+    if (typeof nowAsked !== 'object' || isWorking() || c.ended) return;
+    const { message, images, entries } = nowAsked;
+    nowAsked = false;
+    c.outbox = c.outbox.filter((e) => !entries.includes(e));
+    dispatch(message, images);
   }
 
   let stopping = false;
@@ -3634,6 +3777,7 @@ function conversation(machineId, sessionId) {
         loadSnapshot(snap);
         schedule();
         releaseHeld();
+        sendLater();
         // An agent still starting would answer only once it is up.
         if (!c.starting) refreshAll();
       },
@@ -3641,6 +3785,7 @@ function conversation(machineId, sessionId) {
         if (!c.loaded) return;
         applyRecord(r);
         schedule();
+        sendLater();
         if (r?.type === 'agent_settled' || r?.type === 'compaction_end') refreshAll();
         else if (r?.type === 'tool_execution_end' && /^(subagent|job|bash)/.test(c.tools.get(r.toolCallId)?.name || '')) refreshDesktop();
       },
@@ -3712,6 +3857,13 @@ function conversation(machineId, sessionId) {
       stopPoll();
       for (const wait of graceWaits) clearTimeout(wait);
       graceWaits.clear();
+      // What Send now took out of the queue still goes: the turn stopped.
+      if (typeof nowAsked === 'object') {
+        const { message, images } = nowAsked;
+        const cmd = { type: 'prompt', message };
+        if (images.length) cmd.images = images.map(({ type, mimeType, data }) => ({ type, mimeType, data }));
+        command(cmd).catch(() => {});
+      }
       sheetOpen?.();
       resized.disconnect();
       cancelAnimationFrame(frame);

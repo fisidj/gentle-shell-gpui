@@ -64,7 +64,9 @@ export class FakeElement {
   focus() { if (this.doc) this.doc.activeElement = this; }
   blur() { if (this.doc?.activeElement === this) this.doc.activeElement = null; }
   querySelector() { return null; }
-  getBoundingClientRect() { return { left: 0, top: 0, right: 390, bottom: 800, width: 390, height: 800 }; }
+  // Where it sits: the page's `layout(el)` places it (`{ top }`), else the
+  // whole page.
+  getBoundingClientRect() { return { left: 0, top: 0, right: 390, bottom: 800, width: 390, height: 800, ...this.doc?.layout?.(this) }; }
   get scrollHeight() { return 0; }
   find(pred) { for (const c of this.children) { if (!(c instanceof FakeElement)) continue; if (pred(c)) return c; const r = c.find(pred); if (r) return r; } return null; }
 }
@@ -115,7 +117,10 @@ export class ServerRefusal {
 // set); each GET is in `gets`, and any other GET is
 // 404. An icon is drawn as an `svg` naming it in `data-icon`. The phone asks for reduced
 // motion while `host.reducedMotion` is set. Its texts are in `host.language`,
-// English unless set.
+// English unless set. `clear_queue` answers what it took out of the queue,
+// `host.queue` (`{ steering, followUp }`), and `abort` fails with
+// `host.abort` when it is an `Error`. `host.layout(el)`, when set, says
+// where an element sits (`{ top }`).
 export function page(host) {
   i18n.setLanguage(host.language ?? 'en');
   const root = new FakeElement('html');
@@ -134,6 +139,7 @@ export function page(host) {
     title: 'Gentle Shell', activeElement: null, documentElement: root,
     getElementById: (id) => (id === 'screen' ? screen : id === 'banner' ? app.children[1] : null),
     querySelector: (selector) => (selector === '.app' ? app : null),
+    get layout() { return host.layout; },
     ...listen('document'),
   };
   // The conversation's place in the browser's history: its entries, each with
@@ -262,6 +268,10 @@ export function page(host) {
         await host.hold;
         return reply(200, { type: 'response', command: 'get_state', success: true, data: { model: host.model, thinkingLevel: 'high' } });
       }
+      if (body.command.type === 'clear_queue' && host.queue) {
+        return reply(200, { type: 'response', command: 'clear_queue', success: true, data: host.queue });
+      }
+      if (body.command.type === 'abort' && host.abort instanceof Error) return reply(502, { error: host.abort.message });
       if (body.command.type === 'get_session_stats' && host.stats) {
         return reply(200, { type: 'response', command: 'get_session_stats', success: true, data: host.stats });
       }
@@ -351,6 +361,11 @@ export function page(host) {
     const text = (bubble) => [bubble.children.find((e) => e.tag === 'span')?.textContent, images(bubble) && `[${images(bubble)}]`].filter(Boolean).join(' ');
     if (el.className === 'prompt') return [`you: ${text(el)}`];
     if (el.className === 'prompt pending') return [`you (${el.find((e) => e.className === 'pwait')?.textContent || 'sending'}): ${text(el)}`];
+    // A steer waiting for the agent's step to end: its mark and actions.
+    if (el.className === 'steer') {
+      const buttons = el.find((e) => e.className === 'acts').children.map((b) => b.textContent);
+      return [`you (${el.find((e) => e.className === 'pnote').textContent}): ${text(el.find((e) => e.className === 'prompt pending'))} [${buttons.join(', ')}]`];
+    }
     if (el.className === 'unsent') {
       const bubble = el.find((e) => e.className === 'prompt failed');
       const buttons = el.find((e) => e.className === 'acts').children.map((b) => b.textContent);
@@ -360,7 +375,7 @@ export function page(host) {
     return [el.className];
   };
   const seen = () => {
-    const thinking = screen.find((e) => e.className === 'thinking');
+    const thinking = screen.find((e) => /^thinking\b/.test(e.className));
     const phase = thinking.find((e) => e.className === 'phase');
     return {
       field: field().value,

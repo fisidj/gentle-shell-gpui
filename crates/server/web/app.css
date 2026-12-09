@@ -300,10 +300,11 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .shot img { width: 100%; height: 100%; object-fit: cover; display: block }
 .shot .no { position: absolute; left: 3px; bottom: 3px; padding: 0 4px; border-radius: var(--small-radius); background: var(--well); font: 650 0.625rem/1.5 var(--mono); color: var(--info) }
 .shot-full { display: block; max-width: 100%; height: auto; margin: 0 auto; border-radius: var(--row-radius) }
-.unsent { align-self: flex-end; max-width: min(88%, 35rem); display: grid; justify-items: end; gap: var(--gap) }
-.unsent .prompt { max-width: 100% }
+.unsent, .steer { align-self: flex-end; max-width: min(88%, 35rem); display: grid; justify-items: end; gap: var(--gap) }
+.unsent .prompt, .steer .prompt { max-width: 100% }
 .unsent .fail { color: var(--error); font-size: var(--tab-size); overflow-wrap: anywhere }
-.unsent .acts { display: flex; gap: var(--gap) }
+.steer .pnote { font-size: var(--text-xs); color: var(--muted); text-align: right }
+.unsent .acts, .steer .acts { display: flex; gap: var(--gap) }
 .say { line-height: 1.55; padding: 0 var(--inset) }
 .say > div { display: grid; gap: var(--gap); min-width: 0 }
 .say p { white-space: pre-wrap; overflow-wrap: anywhere }

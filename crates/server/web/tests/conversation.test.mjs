@@ -657,26 +657,126 @@ test('the wait for a message on its way ends when the screen is left', async () 
   assert.equal(p.timers.size, 0);
 });
 
-test('a message sent while the agent works shows at once in the queued list as sending, never in the transcript, until the queue lists it', async () => {
+// P19: a steer shows in the transcript at once, marked as reaching the agent
+// when its current step ends, with Send now; the queued list keeps what was
+// queued elsewhere (the desktop) and never shows this phone's steer twice.
+const STEERED = 'you (Reaches the agent when its current step ends): Use rg instead [Send now]';
+
+test('a message sent while the agent works shows in the transcript at once, marked as reaching the agent when its current step ends, and turns into a normal message once Pi delivers it, never twice', async () => {
   const p = await conversationWith({ streaming: true });
   const working = { ...IDLE, working: '0s Thinking…', stop: 'open' };
   p.type('Use rg instead');
   await p.send();
-  assert.deepEqual(p.seen(), { ...working, queued: ['Sending · Use rg instead'], send: 'blocked' });
-  p.record({ type: 'queue_update', steering: ['Use rg instead'], followUp: [] });
+  assert.deepEqual(p.seen(), { ...working, transcript: [...SAID, STEERED], send: 'blocked' });
+  // Queued with a follow-up the desktop queued: only that one in the list.
+  p.record({ type: 'queue_update', steering: ['Use rg instead'], followUp: ['Then sum up'] });
   await p.settle();
-  assert.deepEqual(p.seen(), { ...working, queued: ['Queued · Use rg instead'], send: 'blocked' });
+  assert.deepEqual(p.seen(), { ...working, transcript: [...SAID, STEERED], queued: ['Queued · Then sum up'], send: 'blocked' });
   p.commands[0].accept();
   await p.settle();
-  assert.deepEqual(p.seen(), { ...working, queued: ['Queued · Use rg instead'] });
+  assert.deepEqual(p.seen(), { ...working, transcript: [...SAID, STEERED], queued: ['Queued · Then sum up'] });
+  // Delivered between tool calls: out of the queue, then its user message.
+  p.record({ type: 'queue_update', steering: [], followUp: ['Then sum up'] });
+  p.record(userRecord('Use rg instead'));
+  await p.settle();
+  assert.deepEqual(p.seen(), { ...working, transcript: [...SAID, 'you: Use rg instead'], queued: ['Queued · Then sum up'] });
   assert.deepEqual(p.commands.map((x) => x.command), [{ type: 'steer', message: 'Use rg instead' }]);
-  // One the host refuses: its text back in the field, and the error.
+
+  // The user message before the queue says it left: still once.
+  const q = await conversationWith({ streaming: true });
+  q.type('Use rg instead');
+  await q.send();
+  q.commands[0].accept();
+  q.record({ type: 'queue_update', steering: ['Use rg instead'], followUp: [] });
+  await q.settle();
+  q.record(userRecord('Use rg instead'));
+  await q.settle();
+  assert.deepEqual(q.seen().transcript, [...SAID, 'you: Use rg instead']);
+  q.record({ type: 'queue_update', steering: [], followUp: [] });
+  await q.settle();
+  assert.deepEqual(q.seen(), { ...working, transcript: [...SAID, 'you: Use rg instead'] });
+  // A slow step keeps it marked for as long as it takes.
+  q.type('And skip the docs');
+  await q.send();
+  q.commands[1].accept();
+  q.record({ type: 'queue_update', steering: ['And skip the docs'], followUp: [] });
+  await q.settle();
+  await q.wait(8000);
+  assert.deepEqual(q.seen().transcript, [...SAID, 'you: Use rg instead', 'you (Reaches the agent when its current step ends): And skip the docs [Send now]']);
+});
+
+test('a message sent while the agent works that the host refuses goes back in the field with the error, as before', async () => {
+  const p = await conversationWith({ streaming: true });
+  const working = { ...IDLE, working: '0s Thinking…', stop: 'open' };
   p.type('Stop editing');
   await p.send();
-  p.commands[1].fail('pc is not reachable');
+  p.commands[0].fail('pc is not reachable');
   await p.settle();
-  assert.deepEqual(p.seen(), { ...working, field: 'Stop editing', queued: ['Queued · Use rg instead'] });
+  assert.deepEqual(p.seen(), { ...working, field: 'Stop editing' });
   assert.deepEqual(p.errors(), ['pc is not reachable']);
+});
+
+test('Send now takes the steer out of the queue, stops the turn, and once the agent settles sends the same text and images as one prompt', async () => {
+  const host = { model: MODELS.mythos, binding: INHERITED, queue: { steering: ['Use rg instead'], followUp: [] } };
+  const p = page(host);
+  p.clock.now = 1_000_000;
+  p.snapshot({ state: { model: MODELS.opus, isStreaming: true }, messages: HISTORY });
+  await p.settle();
+  await p.pick('a.png');
+  p.type('Use rg instead');
+  await p.send();
+  p.commands[0].accept();
+  p.record({ type: 'queue_update', steering: ['Use rg instead'], followUp: [] });
+  await p.settle();
+  await p.tap(p.button(p.screen, 'Send now'));
+  const order = () => p.ran.filter((type) => ['steer', 'clear_queue', 'abort', 'prompt'].includes(type));
+  // Stopped, and nothing sent while the turn may still run.
+  assert.deepEqual(order(), ['steer', 'clear_queue', 'abort']);
+  assert.deepEqual(p.seen().transcript, [...SAID, 'you (sending): Use rg instead [1 image]']);
+  p.record({ type: 'queue_update', steering: [], followUp: [] });
+  p.record({ type: 'agent_settled', aborted: true });
+  await p.settle();
+  assert.deepEqual(order(), ['steer', 'clear_queue', 'abort', 'prompt']);
+  assert.deepEqual(p.commands[1].command, { type: 'prompt', message: 'Use rg instead', images: [image('a.png')] });
+  assert.deepEqual(p.seen().transcript, [...SAID, 'worked', 'you (sending): Use rg instead [1 image]']);
+  p.commands[1].accept();
+  p.record({ type: 'agent_start' });
+  p.record(userRecord('Use rg instead'));
+  p.record({ type: 'agent_settled' });
+  await p.settle();
+  assert.deepEqual(p.seen().transcript, [...SAID, 'worked', 'you: Use rg instead', 'worked']);
+  assert.deepEqual(order(), ['steer', 'clear_queue', 'abort', 'prompt']);
+});
+
+test('Send now whose stop fails puts the text and images back in the field, unsent, with the error; with nothing left queued it stops nothing', async () => {
+  const host = { model: MODELS.mythos, binding: INHERITED, queue: { steering: ['Use rg instead'], followUp: [] }, abort: new Error('pc is not reachable') };
+  const p = page(host);
+  p.snapshot({ state: { model: MODELS.opus, isStreaming: true }, messages: HISTORY });
+  await p.settle();
+  await p.pick('a.png');
+  p.type('Use rg instead');
+  await p.send();
+  p.commands[0].accept();
+  p.record({ type: 'queue_update', steering: ['Use rg instead'], followUp: [] });
+  await p.settle();
+  await p.tap(p.button(p.screen, 'Send now'));
+  p.record({ type: 'agent_settled' });
+  await p.settle();
+  assert.deepEqual(p.ran.filter((type) => ['clear_queue', 'abort', 'prompt'].includes(type)), ['clear_queue', 'abort']);
+  assert.deepEqual([p.field().value, p.seen().images, p.seen().transcript], ['Use rg instead', 1, [...SAID, 'worked']]);
+  assert.deepEqual(p.errors(), ["Couldn't stop it: pc is not reachable"]);
+
+  // Delivered before the tap reached the queue: nothing to interrupt for.
+  const q = page({ model: MODELS.mythos, binding: INHERITED, queue: { steering: [], followUp: [] } });
+  q.snapshot({ state: { model: MODELS.opus, isStreaming: true }, messages: HISTORY });
+  await q.settle();
+  q.type('Use rg instead');
+  await q.send();
+  q.commands[0].accept();
+  q.record({ type: 'queue_update', steering: ['Use rg instead'], followUp: [] });
+  await q.settle();
+  await q.tap(q.button(q.screen, 'Send now'));
+  assert.deepEqual(q.ran.filter((type) => ['clear_queue', 'abort', 'prompt'].includes(type)), ['clear_queue']);
 });
 
 test('a second Send while a message is on its way is blocked and keeps what was typed', async () => {
@@ -1495,6 +1595,44 @@ function workingLine(p) {
   const line = p.screen.find((e) => /^thinking\b/.test(e.className));
   return line.hidden ? '' : [line.children[0].textContent, line.find((e) => e.className === 'phase').children[1].textContent].filter(Boolean).join(' ');
 }
+
+// P19: a question asked right after the agent wrote shows that text too:
+// the transcript scrolls to where the agent's latest text starts.
+test('a question that comes right after the agent’s text shows that text in the transcript from its start, also when the conversation opens on it', async () => {
+  // Where things sit on the page: the transcript's top, and the agent's text
+  // further down.
+  const at = (top) => (el) => (el.className === 'tx' ? { top: 100 } : el.className === 'say' && el.textContent === 'The file is in src/a.rs.' ? { top } : null);
+  const host = { model: MODELS.mythos, binding: INHERITED };
+  const p = page(host);
+  p.snapshot({ state: { model: MODELS.opus, isStreaming: true }, messages: HISTORY });
+  await p.settle();
+  const said = [{ type: 'text', text: 'The file is in src/a.rs.' }];
+  const call = { type: 'toolCall', id: 'q', name: 'ask_user_choice', arguments: { question: 'Which one?' } };
+  p.record({ type: 'message_start', message: { role: 'assistant', content: [] } });
+  p.record({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'The file is in src/a.rs.' } });
+  p.record({ type: 'message_end', message: { role: 'assistant', content: [...said, call] } });
+  p.record({ type: 'tool_execution_start', toolCallId: 'q', toolName: 'ask_user_choice', args: call.arguments });
+  await p.settle();
+  const tx = p.screen.find((e) => e.className === 'tx');
+  host.layout = at(500);
+  p.record({ type: 'extension_ui_request', id: 'q1', method: 'select', title: 'Which one?', options: ['a.rs', 'b.rs'] });
+  await p.settle();
+  assert.deepEqual(p.seen().transcript, [...SAID, 'agent: The file is in src/a.rs.', 'tool running']);
+  assert.ok(p.screen.find((e) => e.className === 'ask'), 'the question shows');
+  assert.equal(tx.scrollTop, 400);
+  // Records that come while it waits keep the text in view.
+  host.layout = at(100);
+  p.record({ type: 'queue_update', steering: [], followUp: [] });
+  await p.settle();
+  assert.equal(tx.scrollTop, 400);
+
+  // Opened with the question already asked.
+  const qhost = { model: MODELS.mythos, binding: INHERITED, layout: at(350) };
+  const q = page(qhost);
+  q.snapshot({ state: { model: MODELS.opus, isStreaming: true }, messages: [...HISTORY, { role: 'assistant', content: [...said, call] }], questions: [{ id: 'q1', method: 'select', title: 'Which one?', options: ['a.rs'] }] });
+  await q.settle();
+  assert.equal(q.screen.find((e) => e.className === 'tx').scrollTop, 250);
+});
 
 test('a running tool shows its phase in the working line until the turn ends, and a new turn starts without it', async () => {
   const p = await conversationWith();
