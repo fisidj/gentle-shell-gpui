@@ -1233,9 +1233,14 @@ test('the drawers keep the floors: 44 px targets, laid out in the shell, a strip
   for (const target of ['.sess', '.dtool', '.fbtn', '.dback', '.phead']) assert.match(rule(target), /min-height: 44px/, target);
   // In the screen, inside the shell the keyboard sizes: no fixed layer of their own.
   assert.match(rule('.screen'), /position: relative/);
-  for (const layer of ['.drawer', '.scrim']) assert.match(rule(layer), /position: absolute/, layer);
-  assert.match(rule('.drawer'), /width: min\(20rem, calc\(100% - 3\.5rem\)\)/);
-  assert.match(rule('.drawer.wide'), /width: calc\(100% - 2 \* var\(--gutter\)\)/);
+  assert.match(rule('.drawer'), /position: absolute/);
+  // The scrim covers the whole viewport, so a tap anywhere outside closes them.
+  assert.match(rule('.scrim'), /position: fixed; inset: 0/);
+  // From the screen's edges, inside a notch's inset, past the centred column.
+  assert.match(rule('.drawer.left'), /left: calc\(env\(safe-area-inset-left\) \+ var\(--gutter\) - var\(--pad-l\)\)/);
+  assert.match(rule('.drawer.right'), /right: calc\(env\(safe-area-inset-right\) \+ var\(--gutter\) - var\(--pad-r\)\)/);
+  assert.match(rule('.drawer'), /width: min\(20rem, calc\(100vw - env\(safe-area-inset-left\) - env\(safe-area-inset-right\) - 3\.5rem\)\)/);
+  assert.match(rule('.drawer.wide'), /width: min\(calc\(100vw - env\(safe-area-inset-left\) - env\(safe-area-inset-right\) - 2 \* var\(--gutter\)\), calc\(var\(--col\) - 2 \* var\(--gutter\)\)\)/);
   assert.match(rule('.dbody'), /overflow-y: auto/);
   assert.match(rule('.dbody'), /overscroll-behavior: contain/);
   assert.doesNotMatch(rule('.drawer'), /transition/);

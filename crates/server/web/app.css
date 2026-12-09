@@ -97,8 +97,13 @@ code, pre, .mono { font-family: var(--mono) }
 .backdrop { position: fixed; inset: 0; pointer-events: none; background: linear-gradient(var(--sky-1), var(--sky-2) 55%, var(--sky-3)); contain: strict; transform: translateZ(0) }
 .backdrop svg { display: block; width: 100%; height: 100% }
 
-/* Shell: one screen at a time, full height, inside the safe area. */
+/* Shell: one screen at a time, full height, inside the safe area. The
+   screen is a column `--col` wide at most, centred by the side paddings; a
+   notch's inset counts only where the column reaches that edge. */
 .app {
+  --col: 40rem;
+  --pad-l: max(env(safe-area-inset-left), calc((100vw - var(--col)) / 2));
+  --pad-r: max(env(safe-area-inset-right), calc((100vw - var(--col)) / 2));
   position: fixed;
   top: var(--app-top, 0px);
   left: 0;
@@ -106,9 +111,7 @@ code, pre, .mono { font-family: var(--mono) }
   height: var(--app-height, 100dvh);
   display: flex;
   flex-direction: column;
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
-  max-width: 40rem;
-  margin: 0 auto;
+  padding: env(safe-area-inset-top) var(--pad-r) env(safe-area-inset-bottom) var(--pad-l);
 }
 /* The keyboard up: its top is the bottom of the screen. */
 html.keyboard .app { padding-bottom: 0 }
@@ -264,7 +267,7 @@ button.shead:hover .eyebrow { color: var(--fg) }
 
 /* Conversation, in the desktop app's look: its title bar over the backdrop,
    then one glass panel with the transcript, the status line and the composer. */
-.convhead { flex: none; display: flex; align-items: center; gap: 2px; min-height: 52px; padding: 0 var(--gutter) }
+.convhead { --head: 52px; flex: none; display: flex; align-items: center; gap: 2px; min-height: var(--head); padding: 0 var(--gutter) }
 .wschip { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--gap); min-height: 44px; padding: 2px var(--gap); border-radius: var(--row-radius) }
 .wschip:hover { background: var(--hover) }
 .avatar { flex: none; width: 1.125rem; height: 1.125rem; border-radius: 5px; display: grid; place-items: center; background: rgb(255 15 66 / .4); color: var(--fg); font: 700 var(--meta-size)/1 var(--ui) }
@@ -340,6 +343,8 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .tool-line .tw { flex: none; width: .8rem; height: .8rem; color: var(--faint); transition: transform .15s ease-out }
 .tool-line[aria-expanded=true] .tw { transform: rotate(90deg) }
 .tool-detail { display: grid; gap: var(--gutter); margin: var(--gutter) 0 0 var(--inset); max-height: 50dvh; overflow-y: auto; overscroll-behavior: contain; border-radius: var(--small-radius) }
+/* A file read in the Files panel: the panel's own scroll, not a second one. */
+.tbody > .tool-detail { max-height: none; overflow: visible }
 .tool-detail pre { margin: 0; padding: var(--gap); border-radius: var(--small-radius); background: var(--well); font: var(--meta-size)/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere }
 .tool-detail pre.in { color: var(--muted) }
 .diff { margin: 4px 0 0; padding: 4px 0; border-radius: var(--small-radius); background: var(--well); font: var(--meta-size)/1.6 var(--mono) }
@@ -554,8 +559,11 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .diff.u .gap { padding-left: var(--gap) }
 .html-surface { width: 100%; border: 0; border-radius: var(--row-radius); background: #fff }
 
-/* The plan as the desktop's task pill, floating at the top of the panel. */
-.todo-pill { position: absolute; z-index: 2; top: var(--gap); left: 50%; transform: translateX(-50%); width: max-content; min-width: min(200px, calc(100% - 24px)); max-width: calc(100% - 24px); display: flex; align-items: center; gap: var(--gap); min-height: 44px; padding: 0 var(--inset) 0 10px; border-radius: 22px; background: var(--popover); border: 1px solid color-mix(in srgb, var(--border-strong) 80%, transparent); box-shadow: var(--island-shadow), 0 0 40px 2px color-mix(in srgb, var(--petal) 8%, transparent); font-size: var(--text-xs) }
+/* The plan as the desktop's task pill. It sits in the title bar, floating
+   over the top of the panel under it (inside the panel's 1 px edge; the
+   panel is the screen less a gutter on each side); rotated, it stays in the
+   bar (see the end). */
+.todo-pill { position: absolute; z-index: 2; top: calc(var(--head) + 1px + var(--gap)); left: 50%; transform: translateX(-50%); width: max-content; min-width: min(200px, calc(100% - 2 * var(--gutter) - 2px - 24px)); max-width: calc(100% - 2 * var(--gutter) - 2px - 24px); display: flex; align-items: center; gap: var(--gap); min-height: 44px; padding: 0 var(--inset) 0 10px; border-radius: 22px; background: var(--popover); border: 1px solid color-mix(in srgb, var(--border-strong) 80%, transparent); box-shadow: var(--island-shadow), 0 0 40px 2px color-mix(in srgb, var(--petal) 8%, transparent); font-size: var(--text-xs) }
 .todo-pill:hover { background: color-mix(in srgb, var(--popover) 92%, var(--fg)) }
 .todo-pill .tb { flex: none; width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center; background: color-mix(in srgb, var(--petal) 14%, transparent); color: var(--petal) }
 .todo-pill .tb svg { width: .875rem; height: .875rem }
@@ -679,17 +687,20 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 
 /* The drawers, the desktop's two rails over the conversation (design 03):
    the workspaces from the left, the tools from the right, one at a time over
-   a scrim. They sit in the screen, inside the shell, so the safe areas and
-   the keyboard handling hold, and only their bodies scroll. The list leaves
-   a strip of the conversation in sight; an open tool takes the full width.
-   They slide only with `.slide`, which reduced motion leaves off. */
+   a scrim over the whole viewport, so a tap anywhere outside closes them.
+   They sit in the screen, inside the shell, so the top safe area and the
+   keyboard handling hold, and only their bodies scroll; sideways they reach
+   past the column to the screen's edges, inside a notch's inset. The list
+   leaves a strip of the conversation in sight; an open tool takes the full
+   width, up to the column's. They slide only with `.slide`, which reduced
+   motion leaves off. */
 .convhead .wschip { margin-right: auto }
-.scrim { position: absolute; inset: 0; z-index: 10; background: rgb(0 0 0 / .44) }
-.drawer { position: absolute; z-index: 11; top: 0; bottom: var(--gutter); width: min(20rem, calc(100% - 3.5rem)); display: flex; flex-direction: column; overflow: hidden; background: var(--window); border: 1px solid color-mix(in srgb, var(--border-strong) 80%, transparent); border-radius: var(--card-radius); box-shadow: var(--island-shadow); visibility: hidden }
-.drawer.left { left: var(--gutter); transform: translateX(calc(-100% - 2 * var(--gutter))) }
-.drawer.right { right: var(--gutter); transform: translateX(calc(100% + 2 * var(--gutter))) }
+.scrim { position: fixed; inset: 0; z-index: 10; background: rgb(0 0 0 / .44) }
+.drawer { position: absolute; z-index: 11; top: 0; bottom: var(--gutter); width: min(20rem, calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - 3.5rem)); display: flex; flex-direction: column; overflow: hidden; background: var(--window); border: 1px solid color-mix(in srgb, var(--border-strong) 80%, transparent); border-radius: var(--card-radius); box-shadow: var(--island-shadow); visibility: hidden }
+.drawer.left { left: calc(env(safe-area-inset-left) + var(--gutter) - var(--pad-l)); transform: translateX(calc(-100% - 2 * var(--gutter) - env(safe-area-inset-left))) }
+.drawer.right { right: calc(env(safe-area-inset-right) + var(--gutter) - var(--pad-r)); transform: translateX(calc(100% + 2 * var(--gutter) + env(safe-area-inset-right))) }
 .drawer.open { visibility: visible; transform: none }
-.drawer.wide { width: calc(100% - 2 * var(--gutter)) }
+.drawer.wide { width: min(calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - 2 * var(--gutter)), calc(var(--col) - 2 * var(--gutter))) }
 .drawer.slide { transition: transform .22s var(--ease-quint), visibility 0s linear .22s }
 .drawer.slide.open { transition: transform .22s var(--ease-quint) }
 .dhead { flex: none; display: flex; align-items: center; gap: 2px; min-height: 52px; padding: 0 var(--gutter) 0 var(--inset); border-bottom: 1px solid var(--edge) }
@@ -755,6 +766,29 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .models { display: grid; gap: 2px; font-size: var(--tab-size) }
 .models li { display: flex; justify-content: space-between; gap: var(--gap) }
 .models li span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+
+/* A phone on its side: little height, room to the sides. The column takes
+   the width; the conversation's bars shrink to their 44 px targets so the
+   transcript keeps the height: the task pill inline in the title bar, the
+   composer's text and controls in one row, and while the keyboard is up
+   only the panel shows. The workspaces drawer scrolls as a whole, so its
+   list gets the height and its sections follow it. The width floor keeps
+   a portrait phone with its keyboard up out of this. */
+@media (orientation: landscape) and (min-width: 560px) and (max-height: 500px) {
+  .app { --col: 100vw }
+  .convhead { --head: 44px }
+  .todo-pill { position: static; transform: none; flex: 0 1 auto; width: auto; min-width: 0; max-width: 40%; box-shadow: none }
+  .has-todo .tx { padding-top: var(--inset) }
+  html.keyboard .convhead { display: none }
+  .composer { display: flex; flex-wrap: wrap; align-items: flex-end; column-gap: var(--gap); padding: 2px var(--gutter) 2px var(--inset) }
+  .composer > .thumbs, .composer > .err { flex: 1 0 100% }
+  .composer textarea { flex: 1 1 0; width: auto; min-width: 8rem; max-height: 4.5em; align-self: center }
+  .ctrls { flex: 0 1 55%; min-width: 0; margin: 0 }
+  .dhead { min-height: 44px }
+  .drawer.left { overflow-y: auto; overscroll-behavior: contain }
+  .drawer.left .dhead { position: sticky; top: 0; z-index: 1; background: var(--window) }
+  .drawer.left .dbody { flex: 1 0 auto; overflow: visible }
+}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important }

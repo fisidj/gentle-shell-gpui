@@ -2160,14 +2160,16 @@ function conversation(machineId, sessionId) {
 
   const closeButton = h('button', { class: 'iconbtn close', type: 'button', 'aria-label': t('conv.close_session'), onclick: askClose }, icon('x'));
   // The desktop's title bar: the workspaces drawer's button, the session's
-  // badge and name, back to the Inbox (the phone's list of sessions), Close,
-  // and the tools drawer's button.
+  // badge and name, back to the Inbox (the phone's list of sessions), the
+  // task pill (over the panel, or in the bar when rotated), Close, and the
+  // tools drawer's button.
   const leftButton = h('button', { class: 'iconbtn', type: 'button', 'aria-label': t('drawer.workspaces'), 'aria-controls': 'drawer-left', 'aria-expanded': 'false', onclick: (e) => drawers.open('left', e.currentTarget) }, icon('panel-l'));
   const rightButton = h('button', { class: 'iconbtn', type: 'button', 'aria-label': t('drawer.tools'), 'aria-controls': 'drawer-right', 'aria-expanded': 'false', onclick: (e) => drawers.open('right', e.currentTarget) }, icon('panel-r'));
-  const panel = h('main', { class: 'panel' }, todoBar, tx, ended, asks, h('div', { class: 'thinkwrap' }, thinking, stopError), queued, form);
+  const panel = h('main', { class: 'panel' }, tx, ended, asks, h('div', { class: 'thinkwrap' }, thinking, stopError), queued, form);
   const head = h('header', { class: 'convhead' },
     leftButton,
     h('a', { class: 'wschip', href: '#/', 'aria-label': t('nav.back_inbox') }, avatar, h('span', { class: 'tw' }, title, where), icon('chevd', 'cd')),
+    todoBar,
     closeButton,
     rightButton);
   // The drawers, the desktop's rails: the workspaces from the left, the
