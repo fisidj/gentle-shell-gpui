@@ -1929,6 +1929,7 @@ impl Server {
     /// Attach client `number` to `session`: a tap on its agent, and the
     /// requests whose answers make the snapshot, before any record goes.
     fn attach(self: &Arc<Self>, number: u64, session: String) -> Result<(), String> {
+        let started = Instant::now();
         let mut state = self.state.lock().unwrap();
         let process = match state.session(&session) {
             None => return Err(NO_SESSION.into()),
@@ -1959,6 +1960,7 @@ impl Server {
             pending: pending.clone(),
             gate: gate.clone(),
             process: Arc::downgrade(&process),
+            started,
         };
         client.attached.push(Attachment {
             session: session.clone(),
@@ -2162,6 +2164,8 @@ struct Forwarder {
     pending: Pending,
     gate: Gate,
     process: Weak<PiProcess>,
+    /// When the attach began: the snapshot's timing lines count from it.
+    started: Instant,
 }
 
 impl Forwarder {
@@ -2195,6 +2199,11 @@ impl Forwarder {
             let answers = |id: &str| record["type"] == "response" && record["id"] == id;
             match &conversation {
                 None if answers(messages) => {
+                    eprintln!(
+                        "timing: session {}: get_messages answered {} ms after attach",
+                        self.session,
+                        self.started.elapsed().as_millis()
+                    );
                     conversation = Some(record["data"]["messages"].clone());
                 }
                 None if is_question(&record) => questions.push(record),
@@ -2209,7 +2218,14 @@ impl Forwarder {
                         record["data"].clone(),
                         questions,
                     );
+                    let count = conversation.as_array().map_or(0, Vec::len);
+                    let bytes = snapshot.to_string().len();
                     self.send(&snapshot)?;
+                    eprintln!(
+                        "timing: session {}: snapshot sent {} ms after attach, {bytes} bytes, {count} messages",
+                        self.session,
+                        self.started.elapsed().as_millis()
+                    );
                     for record in held {
                         self.forward(record)?;
                     }

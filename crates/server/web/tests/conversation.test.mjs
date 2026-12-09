@@ -516,6 +516,20 @@ async function conversationWith({ streaming = false } = {}) {
   return p;
 }
 
+test('before its first snapshot a conversation shows its header and a composer to type in, with the loading line in the transcript', async () => {
+  const p = page({ model: MODELS.mythos, binding: INHERITED });
+  p.clock.now = 1_000_000;
+  await p.settle();
+  const title = p.screen.find((e) => e.tag === 'h1').textContent;
+  const loading = p.screen.find((e) => e.className === 'tx').children.map((e) => e.className);
+  p.type('Fix the bug');
+  assert.deepEqual([title, p.where(), loading, p.field().disabled, p.field().value], ['T', 'pc · /w', ['loading'], false, 'Fix the bug']);
+  // Once it comes, the screen is as it always was.
+  p.snapshot({ state: { model: MODELS.opus }, messages: HISTORY });
+  await p.settle();
+  assert.deepEqual(p.seen(), { ...IDLE, field: 'Fix the bug' });
+});
+
 test('a prompt shows at once: the message marked as sending, an empty field and the working line counted from the tap, before the host answers', async () => {
   const p = await conversationWith();
   const trace = [];

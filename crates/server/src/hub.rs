@@ -428,9 +428,14 @@ impl Hub {
     pub fn view(&self, machine: &str, session: &str) -> Result<Watching, Failure> {
         let link = self.link(machine)?;
         let name = link.name.lock().unwrap().clone();
+        let started = Instant::now();
         let (connection, _) = self
             .reach(&link.target)
             .map_err(|error| Failure::Unreachable(format!("{error:#}")))?;
+        eprintln!(
+            "timing: hub: session {session}: reached {name} in {} ms",
+            started.elapsed().as_millis()
+        );
         let pending = Pending::default();
         let (records, received) = mpsc::sync_channel(VIEW_BACKLOG);
         let behind = Arc::new(AtomicBool::new(false));
@@ -446,8 +451,15 @@ impl Hub {
         connection
             .send(&wire::attach(session))
             .map_err(|error| Failure::Unreachable(format!("{error:#}")))?;
+        let attached = Instant::now();
         let snapshot = match received.recv_timeout(ANSWER_DEADLINE) {
-            Ok(message) if message["type"] == "snapshot" => message,
+            Ok(message) if message["type"] == "snapshot" => {
+                eprintln!(
+                    "timing: hub: session {session}: snapshot received {} ms after attach",
+                    attached.elapsed().as_millis()
+                );
+                message
+            }
             Ok(message) => return Err(refusal(&message)),
             Err(_) => {
                 return Err(Failure::Unreachable(format!(

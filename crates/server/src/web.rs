@@ -1267,6 +1267,7 @@ fn events(mut stream: TcpStream, hub: &Hub, stop: &AtomicBool) {
 /// `GET /api/session`: one session's snapshot, then its records, until it
 /// ends, the phone leaves or phone access stops.
 fn session(mut stream: TcpStream, hub: &Hub, request: &Request, stop: &AtomicBool) {
+    let started = Instant::now();
     let (Some(machine), Some(session)) = (request.query("machine"), request.query("session"))
     else {
         let _ = reply(
@@ -1292,14 +1293,20 @@ fn session(mut stream: TcpStream, hub: &Hub, request: &Request, stop: &AtomicBoo
     let snapshot = &watching.snapshot;
     let first = json!({"messages": snapshot["messages"], "state": snapshot["state"],
         "questions": snapshot["questions"]});
-    if event(&mut stream, "snapshot", &first).is_err() {
+    let Ok(bytes) = event(&mut stream, "snapshot", &first) else {
         return;
-    }
+    };
+    eprintln!(
+        "timing: web: session {session}: first event {bytes} bytes, sent {} ms after the request",
+        started.elapsed().as_millis()
+    );
     loop {
         let sent = match watching.records.recv_timeout(KEEP_ALIVE) {
             Ok(message) => match message["type"].as_str() {
-                Some("event") => event(&mut stream, "record", &message["record"]),
-                Some("resolved") => event(&mut stream, "resolved", &json!({"id": message["id"]})),
+                Some("event") => event(&mut stream, "record", &message["record"]).map(drop),
+                Some("resolved") => {
+                    event(&mut stream, "resolved", &json!({"id": message["id"]})).map(drop)
+                }
                 Some("detached") => {
                     ended(
                         &mut stream,
@@ -1342,10 +1349,13 @@ fn open_stream(stream: &mut TcpStream) -> std::io::Result<()> {
     stream.flush()
 }
 
-/// One Server-Sent Event: `name` with `data` as one line of JSON.
-fn event(stream: &mut TcpStream, name: &str, data: &Value) -> std::io::Result<()> {
-    stream.write_all(format!("event: {name}\ndata: {data}\n\n").as_bytes())?;
-    stream.flush()
+/// One Server-Sent Event: `name` with `data` as one line of JSON. Its
+/// length in bytes.
+fn event(stream: &mut TcpStream, name: &str, data: &Value) -> std::io::Result<usize> {
+    let text = format!("event: {name}\ndata: {data}\n\n");
+    stream.write_all(text.as_bytes())?;
+    stream.flush()?;
+    Ok(text.len())
 }
 
 fn keep_alive(stream: &mut TcpStream) -> std::io::Result<()> {
