@@ -103,6 +103,9 @@ export class ServerRefusal {
 // background policy reads `host.background`, and a profile applied answers
 // `host.applied`: each an answer or a function of the params that gives one,
 // the setters and the policy refused the same way while not set. The
+// session feed's snapshot (`get_snapshot`) answers `host.feed`, an answer or
+// a function of the params that gives one (refused the same way while not
+// set). The
 // screen's session stream reopened (to read the session anew) is counted in
 // `reopens`. An answer may be a `Refusal`, a `ServerRefusal`, or an
 // `Error`: a read the session never answers (502, as the server says it). It
@@ -314,13 +317,14 @@ export function page(host) {
       set_background_subagents: body.method === 'set_background_subagents' && of(host.setBackground),
       clear_profile_binding: body.method === 'clear_profile_binding' && of(host.cleared),
       apply_profile: body.method === 'apply_profile' && of(host.applied),
+      get_snapshot: body.method === 'get_snapshot' && of(host.feed),
     };
     const answer = (await answers[body.method]) || undefined;
     if (answer instanceof Error) return reply(502, { error: answer.message });
     if (answer instanceof ServerRefusal) return reply(answer.status, { error: answer.message });
     if (answer instanceof Refusal) return line({ ok: false, error: { code: answer.code, message: answer.message } });
     // The extension's answer to a method it does not offer.
-    const offered = !body.method.endsWith('_mode') && !['list_agent_definitions', 'list_sessions', 'switch_session', 'get_background_subagents', 'set_background_subagents', 'clear_profile_binding'].includes(body.method) && (body.method !== 'get_subagent_thread' || host.threads);
+    const offered = !body.method.endsWith('_mode') && !['list_agent_definitions', 'list_sessions', 'switch_session', 'get_background_subagents', 'set_background_subagents', 'clear_profile_binding', 'get_snapshot'].includes(body.method) && (body.method !== 'get_subagent_thread' || host.threads);
     if (!offered && answer === undefined) {
       return line({ ok: false, error: { code: 'unsupported_method', message: `${body.method} is not supported` } });
     }

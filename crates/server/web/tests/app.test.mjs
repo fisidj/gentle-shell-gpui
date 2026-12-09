@@ -549,7 +549,7 @@ test('subagentThread turns a subagent’s thread into the messages, tool calls a
       { kind: 'assistant', blocks: [{ type: 'text', text: 'Mapping the repository layout.' }], streaming: false, error: null },
       { kind: 'tool', id: 'thread-m3a1-worker-1', name: 'read', args: { path: 'README.md' }, status: 'done', output: '# Project…', details: null },
       { kind: 'notice', text: 'retrying (2/3)' },
-      // Its thinking is left out, as the conversation leaves out the agent’s.
+      // Its thinking is left out.
       { kind: 'tool', id: 'thread-m3a1-worker-4', name: 'bash', args: { command: 'cargo test' }, status: 'running', output: '', details: null },
       // Arguments cut short are no longer JSON: shown as they came.
       { kind: 'tool', id: 'thread-m3a1-worker-5', name: 'bash', args: { args: '{"command":"cargo te…' }, status: 'failed', output: 'exit code 101', details: null },
@@ -845,7 +845,7 @@ test('thinkingLook names a thought live or done, with its time once it is over',
   assert.deepEqual(thinkingLook({ type: 'thinking', text: '', startedAt: 1000 }, false), { live: false, label: 'Thought', time: '' });
 });
 
-test('a thought’s time is measured from its start to its end and kept when its message ends; a tool’s time is the one its end record carries', (t) => {
+test('a thought’s text is kept, and its time is measured from its start to its end and kept when its message ends; a tool’s time is the one its end record carries', (t) => {
   const now = Date.now;
   t.after(() => { Date.now = now; });
   let clockMs = 50_000;
@@ -856,12 +856,12 @@ test('a thought’s time is measured from its start to its end and kept when its
   applyRecord({ type: 'message_update', assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 } });
   clockMs += 4000;
   applyRecord({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'hmm' } });
-  assert.deepEqual(c.items[0].blocks[0], { type: 'thinking', text: '', startedAt: 50_000 });
+  assert.deepEqual(c.items[0].blocks[0], { type: 'thinking', text: 'hmm', cut: false, startedAt: 50_000 });
   clockMs += 5300;
-  applyRecord({ type: 'message_update', assistantMessageEvent: { type: 'thinking_end', contentIndex: 0, content: 'hmm' } });
-  assert.deepEqual(c.items[0].blocks[0], { type: 'thinking', text: '', startedAt: 50_000, ms: 9300 });
-  applyRecord({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'hmm' }, { type: 'text', text: 'Done.' }] } });
-  assert.deepEqual(c.items[0].blocks, [{ type: 'thinking', text: '', startedAt: 50_000, ms: 9300 }, { type: 'text', text: 'Done.' }]);
+  applyRecord({ type: 'message_update', assistantMessageEvent: { type: 'thinking_end', contentIndex: 0, content: 'hmm, yes' } });
+  assert.deepEqual(c.items[0].blocks[0], { type: 'thinking', text: 'hmm, yes', cut: false, startedAt: 50_000, ms: 9300 });
+  applyRecord({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'hmm, yes' }, { type: 'text', text: 'Done.' }] } });
+  assert.deepEqual(c.items[0].blocks, [{ type: 'thinking', text: 'hmm, yes', cut: false, startedAt: 50_000, ms: 9300 }, { type: 'text', text: 'Done.' }]);
   applyRecord({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'bash', args: { command: 'ls' } });
   applyRecord({ type: 'tool_execution_end', toolCallId: 't1', isError: false, durationMs: 4600, result: { content: [] } });
   assert.equal(c.tools.get('t1').ms, 4600);

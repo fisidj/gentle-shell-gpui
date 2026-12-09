@@ -1008,7 +1008,7 @@ export function toolLook(item) {
 
 // A thought of the agent's, as the desktop app's thinking row names it:
 // live while its message streams and it hasn't ended, then done with the
-// time it took when this phone saw it start and end. Its text is not shown.
+// time it took when this phone saw it start and end.
 export function thinkingLook(block, streaming) {
   const live = Boolean(streaming) && block.startedAt != null && block.ms == null;
   return { live, label: live ? t('thinking.live') : t('thinking.done'), time: live ? '' : stepDuration(block.ms) };
@@ -1028,9 +1028,19 @@ function textOf(content) {
   return content.filter((b) => b?.type === 'text').map((b) => b.text || '').join('\n');
 }
 
+// The most of a thought's text the phone keeps; the rest is marked cut.
+export const THINKING_CAP = 16 * 1024;
+
+// A thought with `text` (Pi's `thinking`), cut at the cap; `cut` when the
+// host or the phone left part of it out.
+function thought(text, cut) {
+  const whole = typeof text === 'string' ? text : '';
+  return { type: 'thinking', text: whole.slice(0, THINKING_CAP), cut: Boolean(cut) || whole.length > THINKING_CAP };
+}
+
 function blocksOf(content) {
   if (typeof content === 'string') return [{ type: 'text', text: content }];
-  return (Array.isArray(content) ? content : []).map((b) => ({ type: b?.type, text: b?.text || '' }));
+  return (Array.isArray(content) ? content : []).map((b) => (b?.type === 'thinking' ? thought(b.thinking, b.cut === true) : { type: b?.type, text: b?.text || '' }));
 }
 
 function diffCounts(diff) {
@@ -1255,8 +1265,7 @@ const THREAD_ITEMS = 40;
 // `get_subagent_thread` answers `{ id, version, items, dropped, truncated }`,
 // items oldest first: `text` (what it said, markdown), `note` (a notice such
 // as `retrying (2/3)`), `tool` (`name`, `args` JSON-encoded and cut at 500
-// characters, `running`, `isError`, `output`), and `thinking`, left out as
-// the conversation leaves out the agent's own.
+// characters, `running`, `isError`, `output`), and `thinking`, left out.
 export function subagentThread(answer) {
   if (!Array.isArray(answer?.items)) return null;
   const id = typeof answer.id === 'string' ? answer.id : '';
@@ -1568,13 +1577,30 @@ export function todoProgress(tasks) {
   return { done, total: counted.length, current };
 }
 
-// A thought as one compact line: its badge, its name and its time. Its text
-// isn't shown on the phone, so the line opens nothing.
-function thinkingRow(look) {
-  return h('p', { class: look.live ? 'think live' : 'think' },
+// A thought as one compact line: its badge, its name and its time. With
+// text, a tap shows it until tapped again, as a tool call's line does (`key`
+// in `expanded`); without, the line opens nothing.
+function thinkingRow(look, block, key, expanded) {
+  const line = [
     h('span', { class: 'tb', 'aria-hidden': 'true' }, icon('asterisk')),
     h('span', { class: 'tl' }, look.label),
-    look.time ? h('span', { class: 'dur' }, look.time) : null);
+    look.time ? h('span', { class: 'dur' }, look.time) : null,
+  ];
+  if (!block.text || key == null) return h('p', { class: look.live ? 'think live' : 'think' }, line);
+  const detail = h('div', { class: 'tool-detail thought', id: `thought-${key}` });
+  const button = h('button', {
+    class: look.live ? 'think live' : 'think', type: 'button', 'aria-expanded': 'false', 'aria-controls': `thought-${key}`,
+    onclick: () => show(!expanded.has(key)),
+  }, line, icon('chev', 'tw'));
+  function show(open) {
+    if (open) expanded.add(key);
+    else expanded.delete(key);
+    button.setAttribute('aria-expanded', String(open));
+    detail.hidden = !open;
+    detail.replaceChildren(...(open ? [h('p', {}, block.text), block.cut ? h('p', { class: 'hint' }, t('thinking.cut')) : null].filter(Boolean) : []));
+  }
+  show(expanded.has(key));
+  return h('div', { class: 'thought-row' }, button, detail);
 }
 
 // How long a command the host took may start no turn before its wait ends,
@@ -1684,7 +1710,7 @@ export function renderItem(item, expanded = new Set(), ctx = {}) {
       return userBubble(item, ctx);
     case 'assistant': {
       const text = saidText(item);
-      const thoughts = item.blocks.filter((b) => b.type === 'thinking').map((b) => thinkingRow(thinkingLook(b, item.streaming)));
+      const thoughts = item.blocks.map((b, i) => (b.type === 'thinking' ? thinkingRow(thinkingLook(b, item.streaming), b, item.id == null ? null : `${item.id}-${i}`, expanded) : null)).filter(Boolean);
       if (!text && !item.error && !thoughts.length) return h('span', { hidden: true });
       const say = text || item.error ? h('div', { class: 'say' }, h('div', { class: 'md' },
         text ? markdown(text) : null,
@@ -1820,7 +1846,12 @@ function feedPhase(r) {
     return undefined;
   }
   if (doc?.schema !== 'gentle-shell.desktop-rpc/v1' || doc.kind !== 'event' || doc.event !== 'session_snapshot') return undefined;
-  const activity = doc.data?.sections?.activity;
+  return activityLabel(doc.data?.sections?.activity);
+}
+
+// The phase label of the feed's activity section: the label, null when it
+// reports none, undefined when `activity` is no such section.
+function activityLabel(activity) {
   if (!activity || typeof activity !== 'object') return undefined;
   return typeof activity.phaseLabel === 'string' && activity.phaseLabel ? activity.phaseLabel : null;
 }
@@ -1847,6 +1878,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     // The working line's phase, as on the desktop: the session feed's label
     // (`implementing…`), and the phase the latest tool call implied.
     feedPhase: null,
+    feedSaid: 0, // how many times the feed's label was set or dropped
     phase: null,
     state: null, // what the snapshot said of the agent: model, thinking level
     // What the server left out of the snapshot (a long conversation's first
@@ -1867,6 +1899,8 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
   let outboxSeq = 0;
 
   function push(item) {
+    // An agent's message is named by its place, for the thoughts opened in it.
+    if (item.kind === 'assistant') item.id = `said-${c.items.length}`;
     c.items.push(item);
     c.dirty.add(item);
     return item;
@@ -2004,6 +2038,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     c.surfaces = new Map();
     c.todo = null;
     c.feedPhase = null;
+    c.feedSaid++;
     c.phase = null;
     const count = (n) => (Number.isSafeInteger(n) && n > 0 ? n : 0);
     const earlier = snap?.earlier;
@@ -2121,6 +2156,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
       case 'agent_settled':
         c.working = false;
         c.feedPhase = null;
+        c.feedSaid++;
         c.phase = null;
         closeStream();
         settleTools();
@@ -2184,14 +2220,18 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
             else item.blocks[at] = { type: 'text', text: update.delta || '' };
             break;
           case 'text_end': item.blocks[at] = { type: 'text', text: update.content || block.text || '' }; break;
-          // A thought's text is left out; when it starts and ends is kept.
-          case 'thinking_start': case 'thinking_delta':
-            if (block.type !== 'thinking') item.blocks[at] = { type: 'thinking', text: '', startedAt: Date.now() };
+          // A thought's text, and when it starts and ends.
+          case 'thinking_start': case 'thinking_delta': {
+            const said = block.type === 'thinking' ? block : (item.blocks[at] = { ...thought(''), startedAt: Date.now() });
+            if (update.type === 'thinking_delta' && !said.cut) Object.assign(said, thought(said.text + (update.delta || '')));
             break;
-          case 'thinking_end':
-            if (block.type !== 'thinking') item.blocks[at] = { type: 'thinking', text: '' };
-            else if (block.startedAt != null && block.ms == null) block.ms = Date.now() - block.startedAt;
+          }
+          case 'thinking_end': {
+            const said = block.type === 'thinking' ? block : (item.blocks[at] = thought(''));
+            if (said.startedAt != null && said.ms == null) said.ms = Date.now() - said.startedAt;
+            if (typeof update.content === 'string' && update.content) Object.assign(said, thought(update.content));
             break;
+          }
           default: break;
         }
         touch(item);
@@ -2261,7 +2301,10 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
           push({ kind: 'notice', text: r.message, tone: r.notifyType === 'error' ? 'bad' : r.notifyType === 'warning' ? 'warn' : '' });
         } else {
           const label = feedPhase(r);
-          if (label !== undefined) c.feedPhase = label;
+          if (label !== undefined) {
+            c.feedPhase = label;
+            c.feedSaid++;
+          }
         }
         break;
       case 'queue_update': {
@@ -3183,6 +3226,26 @@ function conversation(machineId, sessionId) {
     refreshDesktop();
   }
 
+  // The session feed's phase label, read as the desktop reads it, once each
+  // time the conversation loads: the snapshot holds none, and the feed pushes
+  // one only when it changes. What the feed said meanwhile wins.
+  let feedOffered = true;
+  async function readFeed() {
+    if (!feedOffered || c.ended || c.gone) return;
+    const said = c.feedSaid;
+    let label;
+    try {
+      label = activityLabel((await ask('get_snapshot', { sections: ['activity'] }))?.state?.session?.activity);
+    } catch (error) {
+      // A host or a Gentle Shell without it: the phase the tools imply stays.
+      if (error.status === 403 || error.code === 'unsupported_method') feedOffered = false;
+      return;
+    }
+    if (label == null || said !== c.feedSaid || !c.working) return;
+    c.feedPhase = label;
+    drawChrome();
+  }
+
   async function showModels() {
     const sheet = openSheet(t('tools.model'), h('p', { class: 'loading' }, icon('spin', 'spin'), t('models.loading')));
     try {
@@ -4097,8 +4160,13 @@ function conversation(machineId, sessionId) {
         schedule();
         releaseHeld();
         sendLater();
+        // A place names another message now.
+        for (const key of expanded) if (String(key).startsWith('said-')) expanded.delete(key);
         // An agent still starting would answer only once it is up.
-        if (!c.starting) refreshAll();
+        if (!c.starting) {
+          refreshAll();
+          readFeed();
+        }
       },
       record(r) {
         if (!c.loaded) return;

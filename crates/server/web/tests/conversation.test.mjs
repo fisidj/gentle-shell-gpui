@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { page, FakeElement, MODELS, Refusal, ServerRefusal } from './harness.mjs';
-
+import { THINKING_CAP } from '../app.js';
 test('the header and the model chip name the model the session runs, not the snapshot’s; the profile chip names the bound profile', async () => {
   const host = { model: MODELS.mythos, binding: { kind: 'explicit', profile: 'Clau-Experto', origin: 'session' } };
   const p = page(host);
@@ -190,7 +190,7 @@ test('a slow review mode read no longer holds the chips: the profile, subagents 
   p.snapshot({ state: { model: MODELS.opus }, messages: [] });
   await p.settle();
   // Every read was asked at once, and those that landed are shown.
-  assert.deepEqual([...p.asked].sort(), ['get_changes', 'get_config', 'get_permission_mode', 'get_profile_binding', 'get_review_mode', 'list_jobs', 'list_subagents']);
+  assert.deepEqual([...p.asked].sort(), ['get_changes', 'get_config', 'get_permission_mode', 'get_profile_binding', 'get_review_mode', 'get_snapshot', 'list_jobs', 'list_subagents']);
   assert.equal(p.chip('Subagents'), '1');
   assert.equal(p.chip('Changes'), '0');
   // The binding lands while the review mode is still out: the chip names it
@@ -1709,6 +1709,207 @@ test('the phase label of Gentle Shell’s session feed goes before the inferred 
     ['new turn', '0s Thinking…'],
   ]);
   assert.deepEqual(p.seen().transcript, [...SAID, 'tool failed', 'tool failed', 'worked'], 'the feed draws nothing in the transcript');
+});
+
+// P24: the feed's label is read as the desktop reads it, `get_snapshot` of
+// the activity section, once each time the conversation is loaded: the
+// snapshot holds no label, and the feed pushes one only when it changes.
+const feedAnswer = (phaseLabel) => ({
+  schema: 'gentle-shell.desktop-rpc/v1', sequence: 3,
+  state: { config: { stores: [] }, session: { activity: { state: 'working', streaming: true, phase: null, phaseLabel, blockedLabel: null, agents: 0, jobs: 0, label: 'Working' } } },
+});
+const feedPush = (phaseLabel) => ({
+  type: 'extension_ui_request', id: 'w1', method: 'setWidget', widgetKey: 'gentle-desktop-rpc',
+  widgetLines: [JSON.stringify({ schema: 'gentle-shell.desktop-rpc/v1', kind: 'event', seq: 4, event: 'session_snapshot', data: { sections: { activity: { phaseLabel } } } })],
+});
+const feedReads = (p) => p.sent.filter((r) => r.method === 'get_snapshot');
+const WORKING = { state: { model: MODELS.opus, isStreaming: true }, messages: HISTORY };
+
+test('the working line shows the session feed’s phase label from the moment the conversation loads: read once per snapshot, then followed as the feed pushes it', async () => {
+  let label = 'checking…';
+  const host = { model: MODELS.mythos, binding: INHERITED, feed: () => feedAnswer(label) };
+  const p = page(host);
+  p.clock.now = 1_000_000;
+  p.snapshot(WORKING);
+  await p.settle();
+  const trace = [];
+  const note = (what) => trace.push([what, workingLine(p), feedReads(p).length]);
+  note('open');
+  // The feed's label goes before the phase a tool call implies.
+  p.record({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'read', args: { path: 'a.rs' } });
+  await p.settle();
+  note('read');
+  p.record(feedPush('implementing…'));
+  await p.settle();
+  note('pushed');
+  // The feed with no label leaves the inferred phase.
+  p.record(feedPush(null));
+  await p.settle();
+  note('no label');
+  p.record({ type: 'agent_settled' });
+  await p.settle();
+  note('idle');
+  // A new turn is not read: the feed pushes its label.
+  p.record({ type: 'agent_start' });
+  p.record(feedPush('verifying…'));
+  await p.settle();
+  note('new turn');
+  // The stream came back (the phone returned to the app): read again.
+  label = 'reviewing…';
+  p.snapshot(WORKING);
+  await p.settle();
+  note('loaded again');
+  assert.deepEqual(trace, [
+    ['open', '0s checking…', 1],
+    ['read', '0s checking…', 1],
+    ['pushed', '0s implementing…', 1],
+    ['no label', '0s exploring…', 1],
+    ['idle', '', 1],
+    ['new turn', '0s verifying…', 1],
+    ['loaded again', '0s reviewing…', 2],
+  ]);
+  // Only the activity section, every time.
+  assert.deepEqual(new Set(feedReads(p).map((r) => JSON.stringify(r.params))), new Set(['{"sections":["activity"]}']));
+});
+
+test('the feed’s answer never replaces a label the feed pushed meanwhile, nor names a turn that ended; an idle session’s is read and shows nothing; an agent still starting is read once its own snapshot comes', async () => {
+  let answer;
+  const host = { model: MODELS.mythos, binding: INHERITED, feed: () => new Promise((resolve) => { answer = resolve; }) };
+  const p = page(host);
+  p.clock.now = 1_000_000;
+  p.snapshot(WORKING);
+  await p.settle();
+  p.record(feedPush('implementing…'));
+  await p.settle();
+  answer(feedAnswer('checking…'));
+  await p.settle();
+  const pushed = workingLine(p);
+  // Asked while the turn ran, answered once it ended and another began.
+  p.snapshot(WORKING);
+  await p.settle();
+  p.record({ type: 'agent_settled' });
+  p.record({ type: 'agent_start' });
+  await p.settle();
+  answer(feedAnswer('checking…'));
+  await p.settle();
+  assert.deepEqual([pushed, workingLine(p), feedReads(p).length], ['0s implementing…', '0s Thinking…', 2]);
+
+  const idle = page({ model: MODELS.mythos, binding: INHERITED, feed: () => feedAnswer('checking…') });
+  idle.snapshot({ starting: true, state: {}, messages: [], questions: [] });
+  await idle.settle();
+  const starting = feedReads(idle).length;
+  idle.snapshot({ state: { model: MODELS.opus }, messages: HISTORY });
+  await idle.settle();
+  assert.deepEqual([starting, feedReads(idle).length, idle.seen()], [0, 1, IDLE]);
+});
+
+test('a host or a Gentle Shell that does not offer the feed read is not asked again while the screen is open, and the inferred phase stays; a read that fails is asked again when the conversation loads again', async () => {
+  for (const refusal of [new ServerRefusal(403, 'get_snapshot is not offered to the phone'), undefined]) {
+    const host = { model: MODELS.mythos, binding: INHERITED, feed: refusal };
+    const p = page(host);
+    p.clock.now = 1_000_000;
+    p.snapshot(WORKING);
+    await p.settle();
+    p.snapshot(WORKING);
+    await p.settle();
+    p.record({ type: 'tool_execution_start', toolCallId: 't2', toolName: 'bash', args: { command: 'cargo test' } });
+    await p.settle();
+    assert.deepEqual([feedReads(p).length, workingLine(p), p.errors()], [1, '0s checking…', []], String(refusal?.status ?? 'unsupported_method'));
+  }
+  // The session doesn't answer: the inferred phase shows, and the next load asks again.
+  const host = { model: MODELS.mythos, binding: INHERITED, feed: new Error('the session did not answer the request') };
+  const p = page(host);
+  p.clock.now = 1_000_000;
+  p.snapshot(WORKING);
+  await p.settle();
+  const failed = workingLine(p);
+  host.feed = feedAnswer('implementing…');
+  p.snapshot(WORKING);
+  await p.settle();
+  assert.deepEqual([failed, workingLine(p), feedReads(p).length, p.errors()], ['0s Thinking…', '0s implementing…', 2, []]);
+});
+
+// P25: the agent's thoughts open to show their text, as on the desktop.
+const thoughtRows = (p) => {
+  const found = [];
+  p.screen.find((e) => { if (/^think\b/.test(e.className)) found.push(e); return false; });
+  return found;
+};
+// What a thought row shows: its line, whether it opens, and the text and
+// notes it shows open.
+const thoughtSeen = (p) => thoughtRows(p).map((row) => {
+  const detail = row.tag === 'button' ? row.parent.find((e) => e.className === 'tool-detail thought') : null;
+  return {
+    line: row.textContent,
+    opens: row.tag === 'button' ? row.attrs['aria-expanded'] : 'no',
+    shown: detail && !detail.hidden ? detail.children.map((e) => e.textContent) : [],
+  };
+});
+
+test('a thought shows its text when tapped, from the snapshot and as it streams, and says when it was cut; one without text opens nothing', async () => {
+  const p = page({ model: MODELS.mythos, binding: INHERITED });
+  p.clock.now = 1_000_000;
+  p.snapshot({ state: { model: MODELS.opus, isStreaming: true }, messages: [
+    ...HISTORY,
+    { role: 'user', content: 'Why?' },
+    { role: 'assistant', content: [
+      { type: 'thinking', thinking: 'Plan: read a.rs', thinkingSignature: 'sig' },
+      { type: 'thinking', thinking: 'x'.repeat(100), cut: true },
+      { type: 'thinking', thinking: '', redacted: true },
+      { type: 'text', text: 'Because.' },
+    ], cut: true },
+  ] });
+  await p.settle();
+  assert.deepEqual(thoughtSeen(p), [
+    { line: 'Thought', opens: 'false', shown: [] },
+    { line: 'Thought', opens: 'false', shown: [] },
+    { line: 'Thought', opens: 'no', shown: [] },
+  ]);
+  thoughtRows(p)[0].click();
+  thoughtRows(p)[1].click();
+  await p.settle();
+  assert.deepEqual(thoughtSeen(p).slice(0, 2), [
+    { line: 'Thought', opens: 'true', shown: ['Plan: read a.rs'] },
+    { line: 'Thought', opens: 'true', shown: ['x'.repeat(100), 'Thinking cut short.'] },
+  ]);
+  // Live: open while it streams, its text grows in place, and it stays open
+  // once the message ends with its final content.
+  p.record({ type: 'message_start', message: { role: 'assistant', content: [] } });
+  p.record({ type: 'message_update', assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 } });
+  p.record({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Look' } });
+  await p.settle();
+  thoughtRows(p).at(-1).click();
+  await p.settle();
+  const live = [thoughtSeen(p).at(-1)];
+  p.record({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: ' here' } });
+  await p.settle();
+  live.push(thoughtSeen(p).at(-1));
+  p.clock.now += 2500;
+  p.record({ type: 'message_update', assistantMessageEvent: { type: 'thinking_end', contentIndex: 0, content: 'Look here first' } });
+  p.record({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'Look here first' }, { type: 'text', text: 'Found it.' }] } });
+  await p.settle();
+  live.push(thoughtSeen(p).at(-1));
+  assert.deepEqual(live, [
+    { line: 'Thinking…', opens: 'true', shown: ['Look'] },
+    { line: 'Thinking…', opens: 'true', shown: ['Look here'] },
+    { line: 'Thought2.5s', opens: 'true', shown: ['Look here first'] },
+  ]);
+  // Tapped again, it closes.
+  thoughtRows(p).at(-1).click();
+  await p.settle();
+  assert.deepEqual(thoughtSeen(p).at(-1), { line: 'Thought2.5s', opens: 'false', shown: [] });
+});
+
+test('a thought followed live keeps at most THINKING_CAP of its text, marked cut', async () => {
+  const p = await conversationWith({ streaming: true });
+  p.record({ type: 'message_start', message: { role: 'assistant', content: [] } });
+  p.record({ type: 'message_update', assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 } });
+  for (let i = 0; i < 5; i++) p.record({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'y'.repeat(THINKING_CAP / 2) } });
+  await p.settle();
+  thoughtRows(p).at(-1).click();
+  await p.settle();
+  const [text, note] = thoughtSeen(p).at(-1).shown;
+  assert.deepEqual([text.length, note], [THINKING_CAP, 'Thinking cut short.']);
 });
 
 // S17 (P7a, P7c): the desktop's keyboard actions, by touch.

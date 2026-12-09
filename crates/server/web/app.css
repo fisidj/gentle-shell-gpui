@@ -378,6 +378,13 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .think .tb svg { width: .875rem; height: .875rem }
 .think.live .tb { background: color-mix(in srgb, var(--info) 14%, transparent); color: var(--info); animation: breathe 1.8s ease-in-out infinite }
 .think .dur { font: normal var(--duration)/1.4 var(--mono); color: var(--muted) }
+/* A thought with text opens it, as a tool call's line does. */
+button.think { width: 100%; min-height: 44px; border-radius: var(--row-radius); text-align: left }
+button.think:hover { background: var(--hover) }
+button.think .tw { flex: none; width: .8rem; height: .8rem; margin-left: auto; color: var(--faint); transition: transform .15s ease-out }
+button.think[aria-expanded=true] .tw { transform: rotate(90deg) }
+.tool-detail.thought { margin-bottom: var(--gutter); padding: var(--gap); background: var(--well); font: italic var(--row-title)/1.5 var(--ui); color: var(--muted) }
+.tool-detail.thought p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text }
 .line { font-size: var(--tab-size); color: var(--muted); overflow-wrap: anywhere }
 .line.warn { color: var(--warning) }
 .line.bad { color: var(--error) }

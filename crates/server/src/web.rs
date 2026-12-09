@@ -107,9 +107,10 @@ static LARGE_READING: AtomicUsize = AtomicUsize::new(0);
 /// the machine-wide one) and the background-subagents policy. Of the saved
 /// sessions, the phone lists the conversations of the session's own project
 /// and resumes one of them in the session, by its id; nothing else about
-/// sessions. Settings (`set_config`), telemetry and credentials stay with the
-/// computer.
-const DESKTOP_METHODS: [&str; 25] = [
+/// sessions. Of the session feed's snapshot, the phone reads the activity
+/// section alone (the phase label the desktop shows). Settings (`set_config`),
+/// telemetry and credentials stay with the computer.
+const DESKTOP_METHODS: [&str; 26] = [
     "get_subscription_usage",
     "refresh_subscription_usage",
     "get_usage_stats",
@@ -135,6 +136,7 @@ const DESKTOP_METHODS: [&str; 25] = [
     "get_background_subagents",
     "set_background_subagents",
     "clear_profile_binding",
+    "get_snapshot",
 ];
 
 /// The longest `list_sessions` cursor the phone may pass on, in bytes. The
@@ -1048,6 +1050,11 @@ fn desktop_allowed(method: &str, params: &Value) -> Result<(), (u16, String)> {
     if method == "get_config" && params["store"] != "profiles" {
         return Err((403, "the phone reads only the profiles".into()));
     }
+    // The session feed's activity section alone, exactly so: no other
+    // section, no other key, and never the legacy snapshot (no params).
+    if method == "get_snapshot" && *params != json!({"sections": ["activity"]}) {
+        return Err((403, "the phone reads the session's activity only".into()));
+    }
     // A profile applies to this session only, never as the default: its
     // name, `mode: "session"` and, when resent after the person approved the
     // extension's confirmation, its token (`confirmation`); nothing else.
@@ -1478,7 +1485,8 @@ fn first_text(message: &Value) -> &str {
 }
 
 /// `message` with no image data (an image keeps its `mimeType`) and its
-/// outputs cut to [`OUTPUT_CAP`], marked `cut`; and how many were.
+/// outputs and thoughts cut to [`OUTPUT_CAP`], marked `cut` (a thought on
+/// its block too); and how many were.
 fn lighter(message: &Value) -> (Value, usize) {
     fn cap(text: &mut Value) -> usize {
         let Some(s) = text.as_str().filter(|s| s.len() > OUTPUT_CAP) else {
@@ -1504,6 +1512,15 @@ fn lighter(message: &Value) -> (Value, usize) {
                     }
                 } else if role == "toolResult" && block["type"] == "text" {
                     cuts += block.get_mut("text").map_or(0, cap);
+                }
+            }
+        }
+        Some("assistant") => {
+            let blocks = light.get_mut("content").and_then(Value::as_array_mut);
+            for block in blocks.into_iter().flatten() {
+                if block["type"] == "thinking" && block.get_mut("thinking").map_or(0, cap) > 0 {
+                    block["cut"] = Value::Bool(true);
+                    cuts += 1;
                 }
             }
         }
@@ -1589,7 +1606,7 @@ fn send(
 mod tests {
     use std::collections::BTreeSet;
 
-    use pi_rpc::desktop_rpc::DesktopMethod;
+    use pi_rpc::desktop_rpc::{DesktopMethod, SessionSection};
 
     use super::*;
 
@@ -2780,6 +2797,7 @@ mod tests {
             "set_permission_mode" => json!({"mode": "normal"}),
             "set_review_mode" => json!({"enabled": true, "scope": "clone"}),
             "set_background_subagents" => json!({"policy": "on"}),
+            "get_snapshot" => json!({"sections": ["activity"]}),
             _ => json!({}),
         };
         let methods = DesktopMethod::ALL.map(DesktopMethod::as_str);
@@ -2788,7 +2806,7 @@ mod tests {
             .filter(|method| desktop_allowed(method, &needs(method)).is_ok())
             .collect();
         assert_eq!(accepted, BTreeSet::from(DESKTOP_METHODS));
-        assert_eq!(accepted.len(), 25);
+        assert_eq!(accepted.len(), 26);
         // The machine-wide settings stay with the computer.
         for method in ["set_config", "set_telemetry", "reload_credentials"] {
             assert!(!accepted.contains(method), "{method}");
@@ -2803,6 +2821,7 @@ mod tests {
                 json!({"store": "profiles"}),
                 json!({"profile": "x", "mode": "session"}),
                 json!({"id": "a1"}),
+                json!({"sections": ["activity"]}),
             ] {
                 assert_eq!(status(method, &params), Err(403), "{method} {params}");
             }
@@ -2839,6 +2858,58 @@ mod tests {
         ] {
             let expected = if passes { Ok(()) } else { Err(403) };
             assert_eq!(status("get_subagent_thread", &params), expected, "{params}");
+        }
+    }
+
+    #[test]
+    fn the_phone_reads_the_session_feeds_activity_section_and_nothing_else_of_the_snapshot() {
+        let status = |params: &Value| desktop_allowed("get_snapshot", params).map_err(|e| e.0);
+        // Exactly `{"sections": ["activity"]}`: the phase label the desktop
+        // shows, no other section, and never the legacy snapshot (no params).
+        assert_eq!(status(&json!({"sections": ["activity"]})), Ok(()));
+        for params in [
+            Value::Null,
+            json!({}),
+            json!({"sections": []}),
+            json!({"sections": null}),
+            json!({"sections": "activity"}),
+            json!({"sections": ["ACTIVITY"]}),
+            json!({"sections": ["activity", "activity"]}),
+            json!({"sections": [["activity"]]}),
+            json!({"sections": [null]}),
+            json!({"sections": [7]}),
+            json!({"sections": {"activity": true}}),
+            json!({"section": ["activity"]}),
+            json!({"sections": ["activity"], "session": "other"}),
+            json!({"sections": ["activity"], "sequence": 3}),
+        ] {
+            assert_eq!(status(&params), Err(403), "{params}");
+        }
+        // Every other section, alone or beside the activity, in either order.
+        for section in SessionSection::ALL
+            .iter()
+            .filter(|section| **section != SessionSection::Activity)
+        {
+            let name = section.as_str();
+            for sections in [
+                json!([name]),
+                json!(["activity", name]),
+                json!([name, "activity"]),
+            ] {
+                assert_eq!(
+                    status(&json!({ "sections": sections })),
+                    Err(403),
+                    "{sections}"
+                );
+            }
+        }
+        // Params that are not an object: 400, as for every offered method.
+        for params in [
+            json!([{"sections": ["activity"]}]),
+            json!("activity"),
+            json!(7),
+        ] {
+            assert_eq!(status(&params), Err(400), "{params}");
         }
     }
 
@@ -3207,6 +3278,46 @@ mod tests {
         assert_eq!(
             first["earlier"],
             json!({"messages": 0, "users": 0, "cut": 4})
+        );
+    }
+
+    #[test]
+    fn the_first_snapshot_cuts_a_long_thought_like_an_output_and_the_full_one_keeps_it() {
+        let long = "é".repeat(10 * 1024);
+        let answer = "y".repeat(10 * 1024);
+        let messages = vec![
+            json!({"role": "user", "content": "why"}),
+            json!({"role": "assistant", "content": [
+                {"type": "thinking", "thinking": long, "thinkingSignature": "sig"},
+                {"type": "thinking", "thinking": "short"},
+                {"type": "text", "text": answer}]}),
+        ];
+        let first = first_snapshot(&snapshot_of(messages.clone()), false);
+        let said = &first["messages"][1];
+        // A long thought keeps its first bytes, whole characters, and it and
+        // its message are marked cut.
+        let head = said["content"][0]["thinking"].as_str().unwrap();
+        assert!(
+            head.len() <= OUTPUT_CAP && head.len() > OUTPUT_CAP - 4,
+            "{}",
+            head.len()
+        );
+        assert!(long.starts_with(head));
+        assert_eq!(said["content"][0]["cut"], true);
+        assert_eq!(said["content"][0]["thinkingSignature"], "sig");
+        assert_eq!(said["cut"], true);
+        // A short thought and the answer's own text, however long, as they came.
+        assert_eq!(said["content"][1], messages[1]["content"][1]);
+        assert_eq!(said["content"][2], messages[1]["content"][2]);
+        assert_eq!(first["messages"][0], messages[0]);
+        assert_eq!(
+            first["earlier"],
+            json!({"messages": 0, "users": 0, "cut": 1})
+        );
+        // The whole conversation asked for keeps it whole.
+        assert_eq!(
+            first_snapshot(&snapshot_of(messages.clone()), true)["messages"],
+            Value::from(messages)
         );
     }
 
