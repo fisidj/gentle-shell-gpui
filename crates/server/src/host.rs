@@ -223,7 +223,7 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
             retry: None,
         }),
         spawn: Server::spawn_agent,
-        starting: Mutex::default(),
+        started: std::sync::Condvar::new(),
     });
     server.restore();
     server.apply_hosting(None);
@@ -326,10 +326,9 @@ struct Server {
     web: Mutex<Web>,
     /// How it starts an agent: [`Server::spawn_agent`], a stand-in in tests.
     spawn: Spawn,
-    /// Held while a session's agent starts on demand
-    /// ([`Server::ensure_started`]): two clients opening it together start
-    /// it once.
-    starting: Mutex<()>,
+    /// Woken, with `state`, each time a start of a session's agent ends
+    /// ([`Session::starting`]).
+    started: std::sync::Condvar,
 }
 
 /// What starting an agent gives: it, and its stream.
@@ -409,6 +408,11 @@ struct Session {
     /// Its agent; none for one brought back after a restart that no client
     /// has opened since ([`Server::ensure_started`]).
     process: Option<Arc<PiProcess>>,
+    /// Its agent is being started ([`Server::ensure_started`]) or restarted
+    /// ([`Server::restart`]), out of the state's lock: one at a time per
+    /// session, so two agents never run on its conversation file, and
+    /// another session's start holds up nothing here.
+    starting: bool,
     /// Bumped each time the agent is replaced (`restart`), so the follower
     /// of an agent that was replaced leaves the session alone.
     generation: u64,
@@ -1668,6 +1672,7 @@ impl Server {
                 title_source,
                 cwd: start.cwd,
                 process,
+                starting: false,
                 generation: 0,
                 launch: start.launch,
                 questions: Vec::new(),
@@ -1687,18 +1692,34 @@ impl Server {
         Ok(())
     }
 
+    /// Wait, with the state's lock `state`, until no start of session `id`'s
+    /// agent is under way ([`Session::starting`]).
+    fn wait_start<'a>(
+        &self,
+        mut state: std::sync::MutexGuard<'a, State>,
+        id: &str,
+    ) -> Result<std::sync::MutexGuard<'a, State>, String> {
+        while state.session(id).ok_or(NO_SESSION)?.starting {
+            state = self.started.wait(state).unwrap();
+        }
+        Ok(state)
+    }
+
     /// Start session `id`'s agent if it was brought back after a restart and
-    /// no client opened it since, resuming its conversation file. One start
-    /// at a time ([`Server::starting`]), out of the state's lock: finding
-    /// `gentle-shell` may read the login PATH.
+    /// no client opened it since, or its start failed, resuming its
+    /// conversation file. Out of the state's lock, finding `gentle-shell`
+    /// may read the login PATH; one start at a time for the session
+    /// ([`Session::starting`]). One that fails lists the session as `error`,
+    /// with why, until a later call starts it.
     fn ensure_started(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        let _one = self.starting.lock().unwrap();
         let (cwd, launch, resume, generation) = {
-            let mut state = self.state.lock().unwrap();
+            let state = self.state.lock().unwrap();
+            let mut state = self.wait_start(state, id)?;
             let session = state.session(id).ok_or(NO_SESSION)?;
-            if session.process.is_some() || session.ended.is_some() {
+            if session.process.is_some() {
                 return Ok(());
             }
+            session.starting = true;
             (
                 session.cwd.clone(),
                 session.launch.clone(),
@@ -1706,22 +1727,34 @@ impl Server {
                 session.generation,
             )
         };
-        let (process, incoming) = (self.spawn)(&cwd, launch.as_ref(), resume.as_deref())?;
-        {
+        let spawned = (self.spawn)(&cwd, launch.as_ref(), resume.as_deref());
+        let incoming = {
             let mut state = self.state.lock().unwrap();
             let stopping = state.stopping;
-            let session = state.live(id, generation);
-            match session {
-                Some(session) if !stopping && session.process.is_none() => {
+            if let Some(session) = state.live(id, generation) {
+                session.starting = false;
+            }
+            self.started.notify_all();
+            match (state.live(id, generation).filter(|_| !stopping), spawned) {
+                (Some(session), Ok((process, incoming))) => {
                     session.process = Some(process);
+                    session.ended = None;
+                    state.touched(id);
+                    incoming
                 }
-                // Closed, restarted or the server stopping meanwhile.
-                _ => {
+                (Some(session), Err(why)) => {
+                    session.ended = Some(format!("could not start the agent: {why}"));
+                    state.touched(id);
+                    return Err(why);
+                }
+                // Closed or the server stopping meanwhile.
+                (None, Ok((process, _))) => {
                     process.shutdown(STOP_GRACE);
                     return Ok(());
                 }
+                (None, Err(why)) => return Err(why),
             }
-        }
+        };
         eprintln!("session {id}: its agent started for a client");
         self.follow_later(id, generation, incoming)?;
         self.remember_file_later(id);
@@ -1760,8 +1793,11 @@ impl Server {
         // Out of the way first: the attachments end quietly, and the old
         // agent's exit is no failure.
         let (old, launch, attached) = {
-            let mut state = self.state.lock().unwrap();
+            // After a start under way, whose agent is then the old one.
+            let state = self.state.lock().unwrap();
+            let mut state = self.wait_start(state, id)?;
             let session = state.session(id).ok_or(NO_SESSION)?;
+            session.starting = true;
             session.closing = true;
             // Restarted: a close waiting to stop it is undone.
             session.closed = None;
@@ -1794,6 +1830,10 @@ impl Server {
         }
         let spawned = (self.spawn)(&cwd, launch.as_ref(), resume.as_deref());
         let mut state = self.state.lock().unwrap();
+        if let Some(session) = state.session(id) {
+            session.starting = false;
+        }
+        self.started.notify_all();
         let Some(session) = state.session(id) else {
             // Closed meanwhile.
             if let Ok((process, _)) = spawned {
@@ -2850,7 +2890,7 @@ mod tests {
                 retry: None,
             }),
             spawn,
-            starting: Mutex::default(),
+            started: std::sync::Condvar::new(),
             paths,
         });
         server.restore();
@@ -3112,6 +3152,186 @@ mod tests {
         assert_eq!(
             listed(&server, number, &client),
             json!([{"id": "a1", "title": "Fix the bug", "cwd": cwd, "state": "idle"}])
+        );
+        assert!(server.handle(number, &json!({"type": "close", "session": "a1"})));
+        wait_until(|| server.state.lock().unwrap().sessions.is_empty());
+    }
+
+    /// Holds a stand-in agent's start until a test lets it go on.
+    struct Hold {
+        entered: AtomicBool,
+        open: Mutex<bool>,
+        opened: std::sync::Condvar,
+    }
+
+    impl Hold {
+        const fn new() -> Self {
+            Self {
+                entered: AtomicBool::new(false),
+                open: Mutex::new(false),
+                opened: std::sync::Condvar::new(),
+            }
+        }
+
+        /// The first start to come waits here until [`Self::open`].
+        fn first_waits(&self) {
+            if self.entered.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let mut open = self.open.lock().unwrap();
+            while !*open {
+                open = self.opened.wait(open).unwrap();
+            }
+        }
+
+        fn wait_entered(&self) {
+            wait_until(|| self.entered.load(Ordering::SeqCst));
+        }
+
+        fn open(&self) {
+            *self.open.lock().unwrap() = true;
+            self.opened.notify_all();
+        }
+    }
+
+    #[test]
+    fn attaching_to_a_running_session_never_waits_on_another_sessions_start() {
+        static HOLD: Hold = Hold::new();
+        fn held(cwd: &std::path::Path, _: Option<&Launch>, _: Option<&str>) -> Spawned {
+            if cwd.ends_with("elsewhere") {
+                HOLD.first_waits();
+            }
+            quiet_agent(cwd)
+        }
+        let files = Files::new("lazy-other");
+        let project = files.project();
+        let saved = vec![
+            saved_session("a1", "one", &project, None),
+            saved_session("b2", "two", &files.0.join("elsewhere"), None),
+        ];
+        let server = restored_server(&files.0.join("state"), held, &saved);
+        let (first, _one) = connect(&server);
+        assert!(server.handle(first, &json!({"type": "attach", "session": "a1"})));
+        let (second, _two) = connect(&server);
+        let (third, three) = connect(&server);
+        let server = &server;
+        std::thread::scope(|scope| {
+            // b2's agent takes its time to start.
+            let starting = scope
+                .spawn(move || server.handle(second, &json!({"type": "attach", "session": "b2"})));
+            HOLD.wait_entered();
+            let (done, finished) = mpsc::channel();
+            scope.spawn(move || {
+                let _ =
+                    done.send(server.handle(third, &json!({"type": "attach", "session": "a1"})));
+            });
+            let at_once = finished.recv_timeout(Duration::from_secs(3));
+            HOLD.open();
+            assert_eq!(
+                at_once,
+                Ok(true),
+                "the attach waited on another session's start"
+            );
+            assert!(starting.join().unwrap());
+        });
+        assert_eq!(received_of(&three, "snapshot")["session"], "a1");
+        for session in ["a1", "b2"] {
+            assert!(server.handle(first, &json!({"type": "close", "session": session})));
+        }
+        wait_until(|| server.state.lock().unwrap().sessions.is_empty());
+    }
+
+    #[test]
+    fn a_restart_and_an_attach_together_leave_one_agent_running_and_none_orphaned() {
+        static HOLD: Hold = Hold::new();
+        static AGENTS: Mutex<Vec<Arc<PiProcess>>> = Mutex::new(Vec::new());
+        fn held(cwd: &std::path::Path, _: Option<&Launch>, _: Option<&str>) -> Spawned {
+            HOLD.first_waits();
+            let (process, incoming) = quiet_agent(cwd)?;
+            AGENTS.lock().unwrap().push(process.clone());
+            Ok((process, incoming))
+        }
+        let alive = || {
+            let agents = AGENTS.lock().unwrap();
+            agents
+                .iter()
+                .filter(|agent| !agent.ended())
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let files = Files::new("lazy-race");
+        let project = files.project();
+        let saved = vec![saved_session("a1", "Fix the bug", &project, None)];
+        let server = restored_server(&files.0.join("state"), held, &saved);
+        let (first, _one) = connect(&server);
+        let (second, two) = connect(&server);
+        let cwd = project.display().to_string();
+        let server = &server;
+        std::thread::scope(|scope| {
+            // The restart's agent takes its time to start; a client opens
+            // the session meanwhile.
+            let restart = json!({"type": "restart", "session": "a1", "cwd": cwd});
+            let restarting = scope.spawn(move || server.handle(first, &restart));
+            HOLD.wait_entered();
+            let attaching = scope
+                .spawn(move || server.handle(second, &json!({"type": "attach", "session": "a1"})));
+            // Time for an attach that doesn't wait to start an agent.
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while AGENTS.lock().unwrap().is_empty() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            HOLD.open();
+            assert!(restarting.join().unwrap());
+            assert!(attaching.join().unwrap());
+        });
+        // One agent runs, the session's own; none left behind.
+        wait_until(|| alive().len() <= 1);
+        let running = alive();
+        assert_eq!(running.len(), 1, "no agent runs");
+        {
+            let mut state = server.state.lock().unwrap();
+            let process = state.session("a1").unwrap().process.clone().unwrap();
+            assert!(Arc::ptr_eq(&process, &running[0]));
+        }
+        assert_eq!(received_of(&two, "snapshot")["session"], "a1");
+        assert!(server.handle(first, &json!({"type": "close", "session": "a1"})));
+        wait_until(|| server.state.lock().unwrap().sessions.is_empty());
+        wait_until(|| alive().is_empty());
+    }
+
+    #[test]
+    fn an_agent_that_fails_to_start_on_attach_is_listed_with_why_and_tried_again_on_the_next() {
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        fn failing_once(cwd: &std::path::Path, _: Option<&Launch>, _: Option<&str>) -> Spawned {
+            if CALLS.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err("no gentle-shell here".into());
+            }
+            quiet_agent(cwd)
+        }
+        let files = Files::new("lazy-fail");
+        let project = files.project();
+        let saved = vec![saved_session("a1", "Fix the bug", &project, None)];
+        let server = restored_server(&files.0.join("state"), failing_once, &saved);
+        let (number, client) = connect(&server);
+        let attach = json!({"type": "attach", "session": "a1"});
+        assert!(server.handle(number, &attach));
+        assert_eq!(
+            received_of(&client, "error"),
+            json!({"type": "error", "session": "a1", "message": "no gentle-shell here"})
+        );
+        let cwd = project.display().to_string();
+        assert_eq!(
+            listed(&server, number, &client),
+            json!([{"id": "a1", "title": "Fix the bug", "cwd": cwd, "state": "error",
+                "error": "could not start the agent: no gentle-shell here", "restored": true}])
+        );
+        // The next attach tries again, and the error goes once it runs.
+        assert!(server.handle(number, &attach));
+        assert_eq!(received_of(&client, "snapshot")["session"], "a1");
+        assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            listed(&server, number, &client),
+            json!([{"id": "a1", "title": "Fix the bug", "cwd": cwd, "state": "idle", "restored": true}])
         );
         assert!(server.handle(number, &json!({"type": "close", "session": "a1"})));
         wait_until(|| server.state.lock().unwrap().sessions.is_empty());
