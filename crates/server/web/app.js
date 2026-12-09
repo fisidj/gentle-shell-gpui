@@ -1584,7 +1584,8 @@ function viewImage(src, name, thumbnail) {
 
 // The reader's message, with the images it carries (counted when only how
 // many is known). One sent from this phone that the session hasn't shown yet
-// (`pending`) has a spinner beside it; one the host did not take (`failed`)
+// (`pending`) has a spinner beside it, and says it waits for the agent to
+// start while it does (`waiting`); one the host did not take (`failed`)
 // says why, with Retry and Edit (`ctx.retry(id)`, `ctx.edit(id)`; Retry
 // blocked while `ctx.busy()`, and while a turn that may be its own runs
 // (`started`), as sending it again could repeat it).
@@ -1593,7 +1594,8 @@ function userBubble(item, ctx) {
   const images = typeof item.images === 'number' && item.images ? h('span', { class: 'imgs' }, t('count.images', { n: item.images })) : null;
   if (!item.failed) {
     return h('div', { class: item.pending ? 'prompt pending' : 'prompt' }, strip, h('span', {}, item.text), images,
-      item.pending ? [h('span', { class: 'pmark', 'aria-hidden': 'true' }, icon('spin', 'spin')), h('span', { class: 'sr', role: 'status' }, t('send.sending'))] : null);
+      item.pending ? [h('span', { class: 'pmark', 'aria-hidden': 'true' }, icon('spin', 'spin')),
+        item.waiting ? h('span', { class: 'pwait', role: 'status' }, t('send.waiting_start')) : h('span', { class: 'sr', role: 'status' }, t('send.sending'))] : null);
   }
   const busy = Boolean(ctx.busy?.());
   return h('div', { class: 'unsent' },
@@ -1668,7 +1670,8 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     // What the reader sent from this phone and the session hasn't shown yet,
     // in order: {id, text, images, steer, at (the tap), users (the user
     // messages shown then), acked (the host took it), started (its turn
-    // did), failed (why the host didn't take it)}.
+    // did), failed (why the host didn't take it), held (why the host stopped
+    // waiting for the agent while it started)}.
     outbox: [],
   };
   let outboxSeq = 0;
@@ -2213,6 +2216,7 @@ function conversation(machineId, sessionId) {
   // -- view
 
   let frame = 0;
+  let startingLine = null; // the line saying the agent starts, while drawn
   function schedule() {
     if (!frame) frame = requestAnimationFrame(flush);
   }
@@ -2223,10 +2227,10 @@ function conversation(machineId, sessionId) {
   let outboxDrawn = '';
   function drawOutbox() {
     const shown = c.outbox.filter((e) => !e.steer && (e.failed || !isSlash(e.text)));
-    const drawn = JSON.stringify([shown.map((e) => [e.id, e.failed, e.failed && e.started]), blockedSend()]);
+    const drawn = JSON.stringify([shown.map((e) => [e.id, e.failed, e.failed && e.started]), blockedSend(), c.starting]);
     if (drawn !== outboxDrawn) {
       outboxDrawn = drawn;
-      refill(outboxEl, shown.map((e) => renderItem({ kind: 'user', id: e.id, text: e.text, images: e.images, pending: !e.failed, failed: e.failed, started: e.started }, expanded, rctx)));
+      refill(outboxEl, shown.map((e) => renderItem({ kind: 'user', id: e.id, text: e.text, images: e.images, pending: !e.failed, waiting: c.starting, failed: e.failed, started: e.started }, expanded, rctx)));
     }
     if (tx.lastElementChild !== outboxEl) tx.append(outboxEl);
   }
@@ -2243,11 +2247,14 @@ function conversation(machineId, sessionId) {
           left ? t('transcript.earlier') : t('transcript.full')));
       }
       for (const item of c.items) tx.append((item.el = renderItem(item, expanded, rctx)));
-      if (c.starting) tx.append(h('p', { class: 'line starting', role: 'status' }, t('conv.starting')));
+      startingLine = c.starting ? h('p', { class: 'line starting', role: 'status' }, t('conv.starting')) : null;
+      if (startingLine) tx.append(startingLine);
       else if (c.loaded && !c.items.length && !c.outbox.length) tx.append(h('p', { class: 'line first' }, t('conv.empty')));
       c.reset = false;
     } else {
       tx.querySelector(':scope > .line.first')?.remove();
+      // The agent never came up (the stream ended): it starts no more.
+      if (!c.starting) startingLine?.remove();
       for (const item of c.dirty) {
         const node = renderItem(item, expanded, rctx);
         if (item.el?.isConnected) {
@@ -2404,8 +2411,34 @@ function conversation(machineId, sessionId) {
   // prompt the host doesn't take stays as not sent; a steer's text and
   // images go back in the field.
   const graceWaits = new Set(); // the grace waits pending, cleared when the screen is left
+  // Prompts sent while the agent started whose answer the host stopped
+  // waiting for: the agent reads them once up. Their grace starts then.
+  const held = new Set();
+
+  // After the grace `entry` gets, `end()` unless its turn started or it is
+  // gone.
+  function graceFor(entry, end) {
+    const wait = setTimeout(() => {
+      graceWaits.delete(wait);
+      if (entry.started || !c.outbox.includes(entry)) return;
+      end();
+      schedule();
+    }, pendingGrace(entry.text));
+    graceWaits.add(wait);
+  }
+
+  // With the agent up, a held prompt whose turn does not start within the
+  // grace is not sent, with the host's error: should the agent take it
+  // after all, its message replaces it as for any prompt not sent.
+  function releaseHeld() {
+    if (c.starting) return;
+    for (const entry of held) graceFor(entry, () => { entry.failed = entry.held; });
+    held.clear();
+  }
+
   async function dispatch(text, sent) {
     const steer = isWorking();
+    const early = c.starting;
     const entry = outgoing({ text, images: sent, steer });
     c.sending = true;
     sendError.textContent = '';
@@ -2422,13 +2455,7 @@ function conversation(machineId, sessionId) {
       entry.acked = true;
       // Taken, it may start no turn (an extension command): the wait ends
       // after the grace unless the turn started.
-      const wait = setTimeout(() => {
-        graceWaits.delete(wait);
-        if (entry.started || !c.outbox.includes(entry)) return;
-        c.outbox = c.outbox.filter((e) => e !== entry);
-        schedule();
-      }, pendingGrace(text));
-      graceWaits.add(wait);
+      graceFor(entry, () => { c.outbox = c.outbox.filter((e) => e !== entry); });
     } catch (error) {
       // A steer, or a prompt with no transcript to show it in yet: its text
       // and images go back in the field, with the error.
@@ -2436,6 +2463,12 @@ function conversation(machineId, sessionId) {
         c.outbox = c.outbox.filter((e) => e !== entry);
         restore(text, sent);
         sendError.textContent = error.message;
+      } else if (early && error.status === 502) {
+        // Sent while the agent started, the host's wait (~30 s) can run out
+        // before the agent is up: it stays on its way.
+        entry.held = error.message;
+        held.add(entry);
+        releaseHeld();
       } else {
         entry.failed = error.message;
       }
@@ -3470,6 +3503,7 @@ function conversation(machineId, sessionId) {
       snapshot(snap) {
         loadSnapshot(snap);
         schedule();
+        releaseHeld();
         // An agent still starting would answer only once it is up.
         if (!c.starting) refreshAll();
       },
@@ -3487,6 +3521,8 @@ function conversation(machineId, sessionId) {
       ended(data) {
         c.ended = data?.reason || true;
         c.working = false;
+        c.starting = false;
+        schedule();
         live.close();
         c.linked = true;
         showBanner();
@@ -3512,6 +3548,8 @@ function conversation(machineId, sessionId) {
     showBanner();
     if (c.loaded) {
       c.ended = true;
+      c.starting = false;
+      schedule();
     } else {
       c.gone = true;
       tx.replaceChildren(h('div', { class: 'empty' },

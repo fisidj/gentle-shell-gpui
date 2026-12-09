@@ -285,12 +285,13 @@ button.shead:hover .eyebrow { color: var(--fg) }
 /* The reader's messages the session hasn't shown yet come last, as the real
    ones will. One on its way is the same bubble with a spinner beside it, so
    nothing moves when the real one takes its place; one not sent says why
-   under it, with Retry and Edit. Both count the images they carry. */
+   under it, with Retry and Edit. Both count the images they carry. One on
+   its way while the agent starts says so under its text. */
 .outbox { display: contents }
 .tx > .outbox:first-child > :first-child { margin-top: auto }
 .prompt.pending { position: relative }
 .prompt .pmark { position: absolute; right: calc(100% + 6px); bottom: 12px; display: grid }
-.prompt .imgs { margin-top: 2px; font-size: var(--text-xs); color: var(--muted) }
+.prompt .imgs, .prompt .pwait { margin-top: 2px; font-size: var(--text-xs); color: var(--muted) }
 /* A message's images, as the desktop's bubble shows them: 160 x 120
    thumbnails, cropped, rounded, numbered; a fixed box so nothing moves while
    one loads or when the real message takes the place of the one sent. */

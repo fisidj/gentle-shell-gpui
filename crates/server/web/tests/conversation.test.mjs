@@ -1335,13 +1335,134 @@ test('a prompt sent while the agent starts stays on its way, and the agent’s s
   q.record(userRecord('Fix the bug'));
   await q.settle();
   assert.deepEqual([onItsWay, replaced, p.seen().transcript, repeated, q.seen().transcript], [
-    ['line starting', 'you (sending): Fix the bug'],
+    ['line starting', 'you (Waiting for the agent to start…): Fix the bug'],
     [...SAID, 'you (sending): Fix the bug'],
     [...SAID, 'you: Fix the bug'],
     ['you: Fix the bug', 'you (sending): Fix the bug'],
     ['you: Fix the bug', 'you: Fix the bug'],
   ]);
   assert.deepEqual(p.commands.map((x) => x.command), [{ type: 'prompt', message: 'Fix the bug' }]);
+});
+
+// A conversation whose agent is still starting, its saved conversation
+// `saved`, with `text` sent from the phone; its texts in `language`.
+async function sentWhileStarting({ language = 'en', saved = [], text = 'Fix the bug' } = {}) {
+  const p = page({ language, model: MODELS.mythos, binding: INHERITED });
+  p.clock.now = 1_000_000;
+  await p.settle();
+  p.snapshot({ starting: true, state: {}, messages: saved, questions: [] });
+  await p.settle();
+  p.type(text);
+  await p.send();
+  return p;
+}
+const endedNotice = (p) => { const el = p.screen.find((e) => e.className === 'ended'); return el.hidden ? '' : el.textContent; };
+
+test('a prompt sent while the agent starts says it waits for the agent to start, in English and Spanish, and reads as sending once the agent is up', async () => {
+  const p = await sentWhileStarting();
+  const waiting = p.seen();
+  p.snapshot({ state: { model: MODELS.opus }, messages: HISTORY });
+  await p.settle();
+  const up = p.seen();
+  p.commands[0].accept();
+  p.record({ type: 'agent_start' });
+  p.record(userRecord('Fix the bug'));
+  await p.settle();
+  const es = await sentWhileStarting({ language: 'es' });
+  assert.deepEqual([waiting, up, p.seen().transcript, es.seen().transcript], [
+    { ...IDLE, transcript: ['line starting', 'you (Waiting for the agent to start…): Fix the bug'], working: '0s Thinking…', send: 'blocked', stop: 'blocked' },
+    { ...IDLE, transcript: [...SAID, 'you (sending): Fix the bug'], working: '0s Thinking…', send: 'blocked', stop: 'blocked' },
+    [...SAID, 'you: Fix the bug'],
+    ['line starting', 'you (Esperando a que el agente arranque…): Fix the bug'],
+  ]);
+});
+
+test('a prompt sent while the agent starts whose answer outlasts the host’s wait stays on its way, and the agent’s turn shows it once', async () => {
+  const p = await sentWhileStarting();
+  // The host's ~30 s wait for the booting agent ran out (502).
+  p.commands[0].fail('the machine did not answer');
+  await p.settle();
+  const late = p.seen();
+  p.snapshot({ state: { model: MODELS.opus }, messages: HISTORY });
+  await p.settle();
+  const up = p.seen().transcript;
+  p.record({ type: 'agent_start' });
+  p.record(userRecord('Fix the bug'));
+  await p.settle();
+  const shown = p.seen().transcript;
+  // The agent's turn lands after the grace too: still shown once.
+  await p.wait(8000);
+  assert.deepEqual([late, up, shown, p.seen().transcript], [
+    { ...IDLE, transcript: ['line starting', 'you (Waiting for the agent to start…): Fix the bug'], working: '0s Thinking…', send: 'blocked', stop: 'blocked' },
+    [...SAID, 'you (sending): Fix the bug'],
+    [...SAID, 'you: Fix the bug'],
+    [...SAID, 'you: Fix the bug'],
+  ]);
+  assert.deepEqual(p.commands.map((x) => x.command), [{ type: 'prompt', message: 'Fix the bug' }]);
+});
+
+test('a prompt whose wait ran out while the agent started, and that the agent never takes, is not sent once the agent is up and the grace passes; its late turn still shows it once', async () => {
+  const p = await sentWhileStarting();
+  p.commands[0].fail('the machine did not answer');
+  await p.settle();
+  // No grace while the agent starts: it has read nothing yet.
+  const whileStarting = [...p.timers.values()].map((x) => x.ms);
+  p.snapshot({ state: { model: MODELS.opus }, messages: HISTORY });
+  await p.settle();
+  const graces = [...p.timers.values()].map((x) => x.ms);
+  await p.wait(8000);
+  const notSent = p.seen();
+  // It came after all: the real message takes its place (T10's path).
+  p.record({ type: 'agent_start' });
+  p.record(userRecord('Fix the bug'));
+  await p.settle();
+  assert.deepEqual([whileStarting, graces, notSent, p.seen().transcript], [
+    [],
+    [8000],
+    { ...IDLE, transcript: [...SAID, 'you (Not sent: the machine did not answer): Fix the bug [Retry, Edit]'] },
+    [...SAID, 'you: Fix the bug'],
+  ]);
+  // The wait ran out after the agent was up: the grace starts at once.
+  const q = await sentWhileStarting();
+  q.snapshot({ state: { model: MODELS.opus }, messages: HISTORY });
+  await q.settle();
+  q.commands[0].fail('the machine did not answer');
+  await q.settle();
+  const held = q.seen().transcript;
+  await q.wait(8000);
+  assert.deepEqual([held, q.seen().transcript], [
+    [...SAID, 'you (sending): Fix the bug'],
+    [...SAID, 'you (Not sent: the machine did not answer): Fix the bug [Retry, Edit]'],
+  ]);
+});
+
+test('a prompt sent while the agent starts that the session refuses outright, or that fails before or after the start, is not sent at once, as before', async () => {
+  const p = await sentWhileStarting();
+  p.commands[0].refuse('busy');
+  await p.settle();
+  const q = await conversationWith();
+  q.type('Fix the bug');
+  await q.send();
+  q.commands[0].fail('pc is not reachable');
+  await q.settle();
+  assert.deepEqual([p.seen().transcript, q.seen().transcript], [
+    ['line starting', 'you (Not sent: busy): Fix the bug [Retry, Edit]'],
+    [...SAID, 'you (Not sent: pc is not reachable): Fix the bug [Retry, Edit]'],
+  ]);
+});
+
+test('the starting line goes when the stream ends or the session is gone, leaving the ended notice alone', async () => {
+  const p = await sentWhileStarting({ text: '' });
+  p.ended({ reason: 'the agent exited' });
+  await p.settle();
+  const q = await sentWhileStarting({ text: '' });
+  q.state.linked = true;
+  q.state.machines = [{ id: 'm', name: 'pc', status: 'connected', sessions: [] }];
+  q.link(false, 3);
+  await q.settle();
+  assert.deepEqual([startingLine(p), endedNotice(p), p.seen().transcript, startingLine(q), endedNotice(q)], [
+    undefined, 'This session ended: the agent exited.', [], undefined, 'This session ended.',
+  ]);
 });
 
 test('an image whose data the snapshot left out is a placeholder, and a cut output says it was cut', async () => {

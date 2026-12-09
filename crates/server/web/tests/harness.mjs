@@ -220,14 +220,16 @@ export function page(host) {
   context.readImage = async (file) => ({ type: 'image', mimeType: 'image/png', data: file.name, url: `data:image/png;base64,${file.name}` });
   t.state.machines = [{ id: 'm', name: 'pc', status: 'connected', sessions: [{ id: 's', title: 'T', cwd: '/w', state: 'idle' }] }];
   let handlers;
+  let linkStatus; // what the stream says of its link: (up, refusals)
   const asked = [];
   const sent = []; // each Desktop request with its params
   const reopens = [];
-  t.setStream((url, hs) => { handlers = hs; return { close() {}, revive() {}, reopen(next) { reopens.push(next || url); } }; });
+  t.setStream((url, hs, status) => { handlers = hs; linkStatus = status; return { close() {}, revive() {}, reopen(next) { reopens.push(next || url); } }; });
   // An HTTP answer with a JSON body.
   const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, statusText: status === 200 ? 'OK' : '', json: async () => body });
-  // Each prompt or steer sent, waiting until the test accepts it or fails it
-  // with the host's message.
+  // Each prompt or steer sent, waiting until the test accepts it, fails it
+  // with the host's message (502, as when the machine does not answer in
+  // time) or has the session refuse it (HTTP 200, `success: false`).
   const commands = [];
   const ran = []; // the type of each command sent
   const gets = []; // the address of each GET
@@ -251,6 +253,7 @@ export function page(host) {
         command: body.command,
         accept: () => resolve(reply(200, { type: 'response', command: body.command.type, success: true, data: { disposition: 'started' } })),
         fail: (message) => resolve(reply(502, { error: message })),
+        refuse: (message) => resolve(reply(200, { type: 'response', command: body.command.type, success: false, error: message })),
       }));
     }
     if (url === 'api/command') {
@@ -333,6 +336,7 @@ export function page(host) {
   };
   // What the reader sees of the conversation: the field, the transcript (each
   // message as `you` or `agent`, a message on its way or not sent marked so,
+  // one on its way that says what it waits for marked with that text,
   // the images it carries counted, as thumbnails or as a count), the queued
   // list, the working line, the images waiting, and whether Send and Stop can
   // be tapped.
@@ -345,7 +349,7 @@ export function page(host) {
     };
     const text = (bubble) => [bubble.children.find((e) => e.tag === 'span')?.textContent, images(bubble) && `[${images(bubble)}]`].filter(Boolean).join(' ');
     if (el.className === 'prompt') return [`you: ${text(el)}`];
-    if (el.className === 'prompt pending') return [`you (sending): ${text(el)}`];
+    if (el.className === 'prompt pending') return [`you (${el.find((e) => e.className === 'pwait')?.textContent || 'sending'}): ${text(el)}`];
     if (el.className === 'unsent') {
       const bubble = el.find((e) => e.className === 'prompt failed');
       const buttons = el.find((e) => e.className === 'acts').children.map((b) => b.textContent);
@@ -364,7 +368,7 @@ export function page(host) {
       working: thinking.hidden ? '' : [thinking.children[0].textContent, phase.children[1].textContent].filter(Boolean).join(' '),
       images: screen.find((e) => e.className === 'thumbs').children.length,
       send: screen.find((e) => e.className === 'round send').disabled ? 'blocked' : 'open',
-      stop: thinking.hidden ? '' : thinking.find((e) => e.attrs['aria-label'] === 'Stop the agent').disabled ? 'blocked' : 'open',
+      stop: thinking.hidden ? '' : thinking.find((e) => e.tag === 'button' && e.className === 'stop').disabled ? 'blocked' : 'open',
     };
   };
   // Run the waits of `ms` the screen set.
@@ -377,6 +381,8 @@ export function page(host) {
     context, commands, ran, gets, timers, clock, field, type, pick, send, seen, wait, reopens,
     snapshot: (snap) => handlers.snapshot(snap),
     record: (r) => handlers.record(r),
+    ended: (data) => handlers.ended(data),
+    link: (up, refusals) => linkStatus(up, refusals),
     where: () => screen.find((e) => e.className === 'where').textContent,
     app, state: t.state, history, location,
     // A key pressed on the page, and the system's Back.
