@@ -155,11 +155,13 @@ impl SessionView {
                 // The tool may have made a place an answer names next.
                 self.paths.forget_missing();
                 let details = &event["result"]["details"];
-                // The session feed's todo section, when it reports one, is
-                // the list's source; the tool result is the older Shells'.
+                // The session feed's todo section, when it reports tasks, is
+                // the list's source; else the tool result is (older Shells,
+                // and a feed that reports none: `todo_view::shown`).
                 if event["toolName"] == "todo"
-                    && self.desktop.sections().todo().is_none()
                     && let Some(tasks) = tools::todo_tasks(details)
+                    && let Some(tasks) =
+                        gentle_core::todo_view::shown(self.desktop.sections().todo(), Some(tasks))
                 {
                     self.apply_todo(tasks, cx);
                 }

@@ -1001,6 +1001,81 @@ fn the_session_feed_drives_the_todo_list_and_the_command_menu(cx: &mut TestAppCo
     assert_eq!(composer_text(&view, cx), "/custom:command ");
 }
 
+/// A session feed that reports no tasks (a server-hosted session's tab
+/// showed none) gives way to the conversation's last `todo` list, as the
+/// phone shows it, whether the feed or the conversation arrives last; a
+/// feed list with tasks still wins.
+#[gpui::test]
+fn an_empty_feed_list_gives_way_to_the_conversations_plan(cx: &mut TestAppContext) {
+    let todo = |items: Value| {
+        json!({"items": items, "progress": {"done": 0, "total": 0, "open": 0},
+               "current": null, "truncated": false})
+    };
+    let conversation = [
+        json!({"role": "user", "content": "plan it"}),
+        json!({"role": "assistant", "stopReason": "toolUse", "content": [
+            {"type": "toolCall", "id": "t1", "name": "todo", "arguments": {}},
+        ]}),
+        json!({"role": "toolResult", "toolCallId": "t1", "isError": false,
+        "content": [{"type": "text", "text": "ok"}],
+        "details": {"gentleTodo": {"tasks": [
+            {"title": "Map", "status": "done"},
+            {"title": "Build", "status": "in_progress"},
+        ]}}}),
+    ];
+    let titles = |view: &SessionView| -> Vec<String> {
+        view.todo.tasks.iter().map(|t| t.title.clone()).collect()
+    };
+    let (view, cx) = tab(cx);
+    view.update(cx, |view, cx| {
+        view.apply_messages(&conversation);
+        assert_eq!(titles(view), ["Map", "Build"]);
+        let probe = view.desktop.ready(true).sends.remove(0);
+        let snapshot = view
+            .desktop
+            .ui(&response(
+                probe.request.request_id(),
+                json!({
+                    "schema": SCHEMA, "command": PROMPT_COMMAND, "widget": WIDGET_KEY,
+                    "methods": ["capabilities", "get_snapshot"], "events": ["session_snapshot"],
+                }),
+            ))
+            .sends
+            .remove(0);
+        view.desktop.ui(&response(
+            snapshot.request.request_id(),
+            json!({"schema": SCHEMA, "sequence": 1,
+                   "state": {"session": {"todo": todo(json!([]))}}}),
+        ));
+        view.sync_sections(cx);
+        assert_eq!(
+            titles(view),
+            ["Map", "Build"],
+            "the feed's empty list does not hide the plan"
+        );
+        // The conversation shown again after the feed reported (attaching
+        // again to a remote session).
+        view.reset_conversation();
+        view.apply_messages(&conversation);
+        assert_eq!(titles(view), ["Map", "Build"]);
+
+        view.desktop.ui(&widget(json!({
+            "schema": SCHEMA, "kind": "event", "seq": 2, "event": "session_snapshot",
+            "data": {"sections": {"todo": todo(json!([
+                {"id": 1, "title": "Wire the feed", "state": "in_progress", "note": null},
+            ]))}},
+        })));
+        view.sync_sections(cx);
+        assert_eq!(
+            titles(view),
+            ["Wire the feed"],
+            "a feed list with tasks wins"
+        );
+        view.apply_messages(&conversation);
+        assert_eq!(titles(view), ["Wire the feed"]);
+    });
+}
+
 /// A tab under the window's text-selection layer, as the app's Root draws it.
 struct Selectable(Entity<SessionView>);
 

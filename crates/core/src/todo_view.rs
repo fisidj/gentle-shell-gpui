@@ -296,6 +296,27 @@ pub fn changes(before: &[TodoTask], after: &[TodoTask]) -> Vec<Change> {
         .collect()
 }
 
+/// The task list the conversation's last `todo` call left, if one did.
+pub fn latest(items: &[Item]) -> Option<Vec<TodoTask>> {
+    items.iter().rev().find_map(|item| match item {
+        Item::Tool { name, details, .. } if name == "todo" => crate::tools::todo_tasks(details),
+        _ => None,
+    })
+}
+
+/// The list an agent tab shows, from what the session feed reports
+/// (`None`: no feed, or not read yet) and the conversation's [`latest`].
+/// The feed's list wins while it has tasks; an empty one gives way to the
+/// conversation's, as the phone shows it: a server-hosted session's tab
+/// showed no tasks while its conversation held the plan. `None`: neither
+/// reports one, so the list shown stays.
+pub fn shown(feed: Option<Vec<TodoTask>>, latest: Option<Vec<TodoTask>>) -> Option<Vec<TodoTask>> {
+    match feed {
+        Some(feed) if !feed.is_empty() => Some(feed),
+        feed => latest.or(feed),
+    }
+}
+
 /// One tool step of the running turn, as the board's Activity lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
@@ -395,6 +416,70 @@ mod tests {
             [("b.rs", ToolStatus::Failed), ("c.rs", ToolStatus::Running)]
         );
         assert_eq!(turn_steps(&items[..2], 5), (0, Vec::new()));
+    }
+
+    fn todo_call(tasks: Value) -> Item {
+        Item::Tool {
+            call_id: String::new(),
+            name: "todo".into(),
+            args: json!({}),
+            status: ToolStatus::Done,
+            output: String::new(),
+            images: Vec::new(),
+            details: tasks,
+            duration_ms: None,
+        }
+    }
+
+    #[test]
+    fn the_latest_list_is_the_last_todo_call_that_carried_one() {
+        let items = vec![
+            todo_call(json!({"gentleTodo": {"tasks": [{"title": "Old", "status": "done"}]}})),
+            todo_call(json!({"gentleTodo": {"tasks": [
+                {"title": "Map", "status": "done"},
+                {"title": "Build", "status": "in_progress", "note": "half"},
+            ]}})),
+            // A call whose result carried no list (it failed) does not count.
+            todo_call(json!({"error": "unknown task"})),
+            tool("read", "a.rs", ToolStatus::Done),
+        ];
+        let mut build = task("Build", "in_progress");
+        build.note = Some("half".into());
+        assert_eq!(latest(&items), Some(vec![task("Map", "done"), build]));
+        assert_eq!(latest(&items[..1]), Some(vec![task("Old", "done")]));
+        assert_eq!(latest(&items[3..]), None);
+        // A list emptied on purpose is a list: none.
+        let emptied = [todo_call(json!({"gentleTodo": {"tasks": []}}))];
+        assert_eq!(latest(&emptied), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_feed_list_with_tasks_is_the_one_shown() {
+        let feed = vec![task("Wire the feed", "in_progress")];
+        let conversation = vec![task("Older plan", "pending")];
+        assert_eq!(
+            shown(Some(feed.clone()), Some(conversation)),
+            Some(feed.clone())
+        );
+        assert_eq!(shown(Some(feed.clone()), None), Some(feed));
+    }
+
+    #[test]
+    fn an_empty_or_missing_feed_list_gives_way_to_the_conversations() {
+        let conversation = vec![task("Map", "done"), task("Build", "in_progress")];
+        // A server-hosted session: its feed reports no tasks while its
+        // conversation (what the phone reads) holds the plan.
+        assert_eq!(
+            shown(Some(Vec::new()), Some(conversation.clone())),
+            Some(conversation.clone())
+        );
+        // No feed (an older Shell, or not read yet).
+        assert_eq!(shown(None, Some(conversation.clone())), Some(conversation));
+        // The feed's empty list stands when the conversation has none.
+        assert_eq!(shown(Some(Vec::new()), None), Some(Vec::new()));
+        assert_eq!(shown(Some(Vec::new()), Some(Vec::new())), Some(Vec::new()));
+        // Nobody reports a list: what is shown stays.
+        assert_eq!(shown(None, None), None);
     }
 
     #[test]

@@ -317,9 +317,10 @@ impl SessionView {
     }
 
     /// Bring what the session feed's sections drive up to date: the todo
-    /// island (the feed's list wins over tool results while it reports one)
-    /// and the context meter. The phase, a pending question and Pi's
-    /// built-in commands are read from the sections where they are drawn.
+    /// island (the feed's list wins over tool results while it has tasks,
+    /// `todo_view::shown`) and the context meter. The phase, a pending
+    /// question and Pi's built-in commands are read from the sections where
+    /// they are drawn.
     #[cfg(test)]
     pub(super) fn sync_sections(&mut self, cx: &mut Context<Self>) {
         self.sync_sections_if_context(true, cx);
@@ -334,7 +335,12 @@ impl SessionView {
             return;
         }
         let sections = self.desktop.sections();
-        let todo = sections.todo();
+        let todo = sections.todo().and_then(|feed| {
+            gentle_core::todo_view::shown(
+                Some(feed),
+                gentle_core::todo_view::latest(&self.transcript.items),
+            )
+        });
         let context = sections.context().map(|context| {
             context.map(|context| (context.percent, context.tokens, context.window))
         });
@@ -1168,19 +1174,11 @@ impl SessionView {
     }
 
     /// The task list as the conversation's last `todo` call left it, unless
-    /// the session feed reports the list itself.
+    /// the session feed reports one with tasks (`todo_view::shown`).
     fn sync_todo_from_history(&mut self) {
-        if self.desktop.sections().todo().is_some() {
-            return;
-        }
-        for item in self.transcript.items.iter().rev() {
-            if let gentle_core::transcript::Item::Tool { name, details, .. } = item
-                && name == "todo"
-                && let Some(tasks) = gentle_core::tools::todo_tasks(details)
-            {
-                self.todo.load(tasks);
-                return;
-            }
+        let latest = gentle_core::todo_view::latest(&self.transcript.items);
+        if let Some(tasks) = gentle_core::todo_view::shown(self.desktop.sections().todo(), latest) {
+            self.todo.load(tasks);
         }
     }
 
