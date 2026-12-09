@@ -1802,6 +1802,10 @@ test('the feed’s answer never replaces a label the feed pushed meanwhile, nor 
   idle.snapshot({ state: { model: MODELS.opus }, messages: HISTORY });
   await idle.settle();
   assert.deepEqual([starting, feedReads(idle).length, idle.seen()], [0, 0, IDLE]);
+  // The agent that was starting comes up at work: read then.
+  idle.snapshot(WORKING);
+  await idle.settle();
+  assert.equal(feedReads(idle).length, 1);
 });
 
 test('a host or a Gentle Shell that does not offer the feed read is not asked again while the screen is open, and the inferred phase stays; a read that fails is asked again when the conversation loads again', async () => {
@@ -1932,6 +1936,7 @@ test('a new snapshot folds the thoughts opened, though their places now hold oth
   await p.settle();
   thoughtRows(p)[1].click();
   await p.settle();
+  assert.deepEqual(thoughtRows(p).map((r) => r.attrs['aria-expanded']), ['false', 'true']);
   p.snapshot({ state: { model: MODELS.opus }, messages: [...said('z'), ...said('a')] });
   await p.settle();
   assert.deepEqual(thoughtRows(p).map((r) => r.attrs['aria-expanded']), ['false', 'false', 'false', 'false']);

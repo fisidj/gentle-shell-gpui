@@ -3417,6 +3417,7 @@ mod tests {
         let (light, cuts) = lighter(&message);
         assert_eq!(cuts, 1);
         assert!(light["content"][6].get("cut").is_none());
+        assert_eq!(light["content"][7]["cut"], true);
         assert_eq!(
             light["content"][7]["thinking"].as_str().unwrap().len(),
             OUTPUT_CAP - 2
