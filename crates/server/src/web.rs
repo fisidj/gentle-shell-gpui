@@ -2094,9 +2094,10 @@ mod tests {
             ),
             // Starring needs a folder that is there on this machine now, and
             // never a network or device path, which isn't looked at.
+            // Gone from a drive that is there: for good.
             (
                 json!({"machine": "this", "folder": s.folder("gone"), "starred": true}),
-                "missing",
+                "invalid",
             ),
             (
                 json!({"machine": "this", "folder": a_file, "starred": true}),
@@ -2112,6 +2113,22 @@ mod tests {
                 "network",
             ),
         ];
+        // On a drive that isn't there now (unplugged): may pass later.
+        #[cfg(windows)]
+        let cases = {
+            let mut cases = cases.to_vec();
+            if let Some(drive) = ('D'..='Z')
+                .rev()
+                .map(|letter| format!("{letter}:\\"))
+                .find(|root| !std::path::Path::new(root).exists())
+            {
+                cases.push((
+                    json!({"machine": "this", "folder": format!("{drive}Work"), "starred": true}),
+                    "missing",
+                ));
+            }
+            cases
+        };
         for (body, reason) in cases {
             let (status, answer) = s.post(&body);
             assert_eq!(status, 400, "{body}: {answer}");

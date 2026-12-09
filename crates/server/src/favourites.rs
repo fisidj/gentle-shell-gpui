@@ -109,16 +109,22 @@ pub fn star(file: &Path, folder: &str, starred: bool) -> Result<Vec<String>, Ref
             return Ok(folders);
         }
         // Looked at before the lock: a slow disk holds up no other change.
-        // One that can't be seen now may be there later (a drive plugged
-        // back in).
+        // Gone from a drive that is there, it is gone for good; one on a
+        // drive that isn't there now, or that can't be read now, may be
+        // there later (a drive plugged back in).
         match std::fs::metadata(folder) {
             Ok(found) if found.is_dir() => {}
             Ok(_) => return invalid("folder is not a folder on this computer"),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound && root_of(folder).is_dir() =>
+            {
+                return invalid("folder is no longer on this computer");
+            }
             Err(_) => {
                 return Err(Refused::new(
                     400,
                     "missing",
-                    "folder is not on this computer now",
+                    "folder can't be reached on this computer now",
                 ));
             }
         }
@@ -151,6 +157,19 @@ pub fn star(file: &Path, folder: &str, starred: bool) -> Result<Vec<String>, Ref
             why: format!("the favourites were not saved: {error:#}"),
         })?;
     Ok(folders)
+}
+
+/// The drive (or root) `folder` is on: `C:\` for `C:\Work\Site`, `/` elsewhere.
+fn root_of(folder: &str) -> std::path::PathBuf {
+    Path::new(folder)
+        .components()
+        .take_while(|part| {
+            matches!(
+                part,
+                std::path::Component::Prefix(_) | std::path::Component::RootDir
+            )
+        })
+        .collect()
 }
 
 /// Whether `folder` names a network share or a device rather than a folder
