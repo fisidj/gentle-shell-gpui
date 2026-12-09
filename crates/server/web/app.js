@@ -572,11 +572,12 @@ const BADGE_COLORS = ['accent', 'info', 'teal', 'success', 'champagne', 'warning
 // (`{ machine, workspaces: [{ name, root, icon?, color }] }`): the machine
 // they belong to and, in the rail's order, each one's name, folder, badge
 // icon (one the phone draws, else null) and color (a badge color, else
-// null). Null when the answer isn't that.
+// null); one whose name or folder is empty or blank is left out, so it can't
+// hold every session. Null when the answer isn't that.
 export function desktopWorkspaces(answer) {
   if (typeof answer?.machine !== 'string' || !Array.isArray(answer.workspaces)) return null;
   const workspaces = answer.workspaces
-    .filter((w) => typeof w?.name === 'string' && typeof w.root === 'string')
+    .filter((w) => typeof w?.name === 'string' && typeof w.root === 'string' && w.name.trim() && w.root.trim())
     .map((w) => ({ name: w.name, root: w.root, icon: BADGE_ICONS.get(w.icon) || null, color: BADGE_COLORS.includes(w.color) ? w.color : null }));
   return { machine: answer.machine, workspaces };
 }
@@ -3197,15 +3198,19 @@ function conversation(machineId, sessionId) {
       ]);
     };
     // Read with `ask`, which throws when the answer is not what it wants;
-    // `done` then keeps it.
+    // `done` then keeps it. One that answers after the reader left the
+    // panel is dropped.
     const attempt = async (ask, done) => {
       if (reading) return;
       reading = true;
       if (rows || error) draw();
       try {
-        done(await ask());
+        const answer = await ask();
+        if (!sheet.shown()) return;
+        done(answer);
         error = '';
       } catch (err) {
+        if (!sheet.shown()) return;
         error = err.message;
       }
       reading = false;
@@ -3237,7 +3242,7 @@ function conversation(machineId, sessionId) {
   // The branches or the latest commits of the session's repository, as its
   // machine's server reads them. A view tapped is read anew; while it is on
   // its way the switch waits, and a read that fails says why and keeps what
-  // was shown.
+  // was shown. One that answers after the reader left the panel is dropped.
   function showGit() {
     const sheet = toolPanel(t('tools.git'), h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('git.loading')));
     let shown = null; // gitView's answer
@@ -3271,10 +3276,12 @@ function conversation(machineId, sessionId) {
       if (shown || error) draw();
       try {
         const answer = gitView(await request(`api/git?machine=${encodeURIComponent(machineId)}&session=${encodeURIComponent(sessionId)}&view=${view}`));
+        if (!sheet.shown()) return;
         if (!answer) throw new Error(t('git.unreadable'));
         shown = answer;
         error = '';
       } catch (err) {
+        if (!sheet.shown()) return;
         error = err.message;
       }
       reading = false;
@@ -3303,14 +3310,16 @@ function conversation(machineId, sessionId) {
   let toolBody = null; // where the tool open in the drawer draws
   let toolNav = null; // the drawer's list of tools, while it shows
 
-  // A tool's content in the tool drawer, as its sheet had it: its body and
-  // `close`, which closes the drawer. A tool the drawer no longer shows (the
-  // reader went back meanwhile) draws nowhere.
+  // A tool's content in the tool drawer, as its sheet had it: its body,
+  // `close`, which closes the drawer, and `shown`, whether the drawer still
+  // shows it (each opening draws a new body; closed, the drawer keeps the
+  // last). A tool the drawer no longer shows (the reader went back
+  // meanwhile) draws nowhere.
   function toolPanel(title, content) {
     const body = toolBody && TOOLS[drawers.at().tool]?.title() === title ? toolBody : h('div', {});
     body.replaceChildren();
     append(body, content);
-    return { body, close: () => { if (body.isConnected) drawers.close(); } };
+    return { body, close: () => { if (body.isConnected) drawers.close(); }, shown: () => body === toolBody && drawers.at().side === 'right' };
   }
 
   // The tool drawer's list, each entry keyed so a redraw keeps the focus.

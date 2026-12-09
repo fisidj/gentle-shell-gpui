@@ -232,3 +232,45 @@ test('in Spanish the Files tool, its listing, the file and its notes read in Spa
   await p.tap(entry(p, 'Docs'));
   assert.equal(shown(p).hint, 'Esta carpeta está vacía.');
 });
+
+// Everything the tool drawer holds, as markup: what a late read must leave
+// as it is.
+const outline = (el) => (el instanceof FakeElement
+  ? `<${el.tag} ${el.className}${'disabled' in el.attrs ? ' disabled' : ''}>${el.children.map(outline).join('')}</${el.tag}>`
+  : el.textContent);
+
+test('a read that answers after the reader left the panel (Back to the list, another tool, the drawer closed) draws nothing and changes nothing', async () => {
+  // Back to the list while a file is read, then another tool.
+  let answer;
+  const p = await conversation({ browse: folders, file: () => new Promise((resolve) => { answer = resolve; }) });
+  await openFiles(p);
+  await p.tap(entry(p, 'README.md'));
+  await p.back();
+  assert.equal(drawer(p).attrs['aria-label'], 'Tools');
+  const list = outline(drawer(p));
+  answer(BIG);
+  await p.settle();
+  assert.equal(outline(drawer(p)), list);
+  await openFiles(p);
+  await p.tap(entry(p, 'README.md'));
+  await p.back();
+  await p.tap(named(drawer(p), 'Changes'));
+  const changes = outline(drawer(p));
+  answer({ error: 'not a text file' });
+  await p.settle();
+  assert.equal(outline(drawer(p)), changes);
+  assert.deepEqual(p.errors(), []);
+  // The drawer closed while the folder is listed, or while it fails.
+  for (const [how, late] of [['listed', folders('/w')], ['failed', new ServerRefusal(502, 'pc did not answer')]]) {
+    let listed;
+    const q = await conversation({ browse: () => new Promise((resolve) => { listed = resolve; }) });
+    await openFiles(q);
+    await q.tap(drawer(q).find((e) => e.tag === 'button' && e.attrs['aria-label'] === 'Close'));
+    assert.equal(drawer(q).classList.contains('open'), false);
+    const closed = outline(drawer(q));
+    listed(late);
+    await q.settle();
+    assert.equal(outline(drawer(q)), closed, how);
+    assert.deepEqual(q.errors(), []);
+  }
+});

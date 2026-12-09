@@ -1000,6 +1000,27 @@ test('desktopWorkspaces keeps each workspace’s name, folder, an icon the phone
   }
 });
 
+test('desktopWorkspaces leaves out a workspace whose folder or name is empty or blank, so it never takes every session', () => {
+  const read = desktopWorkspaces({ machine: 'this', workspaces: [
+    { name: 'All', root: '', color: 'info' },
+    { name: 'Blank', root: '  \t', color: 'teal' },
+    { name: '', root: '/srv/nameless' },
+    { name: '   ', root: '/srv/blank-name' },
+    { name: 'Site', root: '/srv/site', icon: 'code', color: 'teal' },
+  ] });
+  assert.deepEqual(read, { machine: 'this', workspaces: [{ name: 'Site', root: '/srv/site', icon: 'code', color: 'teal' }] });
+  const machines = [{ id: 'this', name: 'box', os: 'linux', status: 'connected', sessions: [
+    { id: 'a', cwd: '/srv/site/app', state: 'idle' },
+    { id: 'b', cwd: '/home/me/notes', state: 'idle' },
+  ] }];
+  const groups = projectGroups(machines, null, read).map((g) => [g.name, Boolean(g.other), g.sessions.map((x) => x.session.id)]);
+  assert.deepEqual(groups, [['Site', false, ['a']], ['', true, ['b']]]);
+  // Only workspaces like those: by folder, as with none.
+  const blank = desktopWorkspaces({ machine: 'this', workspaces: [{ name: 'All', root: '' }, { name: ' ', root: ' ' }] });
+  assert.deepEqual(blank, { machine: 'this', workspaces: [] });
+  assert.deepEqual(projectGroups(machines, null, blank).map((g) => g.name), projectGroups(machines, null).map((g) => g.name));
+});
+
 test('projectGroups with the desktop’s workspaces groups that machine’s sessions under them in their order, the rest after them, other machines by folder', () => {
   const machines = [
     { id: 'mac', name: 'mac', os: 'macos', status: 'connected', sessions: [{ id: 'e', title: 'Labels', cwd: '/Users/me/site', state: 'idle' }] },

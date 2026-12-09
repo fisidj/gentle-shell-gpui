@@ -4,7 +4,7 @@
 // (harness.mjs): `node --test crates/server/web/tests/*.mjs`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { page, MODELS, ServerRefusal } from './harness.mjs';
+import { page, MODELS, ServerRefusal, FakeElement } from './harness.mjs';
 
 const INHERITED = { kind: 'inherited', profile: null, origin: null };
 const MINUTES_AGO = (n) => Math.floor(Date.now() / 1000) - n * 60;
@@ -202,4 +202,46 @@ test('in Spanish the Git tool, its views, marks and notes read in Spanish', asyn
   await p.tap(named(drawer(p), 'Commits recientes'));
   assert.deepEqual(shown(p).rows[0], ['Add the Git panel', '', 'a1b2c3d · Ann Lee · 5 min']);
   assert.equal(shown(p).note, 'Solo se muestran los 2 commits más recientes.');
+});
+
+// Everything the tool drawer holds, as markup: what a late read must leave
+// as it is.
+const outline = (el) => (el instanceof FakeElement
+  ? `<${el.tag} ${el.className}${'disabled' in el.attrs ? ' disabled' : ''}>${el.children.map(outline).join('')}</${el.tag}>`
+  : el.textContent);
+
+test('a read that answers after the reader left the panel (Back to the list, another tool, the drawer closed) draws nothing and changes nothing', async () => {
+  // Back to the list while the log is read, then another tool.
+  let answer;
+  const p = await conversation({ git: (view) => (view === 'log' ? new Promise((resolve) => { answer = resolve; }) : BRANCHES) });
+  await openGit(p);
+  await p.tap(named(drawer(p), 'Recent commits'));
+  await p.back();
+  assert.equal(drawer(p).attrs['aria-label'], 'Tools');
+  const list = outline(drawer(p));
+  answer(LOG);
+  await p.settle();
+  assert.equal(outline(drawer(p)), list);
+  await openGit(p);
+  await p.tap(named(drawer(p), 'Recent commits'));
+  await p.back();
+  await p.tap(named(drawer(p), 'Changes'));
+  const changes = outline(drawer(p));
+  answer(new ServerRefusal(502, 'pc did not answer'));
+  await p.settle();
+  assert.equal(outline(drawer(p)), changes);
+  assert.deepEqual(p.errors(), []);
+  // The drawer closed while the branches are read, or while they fail.
+  for (const [how, late] of [['read', BRANCHES], ['failed', new ServerRefusal(502, 'pc did not answer')]]) {
+    let read;
+    const q = await conversation({ git: () => new Promise((resolve) => { read = resolve; }) });
+    await openGit(q);
+    await q.tap(drawer(q).find((e) => e.tag === 'button' && e.attrs['aria-label'] === 'Close'));
+    assert.equal(drawer(q).classList.contains('open'), false);
+    const closed = outline(drawer(q));
+    read(late);
+    await q.settle();
+    assert.equal(outline(drawer(q)), closed, how);
+    assert.deepEqual(q.errors(), []);
+  }
 });
