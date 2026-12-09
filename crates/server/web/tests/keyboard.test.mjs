@@ -145,6 +145,29 @@ test('a rotation forgets the tallest layout of the other width', () => {
   assert.deepEqual(h.vars, { '--app-top': '50px', '--app-height': '350px' });
 });
 
+test('a layout read short while it still changes is looked at again as it settles, so the shell is not left a header tall', () => {
+  // On its side with the keyboard up the layout is 150 tall; turned upright,
+  // the window's resize can come while the layout still reads that, and the
+  // portrait height (keyboard still up) arrives with no event of its own.
+  const h = harness();
+  Object.assign(h.root, { clientWidth: 844, clientHeight: 150 });
+  Object.assign(h.viewport, { offsetTop: 0, height: 150 });
+  h.resize();
+  h.focus('TEXTAREA');
+  h.run(300);
+  h.run(600);
+  h.run(1000);
+  h.clock.now += 5000;
+  h.root.clientWidth = 390;
+  h.resize();
+  assert.deepEqual(h.vars, { '--app-top': '0px', '--app-height': '150px' });
+  Object.assign(h.root, { clientHeight: 470 });
+  Object.assign(h.viewport, { offsetTop: 0, height: 470 });
+  assert.deepEqual([300, 600, 1000].map(h.waits), [1, 1, 1]);
+  h.run(300);
+  assert.deepEqual(h.vars, { '--app-top': '0px', '--app-height': '470px' });
+});
+
 test('the keyboard handling starts with the app', () => {
   assert.match(js, /function boot\(\) \{\r?\n\s*fitViewport\(\);/);
 });

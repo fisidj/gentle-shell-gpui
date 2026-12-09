@@ -618,12 +618,6 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 /* The composer's images and bar */
 .round.attach { color: var(--muted) }
 .round.attach:hover:not(:disabled) { color: var(--fg); background: var(--hover) }
-/* The earlier prompts' chevrons, beside attach while they show; the chips
-   yield the room. */
-.recall { flex: none; display: flex }
-.round.step { color: var(--muted) }
-.round.step:hover:not(:disabled) { color: var(--fg); background: var(--hover) }
-.round.step:disabled { opacity: .4 }
 /* Over the transcript's foot, taking no room: back to the latest message
    (at the right) and what a copy says (in the middle). */
 .jumpwrap { flex: none; position: relative; height: 0; z-index: 3 }

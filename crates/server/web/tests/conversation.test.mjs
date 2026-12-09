@@ -1790,12 +1790,16 @@ test('Edit and resend on the reader’s own message puts its text and images bac
   assert.deepEqual(p.commands[0].command, { type: 'prompt', message: 'Fix the bug\nand the test', images: [shot] });
 });
 
-test('the composer steps through the reader’s earlier prompts here, newest first, by its chevrons, a swipe or the arrow keys; typing leaves the history', async () => {
-  // No earlier prompt: no chevrons.
+test('the composer steps through the reader’s earlier prompts here, newest first, by a swipe or the arrow keys, with no buttons of its own; typing leaves the history', async () => {
+  // No earlier prompt: a swipe brings nothing.
   const empty = page({ model: MODELS.mythos, binding: INHERITED });
   empty.snapshot({ state: { model: MODELS.opus }, messages: [] });
   await empty.settle();
-  assert.equal(empty.screen.find((e) => e.className === 'recall').hidden, true);
+  const emptyForm = empty.screen.find((e) => e.tag === 'form' && e.className === 'composer');
+  fire(emptyForm, 'touchstart', { target: empty.field(), touches: [{ clientX: 100, clientY: 600 }] });
+  fire(emptyForm, 'touchend', { target: empty.field(), changedTouches: [{ clientX: 104, clientY: 520 }] });
+  await empty.settle();
+  assert.equal(empty.field().value, '');
 
   const p = page({ model: MODELS.mythos, binding: INHERITED });
   p.snapshot({ state: { model: MODELS.opus }, messages: [
@@ -1803,9 +1807,8 @@ test('the composer steps through the reader’s earlier prompts here, newest fir
     { role: 'user', content: 'second' }, { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
   ] });
   await p.settle();
-  const recall = () => p.screen.find((e) => e.className === 'recall');
-  const chevron = (label) => recall().find((e) => e.attrs['aria-label'] === label);
-  const state = () => [p.field().value, recall().hidden, chevron('Earlier prompt').disabled, chevron('Later prompt').disabled];
+  // The composer's row: attach, the chips and Send; no chevrons.
+  assert.deepEqual(p.screen.find((e) => e.className === 'ctrls').children.map((e) => e.className), ['round attach', 'cbar', 'round send']);
   const typing = async (text) => { p.type(text); fire(p.field(), 'input', { target: p.field() }); await p.settle(); };
   const key = async (name, at) => { p.field().selectionStart = p.field().selectionEnd = at ?? p.field().value.length; fire(p.field(), 'keydown', { key: name }); await p.settle(); };
   const form = p.screen.find((e) => e.tag === 'form' && e.className === 'composer');
@@ -1814,33 +1817,34 @@ test('the composer steps through the reader’s earlier prompts here, newest fir
     fire(form, 'touchend', { target: p.field(), changedTouches: [{ clientX: 104, clientY: 600 + dy }] });
     await p.settle();
   };
-  const trace = [['empty', state()]];
-  await p.tap(chevron('Earlier prompt'));
-  trace.push(['up', state()]);
-  await p.tap(chevron('Earlier prompt'));
-  trace.push(['up', state()]);
-  await p.tap(chevron('Later prompt'));
-  trace.push(['down', state()]);
-  await p.tap(chevron('Later prompt'));
-  trace.push(['down', state()]);
-  assert.deepEqual(trace, [
-    ['empty', ['', false, false, true]],
-    ['up', ['second', false, false, false]],
-    ['up', ['first', false, true, false]],
-    ['down', ['second', false, false, false]],
-    ['down', ['', false, false, true]],
-  ]);
+  const trace = [['empty', p.field().value]];
+  await swipe(-80);
+  trace.push(['up', p.field().value]);
+  await swipe(-80);
+  trace.push(['up', p.field().value]);
+  await swipe(-80);
+  trace.push(['up, none older', p.field().value]);
+  await swipe(80);
+  trace.push(['down', p.field().value]);
+  await swipe(80);
+  trace.push(['down', p.field().value]);
+  await swipe(80);
+  trace.push(['down, none newer', p.field().value]);
+  assert.deepEqual(trace, [['empty', ''], ['up', 'second'], ['up', 'first'], ['up, none older', 'first'], ['down', 'second'], ['down', ''], ['down, none newer', '']]);
+  // A short or sideways move is no swipe.
+  await swipe(-20);
+  assert.equal(p.field().value, '');
   // Typing over a recalled prompt leaves the history with what was typed;
-  // the arrow keys then move in the text as before.
-  await p.tap(chevron('Earlier prompt'));
+  // the arrow keys and a swipe then leave it alone.
+  await swipe(-80);
   await typing('second, again');
-  assert.deepEqual(state().slice(0, 2), ['second, again', true]);
   await key('ArrowUp', 0);
   assert.equal(p.field().value, 'second, again');
-  // An empty field shows them again; the arrow keys on the first and last
-  // line step too, but not with Shift (selecting).
+  await swipe(-80);
+  assert.equal(p.field().value, 'second, again');
+  // An empty field steps again; the arrow keys on the first and last line
+  // step too, but not with Shift (selecting).
   await typing('');
-  assert.equal(recall().hidden, false);
   await key('ArrowUp', 0);
   await key('ArrowUp', 0);
   assert.equal(p.field().value, 'first');
@@ -1851,16 +1855,11 @@ test('the composer steps through the reader’s earlier prompts here, newest fir
   assert.equal(p.field().value, 'second');
   await key('ArrowDown');
   assert.equal(p.field().value, '');
-  // A swipe up on the composer goes back, a swipe down forward.
-  await swipe(-80);
-  assert.equal(p.field().value, 'second');
-  await swipe(-80);
-  await swipe(80);
-  assert.equal(p.field().value, 'second');
   // A recalled prompt sends as typed, and the field is empty again.
+  await swipe(-80);
   await p.send();
   assert.deepEqual(p.commands[0].command, { type: 'prompt', message: 'second' });
-  assert.deepEqual(state().slice(0, 2), ['', false]);
+  assert.equal(p.field().value, '');
 });
 
 test('scrolled away from the end, a round button brings back the latest message and the transcript follows the end again', async () => {

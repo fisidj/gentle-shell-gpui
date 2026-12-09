@@ -2366,11 +2366,6 @@ function conversation(machineId, sessionId) {
     e.target.value = '';
   } });
   const attachButton = h('button', { class: 'round attach', type: 'button', 'aria-label': t('conv.attach'), onclick: () => picker.click() }, icon('clip'));
-  // The reader's earlier prompts here, newest first: the chevrons show while
-  // the field is empty or holds one of them.
-  const olderButton = h('button', { class: 'round step', type: 'button', 'aria-label': t('conv.recall_older'), onclick: () => recall(1) }, icon('chevu'));
-  const newerButton = h('button', { class: 'round step', type: 'button', 'aria-label': t('conv.recall_newer'), onclick: () => recall(-1) }, icon('chevd'));
-  const recallBar = h('span', { class: 'recall', hidden: true }, olderButton, newerButton);
   const thumbs = h('ul', { class: 'thumbs', 'aria-label': t('conv.images') });
   const chips = h('div', { class: 'cbar', role: 'toolbar', 'aria-label': t('conv.session') });
   // A chip's or the task pill's tool, opened in the tool drawer.
@@ -2384,9 +2379,10 @@ function conversation(machineId, sessionId) {
     e.preventDefault();
     send();
   } }, thumbs, h('label', { class: 'sr', for: 'composer' }, t('conv.message_label')), input,
-  h('div', { class: 'ctrls' }, attachButton, recallBar, chips, sendButton), sendError, picker);
+  h('div', { class: 'ctrls' }, attachButton, chips, sendButton), sendError, picker);
   // A swipe up on the composer recalls an earlier prompt, down a later one,
-  // while the chevrons show and the field has nothing of its own to scroll.
+  // while the field is empty or holds one of them and has nothing of its own
+  // to scroll.
   let swipeFrom = null;
   form.addEventListener('touchstart', (e) => {
     const at = e.touches?.[0];
@@ -2396,7 +2392,7 @@ function conversation(machineId, sessionId) {
     const at = e.changedTouches?.[0];
     const from = swipeFrom;
     swipeFrom = null;
-    if (!from || !at || recallBar.hidden || input.scrollHeight > input.clientHeight + 1) return;
+    if (!from || !at || !canRecall() || input.scrollHeight > input.clientHeight + 1) return;
     const dx = at.clientX - from.x;
     const dy = at.clientY - from.y;
     if (Math.abs(dy) >= SWIPE_TRAVEL && Math.abs(dy) > 2 * Math.abs(dx)) recall(dy < 0 ? 1 : -1);
@@ -2510,16 +2506,28 @@ function conversation(machineId, sessionId) {
   const resized = new ResizeObserver(follow);
   resized.observe(tx);
 
+  // The field as tall as its text (the CSS caps it). Text that only grew
+  // grows it, when it needs more: folding it to one line to measure would
+  // shift the transcript above on every key. Text taken out measures it
+  // anew, and the transcript keeps the place it had meanwhile.
+  let fitted = 0; // the length of the text the field was last fitted to
   function grow() {
+    const shorter = input.value.length < fitted;
+    fitted = input.value.length;
+    if (!shorter) {
+      if (input.scrollHeight > (parseFloat(input.style.height) || 0)) input.style.height = `${input.scrollHeight}px`;
+      return;
+    }
+    const top = tx.scrollTop;
     input.style.height = 'auto';
     input.style.height = `${input.scrollHeight}px`;
+    if (tx.scrollTop !== top) tx.scrollTop = top;
   }
 
   // Typing leaves the earlier prompts: what is in the field is the reader's.
   function typed() {
     recalled = -1;
     grow();
-    drawRecall();
   }
 
   // The prompt history: the reader's earlier prompts in this conversation,
@@ -2537,13 +2545,7 @@ function conversation(machineId, sessionId) {
     input.value = at < 0 ? '' : prompts[at];
     grow();
     input.setSelectionRange?.(input.value.length, input.value.length);
-    drawRecall();
     return true;
-  }
-  function drawRecall() {
-    recallBar.hidden = !canRecall();
-    olderButton.disabled = recalled >= earlierPrompts().length - 1;
-    newerButton.disabled = recalled < 0;
   }
 
   // -- model
@@ -2679,7 +2681,6 @@ function conversation(machineId, sessionId) {
     attachButton.disabled = blocked;
     input.placeholder = working ? t('conv.placeholder_steer') : t('conv.placeholder');
     sendButton.setAttribute('aria-label', working ? t('conv.send_steer') : t('conv.send'));
-    drawRecall();
     follow();
     drawJump();
   }
@@ -4890,8 +4891,13 @@ function fitViewport() {
   };
   viewport.addEventListener('resize', fit);
   viewport.addEventListener('scroll', fit);
-  // The layout can settle after the visible area's last event.
-  window.addEventListener('resize', fit);
+  // The layout can settle after the visible area's last event, and after
+  // its own: a resize can read a layout still changing (turned upright, the
+  // height it had on its side), so a few more looks as it settles.
+  window.addEventListener('resize', () => {
+    fit();
+    for (const wait of SETTLE) setTimeout(fit, wait);
+  });
   // Each field starts over. The keyboard can settle with no event at all, so
   // a few more looks while it opens.
   document.addEventListener('focusin', () => {
