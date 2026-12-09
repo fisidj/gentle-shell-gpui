@@ -405,8 +405,8 @@ impl Workspace {
             &view,
             window,
             |this, view, event: &ExplorerEvent, window, cx| {
-                if let ExplorerEvent::ToggleFavourite(folder) = event {
-                    this.toggle_favourite(folder, view, window, cx);
+                if let ExplorerEvent::ToggleFavourite(folder, starred) = event {
+                    this.toggle_favourite(folder, *starred, view, window, cx);
                     return;
                 }
                 this.close_overlay(window, cx);
@@ -424,23 +424,26 @@ impl Workspace {
                         this.open_tab(PaneKind::Terminal, folder.clone(), None, None, window, cx);
                     }
                     ExplorerEvent::OpenFile(path) => this.open_file(path.clone(), window, cx),
-                    ExplorerEvent::ToggleFavourite(_) | ExplorerEvent::Close => {}
+                    ExplorerEvent::ToggleFavourite(..) | ExplorerEvent::Close => {}
                 }
             },
         );
         self.show_overlay(Overlay::Explorer(view), subscription, window, cx);
     }
 
-    /// The explorer's star on `folder`: it joins or leaves Favourites, which
-    /// is saved, and the explorer and Places show the new list.
+    /// The explorer's star on `folder`: it joins (`starred`) or leaves
+    /// Favourites, as the star showed it, which is saved, and the explorer
+    /// and Places show the new list. A list read again that already is as
+    /// asked is not changed.
     fn toggle_favourite(
         &mut self,
         folder: &Path,
+        starred: bool,
         view: &Entity<ExplorerView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use gentle_core::favourite_folders::{MAX, Toggled, toggle};
+        use gentle_core::favourite_folders::{MAX, Toggled, star};
         // The phone may have starred one since the last read: start from the
         // file, so this save doesn't drop it.
         if let Some(saved) = workspaces::favourites::reload() {
@@ -448,16 +451,21 @@ impl Workspace {
         }
         let favourites = &mut self.places.favourites;
         let path = folder.to_string_lossy();
-        if toggle(favourites, &path, workspaces::IGNORE_CASE) == Toggled::Full {
-            let full =
-                language::text(cx, "explorer.favourites_full").replace("{}", &MAX.to_string());
-            window.push_notification(Notification::warning(full), cx);
-            return;
-        }
-        if let Err(error) = workspaces::favourites::save(favourites) {
-            let why = language::text(cx, "explorer.favourites_not_saved")
-                .replace("{}", &error.to_string());
-            window.push_notification(Notification::warning(why), cx);
+        match star(favourites, &path, starred, workspaces::IGNORE_CASE) {
+            Some(Toggled::Full) => {
+                let full =
+                    language::text(cx, "explorer.favourites_full").replace("{}", &MAX.to_string());
+                window.push_notification(Notification::warning(full), cx);
+                return;
+            }
+            Some(Toggled::Added | Toggled::Removed) => {
+                if let Err(error) = workspaces::favourites::save(favourites) {
+                    let why = language::text(cx, "explorer.favourites_not_saved")
+                        .replace("{}", &error.to_string());
+                    window.push_notification(Notification::warning(why), cx);
+                }
+            }
+            None => {}
         }
         let favourites = favourites.clone();
         view.update(cx, |view, cx| view.set_favourites(favourites, cx));

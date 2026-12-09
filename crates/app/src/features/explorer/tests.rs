@@ -518,9 +518,11 @@ fn the_tree_switch_keeps_open_here_in_the_panel_at_any_zoom(cx: &mut TestAppCont
     }
 }
 
-/// The star asks the workspace (which keeps Favourites) to star the folder
-/// shown, and shows it filled once the list handed back holds that folder,
-/// however it is spelled; it sits before Open here at any zoom.
+/// The star asks the workspace (which keeps Favourites) for the state it
+/// shows the opposite of (star when it shows unstarred, unstar when it
+/// shows starred), for the folder shown, and shows it filled once the list
+/// handed back holds that folder, however it is spelled; it sits before
+/// Open here at any zoom.
 #[gpui_kit::test]
 fn the_star_asks_for_the_folder_shown_and_follows_the_list(cx: &mut TestAppContext) {
     let root = temp("star");
@@ -529,20 +531,26 @@ fn the_star_asks_for_the_folder_shown_and_follows_the_list(cx: &mut TestAppConte
     let seen = asked.clone();
     let _subscription = cx.update(|_, cx| {
         cx.subscribe(&view, move |_, event: &ExplorerEvent, _| {
-            if let ExplorerEvent::ToggleFavourite(folder) = event {
-                seen.borrow_mut().push(folder.clone());
+            if let ExplorerEvent::ToggleFavourite(folder, starred) = event {
+                seen.borrow_mut().push((folder.clone(), *starred));
             }
         })
     });
     assert!(!view.read_with(cx, |this, _| this.starred()));
 
     view.update(cx, |this, cx| this.toggle_favourite(cx));
-    assert_eq!(*asked.borrow(), std::slice::from_ref(&root.0));
+    assert_eq!(*asked.borrow(), [(root.0.clone(), true)]);
     // Asking changes nothing by itself: the list comes back from the workspace.
     assert!(!view.read_with(cx, |this, _| this.starred()));
     let spelled = format!("{}{}", root.0.display(), std::path::MAIN_SEPARATOR);
     view.update(cx, |this, cx| this.set_favourites(vec![spelled], cx));
     assert!(view.read_with(cx, |this, _| this.starred()));
+    // Shown starred, the star asks to unstar it.
+    view.update(cx, |this, cx| this.toggle_favourite(cx));
+    assert_eq!(
+        *asked.borrow(),
+        [(root.0.clone(), true), (root.0.clone(), false)]
+    );
     view.update(cx, |this, cx| this.set_favourites(Vec::new(), cx));
     assert!(!view.read_with(cx, |this, _| this.starred()));
 

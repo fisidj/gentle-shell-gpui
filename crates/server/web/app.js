@@ -3720,23 +3720,26 @@ function machinesScreen() {
     const unmerged = [];
     for (const path of phone.favourites) {
       if (state.favourites.folders.some((f) => samePlace(f, path))) continue;
-      if (!(await starOnComputer(machine, path, true))) unmerged.push(path);
+      // One the computer refuses for good (400, 409) leaves the phone, said
+      // once; one it couldn't take now (5xx, no answer) stays for next time.
+      const failure = await starOnComputer(machine, path, true);
+      if (failure && failure.status !== 400 && failure.status !== 409) unmerged.push(path);
     }
     const next = { ...phone, favourites: unmerged };
     if (kept.machine === machine) kept.memory = next;
     saveFolders(machine, next);
   }
 
-  // Star or unstar `path` on the host computer; whether it took it. One
-  // that fails keeps the list shown and says why.
+  // Star or unstar `path` on the host computer; none when it took it, else
+  // the error. One that fails keeps the list shown and says why.
   async function starOnComputer(machine, path, starred) {
     try {
       const read = computerFavourites(await request('api/favourites', { machine, folder: path, starred }));
       if (read) state.favourites = read;
-      return true;
+      return null;
     } catch (error) {
       favouritesError = t('open.favourite_failed', { error: error.message });
-      return false;
+      return error;
     }
   }
 

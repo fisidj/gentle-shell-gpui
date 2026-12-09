@@ -58,8 +58,9 @@ pub fn read(file: &Path) -> Result<Vec<String>, String> {
 /// the status and why not, the file untouched. `folder` must be an absolute
 /// path of at most [`PATH_LIMIT`] bytes with no control characters; one to
 /// star must be a folder on this machine, never a network or device path
-/// (`\\…`, `//…`), which isn't looked at. Starring a starred folder, or
-/// unstarring one that isn't, changes nothing.
+/// ([`network_or_device`]), which is refused before anything is looked at.
+/// Starring a starred folder, or unstarring one that isn't, changes
+/// nothing.
 pub fn star(file: &Path, folder: &str, starred: bool) -> Result<Vec<String>, (u16, String)> {
     let invalid = |why: &str| Err((400, why.to_string()));
     if folder.is_empty() || folder.len() > PATH_LIMIT {
@@ -71,23 +72,24 @@ pub fn star(file: &Path, folder: &str, starred: bool) -> Result<Vec<String>, (u1
     if !Path::new(folder).is_absolute() {
         return invalid("folder must be an absolute path");
     }
+    if starred && network_or_device(folder) {
+        return invalid("a network or device path can't be starred");
+    }
+    // Looked at before the lock: a slow disk holds up no other change.
+    let is_folder = starred && Path::new(folder).is_dir();
     let _changing = CHANGING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut folders = read(file).map_err(|why| (409, why))?;
-    if favourite_folders::contains(&folders, folder, IGNORE_CASE) == starred {
-        return Ok(folders);
-    }
-    if starred {
-        if folder.starts_with("\\\\") || folder.starts_with("//") {
-            return invalid("a network or device path can't be starred");
-        }
-        if !Path::new(folder).is_dir() {
+    match favourite_folders::star(&mut folders, folder, starred, IGNORE_CASE) {
+        None => return Ok(folders),
+        Some(_) if starred && !is_folder => {
             return invalid("folder is not a folder on this computer");
         }
-    }
-    if favourite_folders::toggle(&mut folders, folder, IGNORE_CASE) == Toggled::Full {
-        return Err((409, format!("Favourites already holds {MAX} folders")));
+        Some(Toggled::Full) => {
+            return Err((409, format!("Favourites already holds {MAX} folders")));
+        }
+        Some(Toggled::Added | Toggled::Removed) => {}
     }
     // The app replaces it through `favourite-folders.json.tmp`.
     let temporary = file.with_extension("json.server.tmp");
@@ -98,4 +100,64 @@ pub fn star(file: &Path, folder: &str, starred: bool) -> Result<Vec<String>, (u1
         .and_then(|()| crate::saved::replace(file, &temporary, &text))
         .map_err(|error| (500, format!("the favourites were not saved: {error:#}")))?;
     Ok(folders)
+}
+
+/// Whether `folder` names a network share or a device rather than a folder
+/// of this computer's disks, by its text alone: two separators first (`//`;
+/// on Windows `\\` too, in any mix of `\` and `/`), or on Windows any
+/// prefix but a drive letter (UNC, `\\?\…`, `\\.\…`). Probing one could
+/// reach the network (an SMB contact) or a device.
+fn network_or_device(folder: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let separator = |c| c == '\\' || c == '/';
+        let mut first = folder.chars();
+        if first.next().is_some_and(separator) && first.next().is_some_and(separator) {
+            return true;
+        }
+        // Only a drive letter is a folder of this computer's disks.
+        !matches!(
+            Path::new(folder).components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
+        )
+    }
+    #[cfg(not(windows))]
+    folder.starts_with("//")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::network_or_device;
+
+    /// B1: a network or device path is known by its text alone, whatever
+    /// its separators, so nothing is asked of the network to refuse it.
+    #[test]
+    fn a_network_or_device_path_is_known_whatever_its_separators() {
+        assert!(network_or_device("//server/share"));
+        #[cfg(not(windows))]
+        assert!(!network_or_device("/home/me"));
+        #[cfg(windows)]
+        {
+            for path in [
+                r"\\server\share",
+                r"\/?/C:/Windows",
+                r"/\?\C:\Windows",
+                r"\/./C:/Windows",
+                r"/\.\C:\Windows",
+                r"\/?/GLOBALROOT/SystemRoot",
+                r"/\nohost\share",
+                r"\/nohost/share",
+                r"\\?\C:\Windows",
+                r"\\?\UNC\server\share",
+                r"\\.\COM1",
+                r"\\?\GLOBALROOT\SystemRoot",
+            ] {
+                assert!(network_or_device(path), "{path}");
+            }
+            for path in [r"C:\Windows", "C:/Windows", r"d:\work\site"] {
+                assert!(!network_or_device(path), "{path}");
+            }
+        }
+    }
 }

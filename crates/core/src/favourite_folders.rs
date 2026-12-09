@@ -86,6 +86,18 @@ pub fn toggle(folders: &mut Vec<String>, path: &str, ignore_case: bool) -> Toggl
     }
 }
 
+/// Star (`starred`) or unstar `path`, as the star asked for it: what
+/// [`toggle`] did, or `None` when the list already was as asked (starring a
+/// starred folder, or unstarring one that isn't there, changes nothing).
+pub fn star(
+    folders: &mut Vec<String>,
+    path: &str,
+    starred: bool,
+    ignore_case: bool,
+) -> Option<Toggled> {
+    (contains(folders, path, ignore_case) != starred).then(|| toggle(folders, path, ignore_case))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +178,29 @@ mod tests {
         assert_eq!(toggle(&mut unix, "/home/me/app/", false), Toggled::Removed);
         assert_eq!(toggle(&mut unix, "/home/me/App", false), Toggled::Added);
         assert_eq!(unix, list(&["/home/me/App"]));
+    }
+
+    /// A star asks for a state, not a flip: a list read again since it was
+    /// shown already as asked stays as it is.
+    #[test]
+    fn starring_applies_the_state_asked_for() {
+        let mut folders = list(&["/a"]);
+        assert_eq!(star(&mut folders, "/a/", true, false), None);
+        assert_eq!(star(&mut folders, "/b", false, false), None);
+        assert_eq!(folders, list(&["/a"]));
+        assert_eq!(star(&mut folders, "/b", true, false), Some(Toggled::Added));
+        assert_eq!(
+            star(&mut folders, "/a/", false, false),
+            Some(Toggled::Removed)
+        );
+        assert_eq!(folders, list(&["/b"]));
+        let mut full: Vec<String> = (0..MAX).map(|i| format!("/f{i}")).collect();
+        assert_eq!(
+            star(&mut full, "/one-more", true, false),
+            Some(Toggled::Full)
+        );
+        assert_eq!(star(&mut full, "/f0", true, false), None);
+        assert_eq!(full.len(), MAX);
     }
 
     #[test]

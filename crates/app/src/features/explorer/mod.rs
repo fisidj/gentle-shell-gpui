@@ -45,9 +45,10 @@ pub enum ExplorerEvent {
     /// Open a terminal tab in this folder's workspace.
     OpenTerminal(PathBuf),
     OpenFile(PathBuf),
-    /// Star or unstar this folder: the workspace keeps Favourites and
-    /// hands the list back ([`ExplorerView::set_favourites`]).
-    ToggleFavourite(PathBuf),
+    /// Star (`true`) or unstar this folder, as the star asked from what it
+    /// showed: the workspace keeps Favourites and hands the list back
+    /// ([`ExplorerView::set_favourites`]).
+    ToggleFavourite(PathBuf, bool),
     Close,
 }
 
@@ -225,7 +226,10 @@ impl ExplorerView {
     /// The star: this computer's folders only, once one is shown.
     fn toggle_favourite(&mut self, cx: &mut Context<Self>) {
         if self.remote.is_none() && !self.dir.as_os_str().is_empty() {
-            cx.emit(ExplorerEvent::ToggleFavourite(self.dir.clone()));
+            cx.emit(ExplorerEvent::ToggleFavourite(
+                self.dir.clone(),
+                !self.starred(),
+            ));
         }
     }
 

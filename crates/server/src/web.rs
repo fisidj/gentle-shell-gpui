@@ -1965,6 +1965,43 @@ mod tests {
         assert_eq!(s.beside(), ["favourite-folders.json"]);
     }
 
+    /// B1: a network or device path is refused whatever its separators,
+    /// before anything is looked at (no SMB contact, no device opened), and
+    /// the file stays as it was.
+    #[cfg(windows)]
+    #[test]
+    fn a_network_or_device_path_in_any_separators_is_never_starred() {
+        let s = Starring::new("device");
+        let a = s.folder("a");
+        std::fs::write(
+            s.file(),
+            gentle_core::favourite_folders::serialize(std::slice::from_ref(&a)),
+        )
+        .unwrap();
+        let before = s.saved();
+        for folder in [
+            r"\/?/C:/Windows",
+            r"/\?\C:\Windows",
+            r"\/./C:/Windows",
+            r"/\.\C:\Windows",
+            r"\/?/GLOBALROOT/SystemRoot",
+            r"/\nohost\share",
+            r"\/nohost/share",
+        ] {
+            let (status, answer) = s.star(folder, true);
+            assert_eq!(status, 400, "{folder}: {answer}");
+            assert_eq!(
+                answer,
+                json!({"error": "a network or device path can't be starred"}),
+                "{folder}"
+            );
+            assert_eq!(s.saved(), before, "{folder}");
+        }
+        // A drive's folder, either separator, still stars.
+        let spelled = s.folder("b").replace('\\', "/");
+        assert_eq!(s.star(&spelled, true).0, 200);
+    }
+
     /// A file the desktop wrote that this server can't read is never
     /// replaced: reading and starring say why and leave it as it is.
     #[test]

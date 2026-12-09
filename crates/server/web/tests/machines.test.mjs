@@ -36,7 +36,9 @@ function memory(items = {}) {
 // texts are in `language`, English unless set. `computer` is the host's
 // Favourites (`api/favourites`): `{ machine, folders }`, changed by each
 // star it takes, with `readFails` or `writeFails` the error it answers
-// instead (409 and 500); none: a host without them (404).
+// instead (409 and 500), and `refuses` the folders it refuses to star, each
+// with `[status, error]`, or `'network'` for a star that never arrives;
+// none: a host without them (404).
 async function machines({ tree = WINDOWS, home = 'C:/Users/x', roots = ['C:/', 'D:/'], sessions = [], storage, missing = [], language, computer } = {}) {
   const p = page({ language });
   await p.settle();
@@ -66,6 +68,9 @@ async function machines({ tree = WINDOWS, home = 'C:/Users/x', roots = ['C:/', '
       }
       const body = JSON.parse(init.body);
       stars.push(body);
+      const refused = computer.refuses?.[body.folder];
+      if (refused === 'network') throw new TypeError('Failed to fetch');
+      if (refused) return reply(refused[0], { error: refused[1] });
       if (computer.writeFails) return reply(500, { error: computer.writeFails });
       const has = computer.folders.some((f) => f.toLowerCase() === body.folder.toLowerCase());
       if (body.starred && !has) computer.folders.push(body.folder);
@@ -398,6 +403,30 @@ test('a read or a star the computer fails keeps the Favourites shown and says wh
   assert.deepEqual(rows(fresh, 'Favourites'), ['work · D:/work']);
   assert.deepEqual(errors(fresh), ["Couldn't read the computer's favourites: this computer's favourites do not read, so they are left as they are: not a favourites file"]);
 });
+
+// B2: a favourite the computer refuses for good (400, 409) leaves the phone,
+// said once; one it couldn't take now (5xx, no answer) stays to join later.
+for (const [status, why] of [[400, 'folder is not a folder on this computer'], [409, 'Favourites already holds 50 folders']]) {
+  test(`a phone favourite the computer refuses with ${status} leaves the phone and is not sent again`, async () => {
+    const opened = [{ path: 'D:/work', at: 5 }];
+    const storage = memory({ [KEY]: JSON.stringify({ v: 1, favourites: ['D:/gone', 'D:/later', 'C:/Users/x/proj'], opened }) });
+    const computer = { machine: 'm', folders: ['C:/Users/x/docs'], refuses: { 'D:/gone': [status, why], 'D:/later': 'network' } };
+    const p = await machines({ storage, computer });
+    assert.deepEqual(p.stars.map((s) => s.folder), ['D:/gone', 'D:/later', 'C:/Users/x/proj']);
+    assert.deepEqual(rows(p, 'Favourites'), ['docs · C:/Users/x/docs', 'proj · C:/Users/x/proj']);
+    assert.deepEqual(JSON.parse(storage.items[KEY]), { v: 1, favourites: ['D:/later'], opened });
+    assert.equal(errors(p).length, 1);
+    // Opened again: the refused one is not sent, and nothing is said of it.
+    delete computer.refuses['D:/later'];
+    const again = await machines({ storage, computer });
+    assert.deepEqual(again.stars, [{ machine: 'm', folder: 'D:/later', starred: true }]);
+    assert.deepEqual(JSON.parse(storage.items[KEY]).favourites, []);
+    assert.deepEqual(errors(again), []);
+    const last = await machines({ storage, computer });
+    assert.deepEqual(last.stars, []);
+    assert.deepEqual(errors(last), []);
+  });
+}
 
 test('another machine’s favourites stay on the phone', async () => {
   const storage = memory({ [KEY]: JSON.stringify({ v: 1, favourites: ['D:/work'], opened: [] }) });
