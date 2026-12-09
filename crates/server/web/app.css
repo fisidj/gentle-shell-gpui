@@ -352,6 +352,7 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .diff .gap { color: var(--muted) }
 .worked { font: var(--meta-size) var(--mono); color: var(--muted) }
 .tx > .line, .tx > .worked { padding: 0 var(--inset) }
+.tx > .earlier { align-self: center }
 /* A thought: the desktop's compact thinking row, its badge green once done. */
 .said { display: grid; gap: var(--inset); min-width: 0 }
 .think { display: flex; align-items: center; gap: var(--gap); min-height: 2rem; padding: 0 var(--inset); font: italic var(--row-title)/1.4 var(--ui); color: var(--muted) }

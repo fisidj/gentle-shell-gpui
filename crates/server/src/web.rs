@@ -9,8 +9,10 @@
 //!   `/icon.svg`: the client, built into the server (`crates/server/web`).
 //! - `GET /api/events`: Server-Sent Events, `machines` with every machine
 //!   of the hub (`hub.rs`) on connect and on every change.
-//! - `GET /api/session?machine=<id>&session=<id>`: Server-Sent Events,
-//!   `snapshot` `{messages,state,questions}`, then `record` per Pi record,
+//! - `GET /api/session?machine=<id>&session=<id>[&full=1]`: Server-Sent
+//!   Events, `snapshot` `{messages,state,questions,earlier}` (its latest
+//!   turns, lightened, unless `full=1`: [`first_snapshot`]), then `record`
+//!   per Pi record,
 //!   `resolved` `{id}`, and `ended` `{reason}` last.
 //! - `POST /api/command` `{machine,session,command}`: the Pi response.
 //! - `POST /api/answer` `{machine,session,id,value|confirmed|cancelled}`:
@@ -1290,9 +1292,7 @@ fn session(mut stream: TcpStream, hub: &Hub, request: &Request, stop: &AtomicBoo
             return;
         }
     };
-    let snapshot = &watching.snapshot;
-    let first = json!({"messages": snapshot["messages"], "state": snapshot["state"],
-        "questions": snapshot["questions"]});
+    let first = first_snapshot(&watching.snapshot, request.query("full") == Some("1"));
     let Ok(bytes) = event(&mut stream, "snapshot", &first) else {
         return;
     };
@@ -1339,6 +1339,109 @@ fn session(mut stream: TcpStream, hub: &Hub, request: &Request, stop: &AtomicBoo
             return;
         }
     }
+}
+
+/// The bytes of JSON the messages of the phone's first snapshot hold at
+/// most, unless the latest turn alone takes more.
+const SNAPSHOT_BUDGET: usize = 256 * 1024;
+/// The bytes of a tool's or a shell command's output that snapshot keeps.
+const OUTPUT_CAP: usize = 8 * 1024;
+/// How a wake-up the agent gets on its own begins: a user message that is
+/// not the reader's (`AGENT_WAKE` in `web/app.js`).
+const AGENT_WAKE: &str = "[System-generated Gentle Agents notification, not written by the user]";
+
+/// The phone's first snapshot of a session: with `full`, the host's as it
+/// came; else the latest whole turns (from a user message on) within
+/// [`SNAPSHOT_BUDGET`], the latest one at least, with no image data and each
+/// output cut to [`OUTPUT_CAP`] (marked `cut`), and `earlier`: the messages
+/// left out, the reader's messages among them, and the payloads cut.
+fn first_snapshot(snapshot: &Value, full: bool) -> Value {
+    let mut first = json!({"messages": snapshot["messages"], "state": snapshot["state"],
+        "questions": snapshot["questions"]});
+    if full {
+        return first;
+    }
+    let messages = snapshot["messages"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let mut kept = Vec::new();
+    let (mut start, mut size, mut cut) = (messages.len(), 0, 0);
+    let mut turn = Vec::new();
+    let (mut turn_size, mut turn_cut) = (0, 0);
+    for (i, message) in messages.iter().enumerate().rev() {
+        let (light, cuts) = lighter(message);
+        turn_size += light.to_string().len() + 1;
+        turn_cut += cuts;
+        turn.push(light);
+        if message["role"] != "user" && i > 0 {
+            continue;
+        }
+        if !kept.is_empty() && size + turn_size > SNAPSHOT_BUDGET {
+            break;
+        }
+        kept.append(&mut turn);
+        (start, size, cut) = (i, size + turn_size, cut + turn_cut);
+        (turn_size, turn_cut) = (0, 0);
+    }
+    kept.reverse();
+    let users = messages[..start]
+        .iter()
+        .filter(|m| m["role"] == "user" && !first_text(m).starts_with(AGENT_WAKE))
+        .count();
+    first["messages"] = Value::from(kept);
+    first["earlier"] = json!({"messages": start, "users": users, "cut": cut});
+    first
+}
+
+/// A message's first text, as the phone reads a user message's.
+fn first_text(message: &Value) -> &str {
+    match &message["content"] {
+        Value::String(text) => text,
+        Value::Array(blocks) => blocks
+            .iter()
+            .find(|b| b["type"] == "text")
+            .and_then(|b| b["text"].as_str())
+            .unwrap_or_default(),
+        _ => "",
+    }
+}
+
+/// `message` with no image data (an image keeps its `mimeType`) and its
+/// outputs cut to [`OUTPUT_CAP`], marked `cut`; and how many were.
+fn lighter(message: &Value) -> (Value, usize) {
+    fn cap(text: &mut Value) -> usize {
+        let Some(s) = text.as_str().filter(|s| s.len() > OUTPUT_CAP) else {
+            return 0;
+        };
+        let mut end = OUTPUT_CAP;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        *text = Value::from(&s[..end]);
+        1
+    }
+    let mut light = message.clone();
+    let mut cuts = 0;
+    match message["role"].as_str() {
+        Some("bashExecution") => cuts += light.get_mut("output").map_or(0, cap),
+        Some(role @ ("user" | "toolResult")) => {
+            let blocks = light.get_mut("content").and_then(Value::as_array_mut);
+            for block in blocks.into_iter().flatten() {
+                if block["type"] == "image" {
+                    if let Some(block) = block.as_object_mut() {
+                        cuts += usize::from(block.remove("data").is_some());
+                    }
+                } else if role == "toolResult" && block["type"] == "text" {
+                    cuts += block.get_mut("text").map_or(0, cap);
+                }
+            }
+        }
+        _ => {}
+    }
+    if cuts > 0 {
+        light["cut"] = Value::Bool(true);
+    }
+    (light, cuts)
 }
 
 fn open_stream(stream: &mut TcpStream) -> std::io::Result<()> {
@@ -2623,6 +2726,157 @@ mod tests {
                 (json!({"profile": 7, "mode": "session"}), false),
                 (json!({"mode": "session"}), false),
             ],
+        );
+    }
+
+    /// One turn: the reader's message, a tool call with its result of
+    /// `output` bytes, and the agent's answer.
+    fn turn(n: usize, output: usize) -> Vec<Value> {
+        vec![
+            json!({"role": "user", "content": [{"type": "text", "text": format!("ask {n}")}]}),
+            json!({"role": "assistant", "content": [{"type": "toolCall", "id": format!("t{n}"),
+                "name": "read", "arguments": {"path": "a.rs"}}]}),
+            json!({"role": "toolResult", "toolCallId": format!("t{n}"), "toolName": "read",
+                "content": [{"type": "text", "text": "x".repeat(output)}], "isError": false}),
+            json!({"role": "assistant", "content": [{"type": "text", "text": format!("done {n}")}]}),
+        ]
+    }
+
+    fn snapshot_of(messages: Vec<Value>) -> Value {
+        json!({"messages": messages, "state": {"isStreaming": false, "model": {"id": "m"}},
+            "questions": [{"id": "q1", "method": "confirm"}]})
+    }
+
+    #[test]
+    fn the_phones_first_snapshot_holds_the_latest_whole_turns_within_its_budget() {
+        let messages: Vec<Value> = (0..200).flat_map(|n| turn(n, 6 * 1024)).collect();
+        let first = first_snapshot(&snapshot_of(messages.clone()), false);
+        let kept = first["messages"].as_array().unwrap();
+        let earlier = messages.len() - kept.len();
+        // The latest messages, as they came (nothing heavy here), from a
+        // reader's message on.
+        assert_eq!(kept[..], messages[earlier..]);
+        assert_eq!(kept[0]["role"], "user");
+        assert!(kept.len() < messages.len(), "older turns are left out");
+        // Within the budget, and one turn more would not be.
+        let size = |m: &[Value]| Value::from(m.to_vec()).to_string().len();
+        assert!(size(kept) <= SNAPSHOT_BUDGET, "{} bytes", size(kept));
+        assert!(size(&messages[earlier - 4..]) > SNAPSHOT_BUDGET);
+        // Every call kept has its result.
+        for call in kept.iter().filter(|m| m["role"] == "assistant") {
+            for block in call["content"].as_array().unwrap() {
+                if block["type"] == "toolCall" {
+                    assert!(
+                        kept.iter().any(|m| m["toolCallId"] == block["id"]),
+                        "{block}"
+                    );
+                }
+            }
+        }
+        // What was left out, the reader's messages among them; state and
+        // questions as they came.
+        assert_eq!(
+            first["earlier"],
+            json!({"messages": earlier, "users": earlier / 4, "cut": 0})
+        );
+        assert_eq!(
+            first["state"],
+            json!({"isStreaming": false, "model": {"id": "m"}})
+        );
+        assert_eq!(
+            first["questions"],
+            json!([{"id": "q1", "method": "confirm"}])
+        );
+    }
+
+    #[test]
+    fn the_last_turn_is_kept_whole_even_past_the_budget_and_wake_ups_are_no_readers_messages() {
+        let wake = json!({"role": "user", "content": [{"type": "text",
+            "text": "[System-generated Gentle Agents notification, not written by the user] done"}]});
+        let big = json!({"role": "assistant", "content": [{"type": "text", "text": "y".repeat(400 * 1024)}]});
+        let mut messages = turn(0, 10);
+        messages.push(wake.clone());
+        messages.push(json!({"role": "assistant", "content": "ok"}));
+        messages.push(json!({"role": "user", "content": "last"}));
+        messages.push(big.clone());
+        let first = first_snapshot(&snapshot_of(messages.clone()), false);
+        assert_eq!(
+            first["messages"],
+            json!([{"role": "user", "content": "last"}, big])
+        );
+        // Of the six left out, one is the reader's: the wake-up is not.
+        assert_eq!(
+            first["earlier"],
+            json!({"messages": 6, "users": 1, "cut": 0})
+        );
+        // Nothing to leave out: all of it, and `earlier` says none.
+        let small = turn(0, 10);
+        let first = first_snapshot(&snapshot_of(small.clone()), false);
+        assert_eq!(first["messages"], Value::from(small));
+        assert_eq!(
+            first["earlier"],
+            json!({"messages": 0, "users": 0, "cut": 0})
+        );
+    }
+
+    #[test]
+    fn the_first_snapshot_leaves_image_data_and_long_outputs_out_and_says_so() {
+        let data = "A".repeat(300 * 1024);
+        let long = "é".repeat(10 * 1024);
+        let messages = vec![
+            json!({"role": "user", "content": [{"type": "text", "text": "look"},
+                {"type": "image", "mimeType": "image/png", "data": data}]}),
+            json!({"role": "assistant", "content": [{"type": "toolCall", "id": "t1", "name": "bash", "arguments": {}},
+                {"type": "toolCall", "id": "t2", "name": "read", "arguments": {}}]}),
+            json!({"role": "toolResult", "toolCallId": "t1", "content": [{"type": "text", "text": long}], "isError": false}),
+            json!({"role": "toolResult", "toolCallId": "t2", "content": [{"type": "text", "text": "short"},
+                {"type": "image", "mimeType": "image/jpeg", "data": data}], "isError": false}),
+            json!({"role": "bashExecution", "command": "ls", "output": long, "exitCode": 0}),
+            json!({"role": "bashExecution", "command": "pwd", "output": "/w", "exitCode": 0}),
+        ];
+        let first = first_snapshot(&snapshot_of(messages.clone()), false);
+        let kept = first["messages"].as_array().unwrap();
+        // The image's type stays, its data doesn't.
+        assert_eq!(
+            kept[0]["content"],
+            json!([{"type": "text", "text": "look"}, {"type": "image", "mimeType": "image/png"}])
+        );
+        assert_eq!(kept[1], messages[1]);
+        // A long output keeps its first bytes, whole characters, and is
+        // marked cut.
+        let head = kept[2]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            head.len() <= OUTPUT_CAP && head.len() > OUTPUT_CAP - 4,
+            "{}",
+            head.len()
+        );
+        assert!(long.starts_with(head));
+        assert_eq!(kept[2]["cut"], true);
+        assert_eq!(
+            kept[3]["content"],
+            json!([{"type": "text", "text": "short"}, {"type": "image", "mimeType": "image/jpeg"}])
+        );
+        assert_eq!(kept[3]["cut"], true);
+        let output = kept[4]["output"].as_str().unwrap();
+        assert!(output.len() <= OUTPUT_CAP && long.starts_with(output));
+        assert_eq!(kept[4]["cut"], true);
+        // A short one is as it came, unmarked.
+        assert_eq!(kept[5], messages[5]);
+        assert_eq!(
+            first["earlier"],
+            json!({"messages": 0, "users": 0, "cut": 4})
+        );
+    }
+
+    #[test]
+    fn the_full_snapshot_asked_for_is_the_hosts_untouched() {
+        let mut messages: Vec<Value> = (0..200).flat_map(|n| turn(n, 20 * 1024)).collect();
+        messages.push(json!({"role": "user", "content": [{"type": "image", "mimeType": "image/png", "data": "AAAA"}]}));
+        let snapshot = snapshot_of(messages);
+        assert_eq!(
+            first_snapshot(&snapshot, true),
+            json!({"messages": snapshot["messages"], "state": snapshot["state"],
+                "questions": snapshot["questions"]})
         );
     }
 }

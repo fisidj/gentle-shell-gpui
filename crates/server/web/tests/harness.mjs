@@ -223,7 +223,7 @@ export function page(host) {
   const asked = [];
   const sent = []; // each Desktop request with its params
   const reopens = [];
-  t.setStream((url, hs) => { handlers = hs; return { close() {}, revive() {}, reopen() { reopens.push(url); } }; });
+  t.setStream((url, hs) => { handlers = hs; return { close() {}, revive() {}, reopen(next) { reopens.push(next || url); } }; });
   // An HTTP answer with a JSON body.
   const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, statusText: status === 200 ? 'OK' : '', json: async () => body });
   // Each prompt or steer sent, waiting until the test accepts it or fails it

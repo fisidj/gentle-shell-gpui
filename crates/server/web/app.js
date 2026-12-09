@@ -162,8 +162,9 @@ function stream(url, handlers, onLink) {
   return {
     revive,
     // Connect anew now, as after a dropped connection: the host's stream
-    // starts again from a fresh snapshot.
-    reopen() {
+    // starts again from a fresh snapshot; from `next` on, when given.
+    reopen(next) {
+      if (next) url = next;
       if (!stopped) open();
     },
     close() {
@@ -1385,6 +1386,7 @@ function toolDetail(item) {
   return [
     input ? h('pre', { class: 'in', 'aria-label': t('tool.arguments') }, input) : null,
     diff ? diffList(diff, t('diff.label')) : outputBlock(item.output),
+    item.cut ? h('p', { class: 'line cut' }, t('tool.cut')) : null,
   ].flat().filter(Boolean);
 }
 
@@ -1656,6 +1658,10 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     surfaces: new Map(), // id -> {snap, owner}: the latest of each surface, drawn at its first call
     todo: null, // the agent's plan, its latest `todo` call
     state: null, // what the snapshot said of the agent: model, thinking level
+    // What the server left out of the snapshot (a long conversation's first
+    // one holds its latest turns): {messages, users (the reader's), cut
+    // (image data and outputs cut)}, or null.
+    earlier: null,
     // What the reader sent from this phone and the session hasn't shown yet,
     // in order: {id, text, images, steer, at (the tap), users (the user
     // messages shown then), acked (the host took it), started (its turn
@@ -1738,7 +1744,8 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     return text.startsWith(AGENT_WAKE) ? null : text;
   }
 
-  const userCount = () => c.items.filter((item) => item.kind === 'user').length;
+  // The reader's messages, those the snapshot left out included.
+  const userCount = () => (c.earlier?.users || 0) + c.items.filter((item) => item.kind === 'user').length;
   const lastUserText = () => c.items.findLast((item) => item.kind === 'user')?.text;
   // The prompt on its way: sent, not failed, not shown yet. One at a time.
   const sendingPrompt = () => c.outbox.find((e) => !e.steer && !e.failed) || null;
@@ -1798,6 +1805,9 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     c.dirty.clear();
     c.surfaces = new Map();
     c.todo = null;
+    const count = (n) => (Number.isSafeInteger(n) && n > 0 ? n : 0);
+    const earlier = snap?.earlier;
+    c.earlier = earlier && typeof earlier === 'object' ? { messages: count(earlier.messages), users: count(earlier.users), cut: count(earlier.cut) } : null;
     const messages = Array.isArray(snap?.messages) ? snap.messages : [];
     // A call with no result yet is still running while the agent streams.
     const streaming = Boolean(snap?.state?.isStreaming);
@@ -1819,6 +1829,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
               kind: 'tool', id: block.id, name: block.name, args: block.arguments || {},
               status: result ? (result.isError ? 'failed' : 'done') : streaming ? 'running' : 'failed',
               output: result ? textOf(result.content) : '',
+              cut: result?.cut === true,
               details: result?.details || null,
             });
             c.tools.set(block.id, tool);
@@ -1828,7 +1839,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
         }
         case 'bashExecution':
           // Its place in the history names it, the same in every snapshot.
-          push({ kind: 'shell', id: `shell-${c.items.length}`, command: m.command || '', output: m.output || '', exitCode: m.exitCode ?? null, status: m.exitCode ? 'failed' : 'done' });
+          push({ kind: 'shell', id: `shell-${c.items.length}`, command: m.command || '', output: m.output || '', cut: m.cut === true, exitCode: m.exitCode ?? null, status: m.exitCode ? 'failed' : 'done' });
           break;
         case 'custom':
           if (m.display !== false && textOf(m.content).trim()) push(customItem(m));
@@ -2213,6 +2224,12 @@ function conversation(machineId, sessionId) {
     if (c.reset) {
       c.stick = true;
       tx.replaceChildren();
+      // What the snapshot left out comes with the whole conversation.
+      const { messages: left = 0, cut = 0 } = c.earlier || {};
+      if (left || cut) {
+        tx.append(h('button', { class: 'earlier btn sec small', type: 'button', onclick: () => live.reopen(sessionUrl(true)) },
+          left ? t('transcript.earlier') : t('transcript.full')));
+      }
       for (const item of c.items) tx.append((item.el = renderItem(item, expanded, rctx)));
       if (c.loaded && !c.items.length && !c.outbox.length) tx.append(h('p', { class: 'line first' }, t('conv.empty')));
       c.reset = false;
@@ -3156,7 +3173,7 @@ function conversation(machineId, sessionId) {
         const result = await ask('switch_session', { id: row.id });
         if (result?.changed === true) {
           c.switching = false;
-          live.reopen();
+          live.reopen(sessionUrl(false));
           if (drawers.at().tool === 'history') drawers.close();
           if (title.isConnected) drawChrome();
           return;
@@ -3431,8 +3448,11 @@ function conversation(machineId, sessionId) {
 
   // -- live stream
 
+  // The session's stream; `full`, with the whole conversation in its
+  // snapshot instead of its latest turns.
+  const sessionUrl = (full) => `api/session?machine=${encodeURIComponent(machineId)}&session=${encodeURIComponent(sessionId)}${full ? '&full=1' : ''}`;
   const live = stream(
-    `api/session?machine=${encodeURIComponent(machineId)}&session=${encodeURIComponent(sessionId)}`,
+    sessionUrl(false),
     {
       snapshot(snap) {
         loadSnapshot(snap);

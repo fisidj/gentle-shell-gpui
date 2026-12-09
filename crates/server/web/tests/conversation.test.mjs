@@ -1212,3 +1212,88 @@ test('a Gentle Shell too old for the background policy leaves its control out an
   assert.equal(shows(p, 'Background subagents'), false);
   assert.deepEqual(p.errors(), []);
 });
+
+// A long conversation's first snapshot holds only its latest turns, with no
+// image data and long outputs cut; `earlier` says what was left out.
+const EARLIER = (messages, users, cut = 0) => ({ messages, users, cut });
+const earlierButton = (p) => p.screen.find((e) => e.className === 'tx').children.find((e) => e.className === 'earlier btn sec small');
+
+test('a trimmed snapshot shows its latest messages under Show earlier messages, which opens the stream anew for the whole conversation', async () => {
+  const p = page({ model: MODELS.mythos, binding: INHERITED });
+  await p.settle();
+  p.snapshot({ state: { model: MODELS.opus }, messages: HISTORY, earlier: EARLIER(120, 30) });
+  await p.settle();
+  assert.deepEqual(p.seen().transcript, ['earlier btn sec small', ...SAID]);
+  const button = earlierButton(p);
+  assert.equal(button.tag, 'button');
+  assert.equal(button.textContent, 'Show earlier messages');
+  await p.tap(button);
+  assert.deepEqual(p.reopens, ['api/session?machine=m&session=s&full=1']);
+  // The whole conversation comes with no `earlier`: the button goes.
+  p.snapshot({ state: { model: MODELS.opus }, messages: [...HISTORY, ...HISTORY] });
+  await p.settle();
+  assert.deepEqual(p.seen().transcript, [...SAID, ...SAID]);
+  // Only payloads cut: the button offers the full messages.
+  const q = page({ model: MODELS.mythos, binding: INHERITED });
+  await q.settle();
+  q.snapshot({ state: { model: MODELS.opus }, messages: HISTORY, earlier: EARLIER(0, 0, 2) });
+  await q.settle();
+  assert.equal(earlierButton(q).textContent, 'Show full messages');
+  // Nothing left out: no button.
+  const r = page({ model: MODELS.mythos, binding: INHERITED });
+  await r.settle();
+  r.snapshot({ state: { model: MODELS.opus }, messages: HISTORY, earlier: EARLIER(0, 0) });
+  await r.settle();
+  assert.deepEqual(r.seen().transcript, SAID);
+});
+
+test('in Spanish the earlier-messages and full-messages buttons read in Spanish', async () => {
+  const p = page({ language: 'es', model: MODELS.mythos, binding: INHERITED });
+  await p.settle();
+  p.snapshot({ state: { model: MODELS.opus }, messages: HISTORY, earlier: EARLIER(4, 1) });
+  await p.settle();
+  assert.equal(earlierButton(p).textContent, 'Mostrar mensajes anteriores');
+  p.snapshot({ state: { model: MODELS.opus }, messages: HISTORY, earlier: EARLIER(0, 0, 1) });
+  await p.settle();
+  assert.equal(earlierButton(p).textContent, 'Mostrar mensajes completos');
+});
+
+test('a prompt repeating the last message is shown once when the next trimmed snapshot starts later in the conversation', async () => {
+  const p = page({ model: MODELS.mythos, binding: INHERITED });
+  p.clock.now = 1_000_000;
+  await p.settle();
+  const LAST = [{ role: 'user', content: 'continue' }, { role: 'assistant', content: [{ type: 'text', text: 'Done.' }] }];
+  p.snapshot({ state: { model: MODELS.opus }, messages: [...HISTORY, ...LAST], earlier: EARLIER(40, 10) });
+  await p.settle();
+  p.type('continue');
+  await p.send();
+  p.commands[0].accept();
+  await p.settle();
+  // Reconnected: the new snapshot's window starts at the prompt itself.
+  p.snapshot({ state: { model: MODELS.opus, isStreaming: true }, messages: [{ role: 'user', content: 'continue' }], earlier: EARLIER(44, 12) });
+  await p.settle();
+  assert.deepEqual(p.seen().transcript, ['earlier btn sec small', 'you: continue']);
+});
+
+test('an image whose data the snapshot left out is a placeholder, and a cut output says it was cut', async () => {
+  const p = await conversationWith();
+  p.snapshot({
+    state: { model: MODELS.opus },
+    messages: [
+      { role: 'user', content: [{ type: 'text', text: 'Look' }, { type: 'image', mimeType: 'image/png' }], cut: true },
+      { role: 'assistant', content: [{ type: 'toolCall', id: 't1', name: 'bash', arguments: { command: 'ls' } }] },
+      { role: 'toolResult', toolCallId: 't1', content: [{ type: 'text', text: 'a\nb' }], isError: false, cut: true },
+      { role: 'bashExecution', command: 'pwd', output: '/w', exitCode: 0, cut: true },
+    ],
+    earlier: EARLIER(0, 0, 3),
+  });
+  await p.settle();
+  assert.deepEqual(tiles(bubbles(p).at(-1)), [{ tag: 'div', name: 'Image 1 of 1', placeholder: 'Image 1' }]);
+  const notes = [];
+  for (const row of p.screen.find((e) => e.className === 'tx').children.filter((e) => e.className.startsWith('tool'))) {
+    row.find((e) => e.className === 'tool-line').click();
+    await p.settle();
+  }
+  p.screen.find((e) => { if (e.className === 'line cut') notes.push(e.textContent); return false; });
+  assert.deepEqual(notes, ['Output cut to load faster.', 'Output cut to load faster.']);
+});
