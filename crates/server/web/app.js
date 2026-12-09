@@ -621,9 +621,9 @@ export function placeSession(cwd, roots, ignoreCase) {
 // The sessions as the desktop's workspace rail groups them. On the machine
 // whose workspaces `desktop` holds (`desktopWorkspaces`), when it has any:
 // each workspace in the rail's order, with its badge, the sessions
-// `placeSession` puts there, then those in no workspace's folder (`other`),
-// as the desktop's Other folders. Elsewhere, a group is the folder its
-// sessions run in. Each group has its machine, folder, name and badge
+// `placeSession` puts there, then those in no workspace's folder, each under
+// its own folder. Elsewhere, a group is the folder its sessions run in. Each
+// group has its machine, folder, name and badge
 // (initials, icon, color), its sessions in the list's order, and whether it
 // holds `current` (`{ machine, session }`, the session open on the phone).
 export function projectGroups(machines, current = null, desktop = null) {
@@ -632,23 +632,19 @@ export function projectGroups(machines, current = null, desktop = null) {
     if (!groups.has(id)) groups.set(id, { key: id, icon: null, color: null, sessions: [], current: false, ...made });
     return groups.get(id);
   };
+  const folder = (machine, cwd) => {
+    const path = String(cwd || '').replace(/(.)[\\/]+$/, '$1');
+    const name = path ? basename(path) : '';
+    return add(key(machine.id, path), { machine, path, name, initials: badgeInitials(name) });
+  };
   for (const machine of machines || []) {
     const spaces = desktop?.machine === machine.id ? desktop.workspaces : [];
     // The desktop's own rule: case is ignored on Windows and macOS.
     const ignoreCase = machine.os === 'windows' || machine.os === 'macos';
     spaces.forEach((w, i) => add(key(machine.id, `#${i}`), { machine, path: w.root, name: w.name, initials: badgeInitials(w.name), icon: w.icon, color: w.color }));
     for (const session of machine.sessions || []) {
-      let group;
-      if (spaces.length) {
-        const at = placeSession(session.cwd, spaces.map((w) => w.root), ignoreCase);
-        group = at < 0
-          ? add(key(machine.id, '#other'), { machine, path: '', name: '', initials: '', icon: 'folder', other: true })
-          : groups.get(key(machine.id, `#${at}`));
-      } else {
-        const path = String(session.cwd || '').replace(/(.)[\\/]+$/, '$1');
-        const name = path ? basename(path) : '';
-        group = add(key(machine.id, path), { machine, path, name, initials: badgeInitials(name) });
-      }
+      const at = spaces.length ? placeSession(session.cwd, spaces.map((w) => w.root), ignoreCase) : -1;
+      const group = at < 0 ? folder(machine, session.cwd) : groups.get(key(machine.id, `#${at}`));
       group.sessions.push({ machine, session });
       if (current?.machine === machine.id && current?.session === session.id) group.current = true;
     }
@@ -3397,7 +3393,7 @@ function conversation(machineId, sessionId) {
       h('ul', { class: 'projs' }, groups.filter((g) => g.machine === machine).map((g) => h('li', { class: 'proj', 'aria-current': g.current ? 'true' : null },
         h('div', { class: 'phead' },
           tile(g),
-          h('span', { class: 'pcol' }, h('b', {}, g.other ? t('drawer.other_folders') : g.name || t('drawer.no_folder')), h('span', { class: 'meta' }, t('count.sessions', { n: g.sessions.length })))),
+          h('span', { class: 'pcol' }, h('b', {}, g.name || t('drawer.no_folder')), h('span', { class: 'meta' }, t('count.sessions', { n: g.sessions.length })))),
         h('ul', {}, g.sessions.map(sessionLink))))),
     ]));
     return leftHeading;

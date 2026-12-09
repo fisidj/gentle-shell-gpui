@@ -198,11 +198,14 @@ const projects = (p) => {
 };
 
 // This computer's sessions: two in the gentle-shell-gpui workspace's folder
-// (one deeper, spelled otherwise), one in no workspace's folder.
+// (one deeper, spelled otherwise), one in a folder no workspace holds, and
+// two in another such folder (one written with a trailing `\`).
 const DESK = [{ id: 'm', name: 'pc', os: 'windows', status: 'connected', sessions: [
   { id: 's', title: 'T', cwd: 'e:\\dev\\gentle-shell-gpui\\crates', state: 'idle' },
   { id: 's2', title: 'Release notes', cwd: 'E:\\DEV\\gentle-shell-gpui', state: 'waiting' },
   { id: 's3', title: 'Pricing page', cwd: 'E:\\DEV\\egdev-dashboard', state: 'working' },
+  { id: 's4', title: 'Short', cwd: 'E:\\DEV\\AUTOMATIZAR VIDEO', state: 'idle' },
+  { id: 's5', title: 'Thumbnails', cwd: 'E:\\DEV\\AUTOMATIZAR VIDEO\\', state: 'idle' },
 ] }];
 const SPACES = { machine: 'm', workspaces: [
   { name: 'gentle-shell-gpui', root: 'E:\\DEV\\gentle-shell-gpui', color: 'info' },
@@ -222,10 +225,11 @@ async function desk(host) {
 const IN_SPACES = [
   { tile: ['tile', 'hue', 'hue-info', 'cur'], badge: 'GS', icon: null, name: 'gentle-shell-gpui', count: '2 sessions', current: true, sessions: ['#/s/m/s', '#/s/m/s2'] },
   { tile: ['tile', 'hue', 'hue-teal'], badge: '', icon: 'code', name: 'Site', count: '0 sessions', current: false, sessions: [] },
-  { tile: ['tile'], badge: '', icon: 'folder', name: 'Other folders', count: '1 session', current: false, sessions: ['#/s/m/s3'] },
+  { tile: ['tile'], badge: 'ED', icon: null, name: 'egdev-dashboard', count: '1 session', current: false, sessions: ['#/s/m/s3'] },
+  { tile: ['tile'], badge: 'AV', icon: null, name: 'AUTOMATIZAR VIDEO', count: '2 sessions', current: false, sessions: ['#/s/m/s4', '#/s/m/s5'] },
 ];
 
-test('the workspace drawer groups this computer’s sessions by its desktop workspaces, in their order with their names, badges and colors, the rest under Other folders', async () => {
+test('the workspace drawer groups this computer’s sessions by its desktop workspaces, in their order with their names, badges and colors, the rest by their own folder after them', async () => {
   const p = await desk({ workspaces: SPACES });
   assert.ok(p.gets.includes('api/workspaces'));
   assert.deepEqual(projects(p), IN_SPACES);
@@ -233,7 +237,7 @@ test('the workspace drawer groups this computer’s sessions by its desktop work
   await p.tap(named(drawer(p, 'left'), 'Pricing pageWorking'));
   assert.equal(p.location.hash, '#/s/m/s3');
   const es = await desk({ workspaces: SPACES, language: 'es' });
-  assert.deepEqual(projects(es).map((g) => [g.name, g.count]), [['gentle-shell-gpui', '2 sesiones'], ['Site', '0 sesiones'], ['Otras carpetas', '1 sesión']]);
+  assert.deepEqual(projects(es).map((g) => [g.name, g.count]), [['gentle-shell-gpui', '2 sesiones'], ['Site', '0 sesiones'], ['egdev-dashboard', '1 sesión'], ['AUTOMATIZAR VIDEO', '2 sesiones']]);
 });
 
 test('when the desktop’s workspaces can’t be read (an older host, a failure, none defined) the drawer groups by folder as before', async () => {
@@ -241,6 +245,7 @@ test('when the desktop’s workspaces can’t be read (an older host, a failure,
     { tile: ['tile', 'cur'], badge: 'Cr', icon: null, name: 'crates', count: '1 session', current: true, sessions: ['#/s/m/s'] },
     { tile: ['tile'], badge: 'GS', icon: null, name: 'gentle-shell-gpui', count: '1 session', current: false, sessions: ['#/s/m/s2'] },
     { tile: ['tile'], badge: 'ED', icon: null, name: 'egdev-dashboard', count: '1 session', current: false, sessions: ['#/s/m/s3'] },
+    { tile: ['tile'], badge: 'AV', icon: null, name: 'AUTOMATIZAR VIDEO', count: '2 sessions', current: false, sessions: ['#/s/m/s4', '#/s/m/s5'] },
   ];
   const cases = { older: {}, failed: { workspaces: new Error('host down') }, refused: { workspaces: new ServerRefusal(403, 'not yours') }, none: { workspaces: { machine: 'm', workspaces: [] } } };
   for (const [why, host] of Object.entries(cases)) {
@@ -263,7 +268,7 @@ test('each opening reads the workspaces again, and a read that fails keeps those
   // Reordered on the computer: the next opening shows it.
   answer = { machine: 'm', workspaces: [SPACES.workspaces[1], SPACES.workspaces[0]] };
   await p.tap(toggle(p, 'left'));
-  assert.deepEqual(projects(p).map((g) => g.name), ['Site', 'gentle-shell-gpui', 'Other folders']);
+  assert.deepEqual(projects(p).map((g) => g.name), ['Site', 'gentle-shell-gpui', 'egdev-dashboard', 'AUTOMATIZAR VIDEO']);
   assert.equal(p.gets.filter((url) => url === 'api/workspaces').length, 3);
 });
 
