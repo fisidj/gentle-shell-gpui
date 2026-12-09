@@ -222,6 +222,8 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
             error: None,
             retry: None,
         }),
+        spawn: Server::spawn_agent,
+        starting: Mutex::default(),
     });
     server.restore();
     server.apply_hosting(None);
@@ -322,7 +324,20 @@ struct Server {
     hub: Mutex<Option<Arc<Hub>>>,
     /// Phone access.
     web: Mutex<Web>,
+    /// How it starts an agent: [`Server::spawn_agent`], a stand-in in tests.
+    spawn: Spawn,
+    /// Held while a session's agent starts on demand
+    /// ([`Server::ensure_started`]): two clients opening it together start
+    /// it once.
+    starting: Mutex<()>,
 }
+
+/// What starting an agent gives: it, and its stream.
+type Spawned = Result<(Arc<PiProcess>, async_channel::Receiver<Incoming>), String>;
+
+/// Start an agent in a folder, by a local tab's launch, resuming a
+/// conversation file.
+type Spawn = fn(&std::path::Path, Option<&Launch>, Option<&str>) -> Spawned;
 
 /// Phone access: how it is switched, and while it serves, where.
 struct Web {
@@ -391,7 +406,9 @@ struct Session {
     /// Where `title` came from; see [`gentle_core::sessions::retitle`].
     title_source: TitleSource,
     cwd: PathBuf,
-    process: Arc<PiProcess>,
+    /// Its agent; none for one brought back after a restart that no client
+    /// has opened since ([`Server::ensure_started`]).
+    process: Option<Arc<PiProcess>>,
     /// Bumped each time the agent is replaced (`restart`), so the follower
     /// of an agent that was replaced leaves the session alone.
     generation: u64,
@@ -649,9 +666,10 @@ impl Server {
         self.paths.dir.join("sessions.json")
     }
 
-    /// Start again the sessions saved by a previous run, with their ids and
-    /// conversations. One whose folder is gone, or whose agent can't start,
-    /// is dropped, and the log says why.
+    /// Bring back the sessions saved by a previous run, with their ids and
+    /// conversations: listed at once, each agent started when a client first
+    /// opens it ([`Self::ensure_started`]), so they don't all start together.
+    /// One whose folder is gone is dropped, and the log says why.
     fn restore(self: &Arc<Self>) {
         let saved = match saved::read(&self.saved_path()) {
             Ok(saved) => saved,
@@ -666,20 +684,26 @@ impl Server {
             let resume = entry
                 .session_file
                 .filter(|file| std::path::Path::new(file).is_file());
-            let started = if cwd.is_dir() {
-                self.start(Start {
-                    id: entry.id.clone(),
-                    title: entry.title,
-                    cwd,
-                    launch: entry.launch,
-                    resume,
-                    restored: true,
-                })
+            let listed = if cwd.is_dir() {
+                self.add(
+                    Start {
+                        id: entry.id.clone(),
+                        title: entry.title,
+                        cwd,
+                        launch: entry.launch,
+                        resume,
+                        restored: true,
+                    },
+                    None,
+                )
             } else {
                 Err(format!("its folder {} is gone", entry.cwd))
             };
-            match started {
-                Ok(()) => eprintln!("session {}: restored", entry.id),
+            match listed {
+                Ok(()) => eprintln!(
+                    "session {}: restored, its agent starts when a client opens it",
+                    entry.id
+                ),
                 Err(why) => eprintln!("session {}: not restored: {why}", entry.id),
             }
         }
@@ -707,7 +731,11 @@ impl Server {
             let Some(session) = state.session(id) else {
                 return;
             };
-            session.process.clone()
+            // Not started: the file it was saved with stands.
+            let Some(process) = session.process.clone() else {
+                return;
+            };
+            process
         };
         let file = match process.request_blocking(json!({"type": "get_state"}), FILE_DEADLINE) {
             Ok(response) => response.data["sessionFile"].as_str().map(str::to_string),
@@ -1231,14 +1259,16 @@ impl Server {
             }
             client.connection.finish();
         }
-        for session in &sessions {
-            session.process.shutdown(STOP_GRACE);
+        // One never started has nothing to stop.
+        let processes: Vec<_> = sessions.iter().filter_map(|s| s.process.clone()).collect();
+        for process in &processes {
+            process.shutdown(STOP_GRACE);
         }
         // Wait for them, so a service manager stopping the server next
         // finds nothing left to kill.
-        for session in &sessions {
+        for process in &processes {
             for _ in 0..(STOP_GRACE.as_millis() / 50 + 20) {
-                if session.process.ended() {
+                if process.ended() {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(50));
@@ -1394,8 +1424,9 @@ impl Server {
                     client.number != number && client.attached.iter().any(|a| a.session == session)
                 });
                 let found = state.session(&session).ok_or(NO_SESSION)?;
-                if found.ended.is_some() {
-                    // Its agent is gone already: closing only unlists it.
+                if found.ended.is_some() || (undo.is_none() && found.process.is_none()) {
+                    // Its agent is gone already, or never started: closing
+                    // only unlists it.
                     state.sessions.retain(|s| s.id != session);
                     state.persist(&self.saved_path());
                     state.announce();
@@ -1411,9 +1442,9 @@ impl Server {
                     drop(state);
                     eprintln!("session {session}: closed, undoable for {secs} s");
                     self.close_later(&session, cancelled, Duration::from_secs(secs));
-                } else {
+                } else if let Some(process) = &found.process {
                     found.closing = true;
-                    found.process.shutdown(STOP_GRACE);
+                    process.shutdown(STOP_GRACE);
                 }
                 Ok(None)
             }
@@ -1579,7 +1610,7 @@ impl Server {
         cwd: &std::path::Path,
         launch: Option<&Launch>,
         resume: Option<&str>,
-    ) -> Result<(Arc<PiProcess>, async_channel::Receiver<Incoming>), String> {
+    ) -> Spawned {
         let mut spec = match launch {
             Some(launch) => pi_rpc::resolve_backend_with(cwd, &launch.options()),
             None => pi_rpc::resolve_backend(cwd),
@@ -1604,12 +1635,24 @@ impl Server {
     /// follow its agent.
     fn start(self: &Arc<Self>, start: Start) -> Result<(), String> {
         let (process, incoming) =
-            Self::spawn_agent(&start.cwd, start.launch.as_ref(), start.resume.as_deref())?;
+            (self.spawn)(&start.cwd, start.launch.as_ref(), start.resume.as_deref())?;
+        let id = start.id.clone();
+        self.add(start, Some(process))?;
+        self.follow_later(&id, 0, incoming)?;
+        self.remember_file_later(&id);
+        Ok(())
+    }
+
+    /// List and save the session `start` describes, with its agent
+    /// `process`, or none until a client opens it.
+    fn add(&self, start: Start, process: Option<Arc<PiProcess>>) -> Result<(), String> {
         let id = start.id;
         {
             let mut state = self.state.lock().unwrap();
             if state.stopping {
-                process.shutdown(STOP_GRACE);
+                if let Some(process) = process {
+                    process.shutdown(STOP_GRACE);
+                }
                 return Err("the server is stopping".into());
             }
             // A title saved unlike its folder is one the conversation gave
@@ -1641,8 +1684,47 @@ impl Server {
             state.persist(&self.saved_path());
             state.announce();
         }
-        self.follow_later(&id, 0, incoming)?;
-        self.remember_file_later(&id);
+        Ok(())
+    }
+
+    /// Start session `id`'s agent if it was brought back after a restart and
+    /// no client opened it since, resuming its conversation file. One start
+    /// at a time ([`Server::starting`]), out of the state's lock: finding
+    /// `gentle-shell` may read the login PATH.
+    fn ensure_started(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let _one = self.starting.lock().unwrap();
+        let (cwd, launch, resume, generation) = {
+            let mut state = self.state.lock().unwrap();
+            let session = state.session(id).ok_or(NO_SESSION)?;
+            if session.process.is_some() || session.ended.is_some() {
+                return Ok(());
+            }
+            (
+                session.cwd.clone(),
+                session.launch.clone(),
+                session.session_file.clone(),
+                session.generation,
+            )
+        };
+        let (process, incoming) = (self.spawn)(&cwd, launch.as_ref(), resume.as_deref())?;
+        {
+            let mut state = self.state.lock().unwrap();
+            let stopping = state.stopping;
+            let session = state.live(id, generation);
+            match session {
+                Some(session) if !stopping && session.process.is_none() => {
+                    session.process = Some(process);
+                }
+                // Closed, restarted or the server stopping meanwhile.
+                _ => {
+                    process.shutdown(STOP_GRACE);
+                    return Ok(());
+                }
+            }
+        }
+        eprintln!("session {id}: its agent started for a client");
+        self.follow_later(id, generation, incoming)?;
+        self.remember_file_later(id);
         Ok(())
     }
 
@@ -1685,6 +1767,7 @@ impl Server {
             session.closed = None;
             session.generation += 1;
             let launch = launch.or_else(|| session.launch.clone());
+            // None when it never started: it just starts now.
             let old = session.process.clone();
             let mut attached = Vec::new();
             for client in &mut state.clients {
@@ -1700,14 +1783,16 @@ impl Server {
             (old, launch, attached)
         };
         // The conversation file is written by one agent at a time.
-        old.shutdown(STOP_GRACE);
-        for _ in 0..(STOP_GRACE.as_millis() / 50 + 20) {
-            if old.ended() {
-                break;
+        if let Some(old) = old {
+            old.shutdown(STOP_GRACE);
+            for _ in 0..(STOP_GRACE.as_millis() / 50 + 20) {
+                if old.ended() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
             }
-            std::thread::sleep(Duration::from_millis(50));
         }
-        let spawned = Self::spawn_agent(&cwd, launch.as_ref(), resume.as_deref());
+        let spawned = (self.spawn)(&cwd, launch.as_ref(), resume.as_deref());
         let mut state = self.state.lock().unwrap();
         let Some(session) = state.session(id) else {
             // Closed meanwhile.
@@ -1725,7 +1810,7 @@ impl Server {
         let generation = session.generation;
         let started = match spawned {
             Ok((process, incoming)) => {
-                session.process = process;
+                session.process = Some(process);
                 session.ended = None;
                 session.session_file = resume;
                 Some(incoming)
@@ -1893,13 +1978,16 @@ impl Server {
                 return;
             };
             eprintln!("session {id}: closed");
-            if session.ended.is_some() {
-                // Its agent stopped on its own meanwhile.
-                state.sessions.retain(|s| s.id != id);
-                state.announce();
-            } else {
-                session.closing = true;
-                session.process.shutdown(STOP_GRACE);
+            match session.process.clone().filter(|_| session.ended.is_none()) {
+                Some(process) => {
+                    session.closing = true;
+                    process.shutdown(STOP_GRACE);
+                }
+                // Its agent stopped on its own meanwhile, or never started.
+                None => {
+                    state.sessions.retain(|s| s.id != id);
+                    state.announce();
+                }
             }
         });
     }
@@ -1919,7 +2007,9 @@ impl Server {
                 let open = session.questions.len();
                 session.questions.retain(|q| q.id != question);
                 if session.questions.len() < open {
-                    session.process.expire_ui(&question);
+                    if let Some(process) = &session.process {
+                        process.expire_ui(&question);
+                    }
                     state.touched(&id);
                 }
             }
@@ -1929,15 +2019,18 @@ impl Server {
     /// Attach client `number` to `session`: a tap on its agent, and the
     /// requests whose answers make the snapshot, before any record goes.
     /// An agent that has written nothing yet is still starting (its answers
-    /// wait until it is up): the client gets [`starting_snapshot`] at once.
+    /// wait until it is up), as is one restored after a restart and started
+    /// by this attach: the client gets [`starting_snapshot`] at once.
     fn attach(self: &Arc<Self>, number: u64, session: String) -> Result<(), String> {
         let started = Instant::now();
+        self.ensure_started(&session)?;
         let mut state = self.state.lock().unwrap();
         let (process, file) = match state.session(&session) {
             None => return Err(NO_SESSION.into()),
-            Some(found) => match &found.ended {
-                Some(why) => return Err(format!("that session's agent stopped: {why}")),
-                None => (found.process.clone(), found.session_file.clone()),
+            Some(found) => match (&found.ended, &found.process) {
+                (Some(why), _) => return Err(format!("that session's agent stopped: {why}")),
+                (None, None) => return Err("that session's agent is starting again".into()),
+                (None, Some(process)) => (process.clone(), found.session_file.clone()),
             },
         };
         let starting = process.first_record().is_none();
@@ -2182,9 +2275,13 @@ fn answer_question(session: &mut Session, id: &str, answer: UiAnswer) -> Result<
     if !session.questions[index].method.accepts(&answer) {
         return Err("that answer does not fit the question".into());
     }
-    session.questions.remove(index);
-    session
+    // Only a started agent asks.
+    let process = session
         .process
+        .clone()
+        .ok_or("that session's agent is not running")?;
+    session.questions.remove(index);
+    process
         .respond_ui(id, answer)
         .map_err(|err| format!("{err:#}"))
 }
@@ -2720,6 +2817,304 @@ mod tests {
                 "{file:?}"
             );
         }
+    }
+
+    /// A server whose state is in `dir`, starting agents with `spawn`, that
+    /// has just brought back `saved` from its previous run.
+    fn restored_server(dir: &std::path::Path, spawn: Spawn, saved: &[Saved]) -> Arc<Server> {
+        let paths = Paths::in_dir(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        saved::write(&dir.join("sessions.json"), saved).unwrap();
+        let off = tailnet::Switch {
+            enabled: false,
+            port: web::DEFAULT_PORT,
+        };
+        let server = Arc::new(Server {
+            state: Mutex::default(),
+            counter: AtomicU64::new(0),
+            pairing: Mutex::new(Pairing::load(dir)),
+            tailnet: Mutex::new(Tailnet {
+                switch: off,
+                allow_identified: false,
+                listening: None,
+                error: None,
+            }),
+            role: Mutex::new(Role::load(dir)),
+            instance: saved::new_id(),
+            hub: Mutex::default(),
+            web: Mutex::new(Web {
+                switch: off,
+                local: false,
+                running: None,
+                error: None,
+                retry: None,
+            }),
+            spawn,
+            starting: Mutex::default(),
+            paths,
+        });
+        server.restore();
+        server
+    }
+
+    /// A client of `server` on this machine: its number, and its end.
+    fn connect(server: &Server) -> (u64, Connection) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let client = Connection::plain(Stream::Tcp(socket), "client".into()).unwrap();
+        let (served, _) = listener.accept().unwrap();
+        let served = Connection::plain(Stream::Tcp(served), "server".into()).unwrap();
+        let number = server.next();
+        server.state.lock().unwrap().clients.push(Client {
+            number,
+            connection: Arc::new(served),
+            attached: Vec::new(),
+            via: Via::Local,
+        });
+        (number, client)
+    }
+
+    /// The next message of type `kind` `client` gets, skipping others.
+    fn received_of(client: &Connection, kind: &str) -> Value {
+        loop {
+            let message = received(client);
+            if message["type"] == kind {
+                return message;
+            }
+        }
+    }
+
+    /// The sessions `client` of `server` is listed, `since` left out.
+    fn listed(server: &Arc<Server>, number: u64, client: &Connection) -> Value {
+        assert!(server.handle(number, &json!({"type": "list"})));
+        let mut list = received_of(client, "sessions")["sessions"].take();
+        for entry in list.as_array_mut().unwrap() {
+            assert!(entry["since"].is_u64(), "{entry}");
+            entry.as_object_mut().unwrap().remove("since");
+        }
+        list
+    }
+
+    /// Wait a few seconds at most for `done`.
+    fn wait_until(mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "it never happened");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// For a restored session's agent that must not start.
+    fn no_agent(_: &std::path::Path, _: Option<&Launch>, _: Option<&str>) -> Spawned {
+        panic!("an agent was started");
+    }
+
+    /// A stand-in agent in `cwd` that reads its commands and never answers.
+    fn quiet_agent(cwd: &std::path::Path) -> Spawned {
+        #[cfg(windows)]
+        let (program, args) = (
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\findstr.exe"),
+            vec!["/L".to_string(), "/C:__never__".to_string()],
+        );
+        #[cfg(unix)]
+        let (program, args) = (
+            PathBuf::from("/bin/sh"),
+            vec!["-c".to_string(), "cat >/dev/null".to_string()],
+        );
+        let spec = pi_rpc::LaunchSpec {
+            launcher: program.clone(),
+            program,
+            args,
+            cwd: cwd.to_path_buf(),
+            env: Vec::new(),
+            bundled: None,
+        };
+        PiProcess::spawn(&spec).map_err(|err| format!("{err:#}"))
+    }
+
+    /// What a session saved in `cwd` with `file` is brought back from.
+    fn saved_session(id: &str, title: &str, cwd: &std::path::Path, file: Option<&str>) -> Saved {
+        Saved {
+            id: id.into(),
+            title: title.into(),
+            cwd: cwd.display().to_string(),
+            session_file: file.map(str::to_string),
+            launch: None,
+        }
+    }
+
+    #[test]
+    fn a_restored_session_is_listed_at_once_and_stays_saved_without_starting_its_agent() {
+        let files = Files::new("lazy-list");
+        let project = files.project();
+        let file = files.0.join("session.jsonl");
+        std::fs::write(&file, "").unwrap();
+        let file = file.to_str().unwrap();
+        let launch = Launch {
+            env: Vec::new(),
+            system_prompt: None,
+            extensions: Vec::new(),
+            path: vec![project.display().to_string()],
+        };
+        let saved = vec![
+            Saved {
+                launch: Some(launch),
+                ..saved_session("a1", "Fix the bug", &project, Some(file))
+            },
+            saved_session("b2", "project", &project, None),
+        ];
+        let state = files.0.join("state");
+        let server = restored_server(&state, no_agent, &saved);
+        let (number, client) = connect(&server);
+        let cwd = project.display().to_string();
+        assert_eq!(
+            listed(&server, number, &client),
+            json!([
+                {"id": "a1", "title": "Fix the bug", "cwd": cwd, "state": "idle", "restored": true},
+                {"id": "b2", "title": "project", "cwd": cwd, "state": "idle", "restored": true},
+            ])
+        );
+        // Saved as it was, and still once another session's change saves
+        // the list, and once the server stops: nothing to stop.
+        let path = state.join("sessions.json");
+        assert_eq!(saved::read(&path).unwrap(), saved);
+        assert!(server.handle(number, &json!({"type": "close", "session": "b2"})));
+        assert_eq!(saved::read(&path).unwrap(), saved[..1]);
+        server.stop();
+        assert_eq!(saved::read(&path).unwrap(), saved[..1]);
+    }
+
+    #[test]
+    fn a_never_started_session_closes_at_once_or_when_its_undo_ends() {
+        let files = Files::new("lazy-close");
+        let project = files.project();
+        let saved = vec![
+            saved_session("a1", "one", &project, None),
+            saved_session("b2", "two", &project, None),
+        ];
+        let state = files.0.join("state");
+        let server = restored_server(&state, no_agent, &saved);
+        let (number, client) = connect(&server);
+        let path = state.join("sessions.json");
+
+        assert!(server.handle(number, &json!({"type": "close", "session": "a1"})));
+        assert_eq!(
+            received_of(&client, "sessions")["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry["id"].clone())
+                .collect::<Vec<_>>(),
+            [json!("b2")]
+        );
+        assert_eq!(saved::read(&path).unwrap(), saved[1..]);
+
+        // With undo: listed closed and no longer saved, then gone.
+        assert!(server.handle(
+            number,
+            &json!({"type": "close", "session": "b2", "undo": 1})
+        ));
+        assert_eq!(
+            received_of(&client, "sessions")["sessions"][0]["closed"],
+            true
+        );
+        assert_eq!(saved::read(&path).unwrap(), []);
+        assert_eq!(received_of(&client, "sessions")["sessions"], json!([]));
+        assert_eq!(listed(&server, number, &client), json!([]));
+    }
+
+    #[test]
+    fn attaching_to_a_restored_session_starts_its_agent_once_resuming_its_conversation() {
+        static STARTED: Mutex<Vec<(PathBuf, Option<String>, bool)>> = Mutex::new(Vec::new());
+        fn counted(
+            cwd: &std::path::Path,
+            launch: Option<&Launch>,
+            resume: Option<&str>,
+        ) -> Spawned {
+            let started = (
+                cwd.to_path_buf(),
+                resume.map(str::to_string),
+                launch.is_some(),
+            );
+            STARTED.lock().unwrap().push(started);
+            quiet_agent(cwd)
+        }
+        let files = Files::new("lazy-attach");
+        let project = files.project();
+        let said =
+            json!({"role": "user", "content": [{"type": "text", "text": "hi"}], "timestamp": 1});
+        let lines = [
+            json!({"type": "session", "version": 3, "id": "p1", "timestamp": "2026-01-01T00:00:00.000Z", "cwd": "/w"}),
+            json!({"type": "message", "id": "a", "parentId": null, "timestamp": "2026-01-01T00:00:01.000Z", "message": said}),
+        ];
+        let file = files.0.join("session.jsonl");
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(&file, text).unwrap();
+        let file = file.to_str().unwrap();
+        let saved = vec![saved_session("a1", "Fix the bug", &project, Some(file))];
+        let server = restored_server(&files.0.join("state"), counted, &saved);
+        assert!(STARTED.lock().unwrap().is_empty(), "started on restore");
+
+        // Two clients open it together: one agent, resuming its file, and
+        // each sees the saved conversation at once.
+        let (first, one) = connect(&server);
+        let (second, two) = connect(&server);
+        std::thread::scope(|scope| {
+            for number in [first, second] {
+                let server = &server;
+                scope.spawn(move || {
+                    assert!(server.handle(number, &json!({"type": "attach", "session": "a1"})));
+                });
+            }
+        });
+        assert_eq!(
+            *STARTED.lock().unwrap(),
+            [(project.clone(), Some(file.to_string()), false)]
+        );
+        for client in [&one, &two] {
+            assert_eq!(
+                received_of(client, "snapshot"),
+                json!({"type": "snapshot", "session": "a1", "messages": [said], "state": {},
+                    "questions": [], "starting": true})
+            );
+        }
+        // Attached again later: the same agent.
+        assert!(server.handle(first, &json!({"type": "detach", "session": "a1"})));
+        assert!(server.handle(first, &json!({"type": "attach", "session": "a1"})));
+        assert_eq!(STARTED.lock().unwrap().len(), 1);
+        // Its title and id as before; still restored until it runs.
+        let cwd = project.display().to_string();
+        assert_eq!(
+            listed(&server, first, &one),
+            json!([{"id": "a1", "title": "Fix the bug", "cwd": cwd, "state": "idle", "restored": true}])
+        );
+        assert!(server.handle(first, &json!({"type": "close", "session": "a1"})));
+        wait_until(|| server.state.lock().unwrap().sessions.is_empty());
+    }
+
+    #[test]
+    fn restarting_a_never_started_session_starts_its_agent() {
+        static STARTED: AtomicU64 = AtomicU64::new(0);
+        fn counted(cwd: &std::path::Path, _: Option<&Launch>, _: Option<&str>) -> Spawned {
+            STARTED.fetch_add(1, Ordering::SeqCst);
+            quiet_agent(cwd)
+        }
+        let files = Files::new("lazy-restart");
+        let project = files.project();
+        let saved = vec![saved_session("a1", "Fix the bug", &project, None)];
+        let server = restored_server(&files.0.join("state"), counted, &saved);
+        assert_eq!(STARTED.load(Ordering::SeqCst), 0, "started on restore");
+        let (number, client) = connect(&server);
+        let cwd = project.display().to_string();
+        let restart = json!({"type": "restart", "session": "a1", "cwd": cwd});
+        assert!(server.handle(number, &restart));
+        assert_eq!(STARTED.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            listed(&server, number, &client),
+            json!([{"id": "a1", "title": "Fix the bug", "cwd": cwd, "state": "idle"}])
+        );
+        assert!(server.handle(number, &json!({"type": "close", "session": "a1"})));
+        wait_until(|| server.state.lock().unwrap().sessions.is_empty());
     }
 
     #[test]

@@ -1173,8 +1173,13 @@ fn a_restarted_server_brings_its_sessions_back_with_their_ids_and_conversations(
     assert_eq!(entries[0]["id"], session.as_str());
     assert_eq!(entries[0]["title"], "project");
     assert_eq!(entries[0]["restored"], true);
+    // Its agent starts only now, opened: the saved conversation at once,
+    // marked starting, then the agent's own.
     client.send(&relay::attach(&session)).unwrap();
+    let starting = next(&client, "snapshot");
+    assert_eq!(starting["starting"], true, "{starting}");
     let snapshot = next(&client, "snapshot");
+    assert_eq!(snapshot.get("starting"), None, "{snapshot}");
     assert_eq!(
         snapshot["messages"][0]["content"],
         format!("resumed {}", conversation.display())
