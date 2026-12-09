@@ -154,7 +154,8 @@ pub fn read(file: &Path) -> Vec<Value> {
 }
 
 /// The workspaces of the app's `SavedState` in `text`, in its order: each
-/// `{name, root, icon?, color}`. One without a name or a root is left out;
+/// `{name, root, icon?, color}`. One without a name or a root, or with an
+/// empty or blank one, is left out;
 /// an icon or color this server doesn't know reads as unset, as in the app.
 fn parse(text: &str) -> Result<Vec<Value>, String> {
     let state: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
@@ -169,10 +170,12 @@ fn parse(text: &str) -> Result<Vec<Value>, String> {
 
 /// One saved workspace as the phone gets it.
 fn workspace(saved: &Value) -> Option<Value> {
-    let name = saved["name"].as_str()?;
+    let name = saved["name"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty())?;
     let root = saved["root"]
         .as_str()
-        .filter(|root| root.len() <= ROOT_LIMIT)?;
+        .filter(|root| !root.trim().is_empty() && root.len() <= ROOT_LIMIT)?;
     let badge = &saved["badge"];
     let known = |list: &[&'static str], value: &Value| {
         value
@@ -308,6 +311,10 @@ mod tests {
                 {"name": "no-root"},
                 {"name": 5, "root": "/x"},
                 {"name": "x", "root": ["/x"]},
+                // An empty or blank name or root names nothing: skipped.
+                {"name": "", "root": "/empty-name"},
+                {"name": "blank-root", "root": "  "},
+                {"name": "empty-root", "root": ""},
                 "a string",
                 null,
                 {"name": "last", "root": "/last"},

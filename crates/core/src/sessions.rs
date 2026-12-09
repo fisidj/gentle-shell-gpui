@@ -212,8 +212,11 @@ pub fn listed_title(name: Option<&str>, first_message: &str) -> String {
         || crate::attachments::summary(first_message),
         str::to_string,
     );
-    crate::text::first_line(text.trim(), 120)
+    crate::text::first_line(text.trim(), LISTED_TITLE_CHARS)
 }
+
+/// How much of a session's name or first message a listing shows.
+const LISTED_TITLE_CHARS: usize = 120;
 
 /// Where a running session's title came from, weakest first, as the
 /// desktop's tab ranks them: its folder, the title it had before a restart,
@@ -238,9 +241,10 @@ pub fn retitle(
 ) -> bool {
     let next = match event["type"].as_str() {
         Some("session_info_changed") => match event["name"].as_str().map(str::trim) {
+            // On one line, cut as Pi's own listing is (`listed_title`).
             Some(name) if !name.is_empty() => {
                 *source = TitleSource::Name;
-                name.to_string()
+                crate::text::first_line(name, LISTED_TITLE_CHARS)
             }
             _ if *source == TitleSource::Name => {
                 *source = TitleSource::Folder;
@@ -372,6 +376,13 @@ mod tests {
         assert_eq!(
             titled("proj", TitleSource::Folder, &events),
             ("proj".into(), TitleSource::Folder, 2)
+        );
+        // A long or multi-line name is listed on one line, cut as Pi's own
+        // listing cuts it.
+        let long = format!("{}\nsecond line", "n".repeat(130));
+        assert_eq!(
+            titled("proj", TitleSource::Folder, &[named(&long)]).0,
+            format!("{}…", "n".repeat(120))
         );
         let cleared = json!({"type": "session_info_changed"});
         assert_eq!(
