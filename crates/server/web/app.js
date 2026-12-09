@@ -254,7 +254,9 @@ async function request(url, body) {
     const refusal = data?.error && typeof data.error === 'object' ? data.error : null;
     const answered = () => t('request.answered', { host: hostName(), status: `${response.status} ${response.statusText}`.trim() });
     if (refusal) throw Object.assign(new Error(refusal.message || refusal.code || answered()), { code: refusal.code });
-    throw Object.assign(new Error(data?.error || data?.message || answered()), { status: response.status });
+    // `reason`: why, for the code (`api/favourites`), when the host says it.
+    const reason = typeof data?.reason === 'string' ? data.reason : undefined;
+    throw Object.assign(new Error(data?.error || data?.message || answered()), { status: response.status, reason });
   }
   return data;
 }
@@ -3686,6 +3688,16 @@ export function computerFavourites(answer) {
   return { machine: answer.machine, folders: answer.folders.filter((f) => typeof f === 'string' && f !== '') };
 }
 
+// Whether the host computer refused a star for good, so a favourite the
+// phone kept leaves it: a path it can never star (`reason` `network` or
+// `invalid`). One it can't take now (`missing`, `full`, `unreadable`, an
+// error with no answer) may pass later. A host that gives no reason (before
+// it) refuses for good with 400 or 409.
+function refusedForGood(error) {
+  if (typeof error?.reason === 'string') return error.reason === 'network' || error.reason === 'invalid';
+  return error?.status === 400 || error?.status === 409;
+}
+
 // The drives a `folder` answer names to browse from (Windows hosts); none
 // from other systems and from servers before it.
 export function driveRoots(answer) {
@@ -3745,6 +3757,7 @@ function machinesScreen() {
   // The machine's Favourites: the host computer's own, kept on it
   // (`api/favourites`, `state.favourites`), else the phone's.
   let favouritesError = '';
+  let favouritesDropped = ''; // the phone's own ones the computer can't use
   const onComputer = () => state.favourites?.machine === pick.machine;
   const favouriteList = () => (onComputer() ? state.favourites.folders : memory().favourites);
   const machineList = h('div', {});
@@ -3790,13 +3803,23 @@ function machinesScreen() {
     const phone = kept.machine === machine ? kept.memory : loadFolders(machine);
     if (!phone.favourites.length) return;
     const unmerged = [];
+    const dropped = [];
+    let failed = null;
     for (const path of phone.favourites) {
       if (state.favourites.folders.some((f) => samePlace(f, path))) continue;
-      // One the computer refuses for good (400, 409) leaves the phone, said
-      // once; one it couldn't take now (5xx, no answer) stays for next time.
+      // One the computer refuses for good leaves the phone; one it couldn't
+      // take now stays for next time. Each is said once, by name for those
+      // that left, with the latest error of those that stay.
       const failure = await starOnComputer(machine, path, true);
-      if (failure && failure.status !== 400 && failure.status !== 409) unmerged.push(path);
+      if (!failure) continue;
+      if (refusedForGood(failure)) dropped.push(path);
+      else {
+        unmerged.push(path);
+        failed = failure;
+      }
     }
+    favouritesError = failed ? t('open.favourite_failed', { error: failed.message }) : '';
+    favouritesDropped = dropped.length ? t('open.favourites_dropped', { names: dropped.map(basename).join(', ') }) : '';
     const next = { ...phone, favourites: unmerged };
     if (kept.machine === machine) kept.memory = next;
     saveFolders(machine, next);
@@ -3823,6 +3846,7 @@ function machinesScreen() {
       return;
     }
     favouritesError = '';
+    favouritesDropped = '';
     await starOnComputer(pick.machine, path, !was);
     if (!left) drawFolders();
   }
@@ -3983,6 +4007,7 @@ function machinesScreen() {
       children.push(h('h2', { class: 'label eyebrow', id: 'favourites' }, t('open.favourites')),
         h('ul', { class: 'opts', 'aria-labelledby': 'favourites' }, favourites.map((path) => place(path, `v-${path}`, () => openIn(path)))));
     }
+    if (favouritesDropped) children.push(h('p', { class: 'err', role: 'alert' }, favouritesDropped));
     if (favouritesError) children.push(h('p', { class: 'err', role: 'alert' }, favouritesError));
     if (pick.roots.length) {
       children.push(h('h2', { class: 'label eyebrow', id: 'drives' }, t('open.this_computer')),

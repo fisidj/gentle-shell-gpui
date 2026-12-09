@@ -54,15 +54,39 @@ pub fn read(file: &Path) -> Result<Vec<String>, String> {
     ))
 }
 
+/// A change refused: its HTTP status, why in words, and `reason`, which
+/// tells the phone a refusal for good from one that may pass later:
+/// `invalid` (not a change that can ever be made: not an absolute path,
+/// not a folder) and `network` (a network or device path) are for good;
+/// `missing` (not to be seen now, as on a drive unplugged), `full` and
+/// `unreadable` (the file) may pass. None when the file wasn't written.
+#[derive(Debug)]
+pub struct Refused {
+    pub status: u16,
+    pub reason: Option<&'static str>,
+    pub why: String,
+}
+
+impl Refused {
+    pub fn new(status: u16, reason: &'static str, why: impl Into<String>) -> Self {
+        Self {
+            status,
+            reason: Some(reason),
+            why: why.into(),
+        }
+    }
+}
+
 /// Star (`starred`) or unstar `folder` in `file` and answer the list now;
-/// the status and why not, the file untouched. `folder` must be an absolute
+/// why not ([`Refused`]), the file untouched. `folder` must be an absolute
 /// path of at most [`PATH_LIMIT`] bytes with no control characters; one to
 /// star must be a folder on this machine, never a network or device path
 /// ([`network_or_device`]), which is refused before anything is looked at.
 /// Starring a starred folder, or unstarring one that isn't, changes
-/// nothing.
-pub fn star(file: &Path, folder: &str, starred: bool) -> Result<Vec<String>, (u16, String)> {
-    let invalid = |why: &str| Err((400, why.to_string()));
+/// nothing, and a starred one isn't looked at again.
+pub fn star(file: &Path, folder: &str, starred: bool) -> Result<Vec<String>, Refused> {
+    let invalid = |why: &str| Err(Refused::new(400, "invalid", why));
+    let unreadable = |why: String| Refused::new(409, "unreadable", why);
     if folder.is_empty() || folder.len() > PATH_LIMIT {
         return invalid("folder must be 1 to 4096 bytes");
     }
@@ -73,21 +97,44 @@ pub fn star(file: &Path, folder: &str, starred: bool) -> Result<Vec<String>, (u1
         return invalid("folder must be an absolute path");
     }
     if starred && network_or_device(folder) {
-        return invalid("a network or device path can't be starred");
+        return Err(Refused::new(
+            400,
+            "network",
+            "a network or device path can't be starred",
+        ));
     }
-    // Looked at before the lock: a slow disk holds up no other change.
-    let is_folder = starred && Path::new(folder).is_dir();
+    if starred {
+        let folders = read(file).map_err(unreadable)?;
+        if favourite_folders::contains(&folders, folder, IGNORE_CASE) {
+            return Ok(folders);
+        }
+        // Looked at before the lock: a slow disk holds up no other change.
+        // One that can't be seen now may be there later (a drive plugged
+        // back in).
+        match std::fs::metadata(folder) {
+            Ok(found) if found.is_dir() => {}
+            Ok(_) => return invalid("folder is not a folder on this computer"),
+            Err(_) => {
+                return Err(Refused::new(
+                    400,
+                    "missing",
+                    "folder is not on this computer now",
+                ));
+            }
+        }
+    }
     let _changing = CHANGING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut folders = read(file).map_err(|why| (409, why))?;
+    let mut folders = read(file).map_err(unreadable)?;
     match favourite_folders::star(&mut folders, folder, starred, IGNORE_CASE) {
         None => return Ok(folders),
-        Some(_) if starred && !is_folder => {
-            return invalid("folder is not a folder on this computer");
-        }
         Some(Toggled::Full) => {
-            return Err((409, format!("Favourites already holds {MAX} folders")));
+            return Err(Refused::new(
+                409,
+                "full",
+                format!("Favourites already holds {MAX} folders"),
+            ));
         }
         Some(Toggled::Added | Toggled::Removed) => {}
     }
@@ -98,7 +145,11 @@ pub fn star(file: &Path, folder: &str, starred: bool) -> Result<Vec<String>, (u1
         .map_or(Ok(()), std::fs::create_dir_all)
         .map_err(anyhow::Error::from)
         .and_then(|()| crate::saved::replace(file, &temporary, &text))
-        .map_err(|error| (500, format!("the favourites were not saved: {error:#}")))?;
+        .map_err(|error| Refused {
+            status: 500,
+            reason: None,
+            why: format!("the favourites were not saved: {error:#}"),
+        })?;
     Ok(folders)
 }
 

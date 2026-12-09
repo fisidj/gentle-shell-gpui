@@ -32,7 +32,8 @@
 //! - `GET /api/favourites`: `{machine, folders}`, this computer's
 //!   Favourites (`favourites.rs`), or `{error}` (409) when they don't read.
 //! - `POST /api/favourites` `{machine: "this", folder, starred}`: one
-//!   folder starred or unstarred there; the list as `GET` answers it.
+//!   folder starred or unstarred there; the list as `GET` answers it, or
+//!   `{error, reason}` (`favourites::Refused`).
 //!
 //! Who gets in ([`admit`]): only connections from this machine, naming it
 //! (`127.0.0.1`, `localhost`, `::1`) or its own MagicDNS name as the host,
@@ -811,7 +812,19 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         ("GET", "/api/git") => git(hub, &request),
         ("GET", "/api/workspaces") => Ok(workspaces(auth)),
         ("GET", "/api/favourites") => favourites(auth),
-        ("POST", "/api/favourites") => star(auth, &request),
+        ("POST", "/api/favourites") => {
+            let _ = match star(auth, &request) {
+                Ok(body) => reply(&mut stream, 200, &body),
+                Err(refused) => {
+                    let mut body = json!({"error": refused.why});
+                    if let Some(reason) = refused.reason {
+                        body["reason"] = reason.into();
+                    }
+                    reply(&mut stream, refused.status, &body)
+                }
+            };
+            return;
+        }
         ("POST", "/api/open") => open(hub, &request),
         ("POST", "/api/desktop") => desktop(hub, &request),
         ("POST", "/api/approve") => approve(hub, &request),
@@ -1215,16 +1228,27 @@ fn favourites(auth: &Auth) -> Answer {
 
 /// `POST /api/favourites` `{machine: "this", folder, starred}`: star or
 /// unstar one folder of this computer; the list now, as `GET` answers it.
-fn star(auth: &Auth, request: &Request) -> Answer {
-    let body = body(request)?;
-    if text(&body, "machine")? != crate::hub::THIS {
-        return Err((400, "favourites are kept for this computer only".into()));
+/// A body that isn't such a change is refused as `invalid`.
+fn star(auth: &Auth, request: &Request) -> Result<Value, crate::favourites::Refused> {
+    use crate::favourites::Refused;
+    let invalid = |(status, why): (u16, String)| Refused::new(status, "invalid", why);
+    let body = body(request).map_err(invalid)?;
+    if text(&body, "machine").map_err(invalid)? != crate::hub::THIS {
+        return Err(invalid((
+            400,
+            "favourites are kept for this computer only".into(),
+        )));
     }
-    let folder = text(&body, "folder")?;
+    let folder = text(&body, "folder").map_err(invalid)?;
     let starred = body["starred"]
         .as_bool()
-        .ok_or((400, "starred must be true or false".to_string()))?;
-    let folders = crate::favourites::star(favourites_file(auth)?, folder, starred)?;
+        .ok_or_else(|| invalid((400, "starred must be true or false".to_string())))?;
+    let file = favourites_file(auth).map_err(|(status, why)| Refused {
+        status,
+        reason: None,
+        why,
+    })?;
+    let folders = crate::favourites::star(file, folder, starred)?;
     Ok(json!({"machine": crate::hub::THIS, "folders": folders}))
 }
 
@@ -2026,30 +2050,73 @@ mod tests {
         let before = s.saved();
         let a_file = s.dir.join("app").join("favourite-folders.json");
         let long = format!("{a}{}", "x".repeat(4097 - a.len()));
+        // Each refusal says why in words and, for the phone, whether it is
+        // for good (`invalid`, `network`) or may pass later (`missing`).
         let cases = [
-            json!({"folder": a, "starred": false}),
-            json!({"machine": "ssh://me@box", "folder": a, "starred": false}),
-            json!({"machine": 7, "folder": a, "starred": false}),
-            json!({"machine": "this", "starred": false}),
-            json!({"machine": "this", "folder": 7, "starred": false}),
-            json!({"machine": "this", "folder": a}),
-            json!({"machine": "this", "folder": a, "starred": "no"}),
-            json!({"machine": "this", "folder": "", "starred": true}),
-            json!({"machine": "this", "folder": "relative/a", "starred": true}),
-            json!({"machine": "this", "folder": format!("{a}\n"), "starred": false}),
-            json!({"machine": "this", "folder": format!("{a}\u{0}"), "starred": false}),
-            json!({"machine": "this", "folder": long, "starred": false}),
-            // Starring needs a folder that is there on this machine, never
-            // a network or device path, which isn't looked at.
-            json!({"machine": "this", "folder": s.folder("gone"), "starred": true}),
-            json!({"machine": "this", "folder": a_file, "starred": true}),
-            json!({"machine": "this", "folder": r"\\server\share", "starred": true}),
-            json!({"machine": "this", "folder": "//server/share", "starred": true}),
+            (json!({"folder": a, "starred": false}), "invalid"),
+            (
+                json!({"machine": "ssh://me@box", "folder": a, "starred": false}),
+                "invalid",
+            ),
+            (
+                json!({"machine": 7, "folder": a, "starred": false}),
+                "invalid",
+            ),
+            (json!({"machine": "this", "starred": false}), "invalid"),
+            (
+                json!({"machine": "this", "folder": 7, "starred": false}),
+                "invalid",
+            ),
+            (json!({"machine": "this", "folder": a}), "invalid"),
+            (
+                json!({"machine": "this", "folder": a, "starred": "no"}),
+                "invalid",
+            ),
+            (
+                json!({"machine": "this", "folder": "", "starred": true}),
+                "invalid",
+            ),
+            (
+                json!({"machine": "this", "folder": "relative/a", "starred": true}),
+                "invalid",
+            ),
+            (
+                json!({"machine": "this", "folder": format!("{a}\n"), "starred": false}),
+                "invalid",
+            ),
+            (
+                json!({"machine": "this", "folder": format!("{a}\u{0}"), "starred": false}),
+                "invalid",
+            ),
+            (
+                json!({"machine": "this", "folder": long, "starred": false}),
+                "invalid",
+            ),
+            // Starring needs a folder that is there on this machine now, and
+            // never a network or device path, which isn't looked at.
+            (
+                json!({"machine": "this", "folder": s.folder("gone"), "starred": true}),
+                "missing",
+            ),
+            (
+                json!({"machine": "this", "folder": a_file, "starred": true}),
+                "invalid",
+            ),
+            (
+                json!({"machine": "this", "folder": r"\\server\share", "starred": true}),
+                // Elsewhere not even an absolute path.
+                if cfg!(windows) { "network" } else { "invalid" },
+            ),
+            (
+                json!({"machine": "this", "folder": "//server/share", "starred": true}),
+                "network",
+            ),
         ];
-        for body in cases {
+        for (body, reason) in cases {
             let (status, answer) = s.post(&body);
             assert_eq!(status, 400, "{body}: {answer}");
             assert!(answer["error"].is_string(), "{body}: {answer}");
+            assert_eq!(answer["reason"], reason, "{body}: {answer}");
             assert_eq!(s.saved(), before, "{body}");
         }
         for body in ["[]", "not json", "\"x\""] {
@@ -2075,7 +2142,7 @@ mod tests {
         assert_eq!(status, 409, "{answer}");
         assert_eq!(
             answer,
-            json!({"error": "Favourites already holds 50 folders"})
+            json!({"error": "Favourites already holds 50 folders", "reason": "full"})
         );
         assert_eq!(s.saved(), before);
         assert_eq!(
@@ -2115,7 +2182,7 @@ mod tests {
             assert_eq!(status, 400, "{folder}: {answer}");
             assert_eq!(
                 answer,
-                json!({"error": "a network or device path can't be starred"}),
+                json!({"error": "a network or device path can't be starred", "reason": "network"}),
                 "{folder}"
             );
             assert_eq!(s.saved(), before, "{folder}");
@@ -2123,6 +2190,22 @@ mod tests {
         // A drive's folder, either separator, still stars.
         let spelled = s.folder("b").replace('\\', "/");
         assert_eq!(s.star(&spelled, true).0, 200);
+    }
+
+    /// R3-003: a folder already starred answers the list as it is without
+    /// being looked at, even one gone from the disk since.
+    #[test]
+    fn re_starring_a_starred_folder_answers_the_list_unchanged() {
+        let s = Starring::new("restar");
+        let a = s.folder("a");
+        assert_eq!(s.star(&a, true).0, 200);
+        let before = s.saved();
+        std::fs::remove_dir(&a).unwrap();
+        assert_eq!(
+            s.star(&a, true),
+            (200, json!({"machine": "this", "folders": [a]}))
+        );
+        assert_eq!(s.saved(), before);
     }
 
     /// A file the desktop wrote that this server can't read is never
@@ -2147,6 +2230,7 @@ mod tests {
             let (status, answer) = s.star(&a, true);
             assert_eq!(status, 409, "{answer}");
             assert_eq!(answer["error"].as_str(), Some(why));
+            assert_eq!(answer["reason"], "unreadable", "{answer}");
             assert_eq!(s.saved().unwrap(), text.as_bytes());
             assert_eq!(s.beside(), ["favourite-folders.json"]);
         }
