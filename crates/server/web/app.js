@@ -3227,8 +3227,9 @@ function conversation(machineId, sessionId) {
   }
 
   // The session feed's phase label, read as the desktop reads it, once each
-  // time the conversation loads: the snapshot holds none, and the feed pushes
-  // one only when it changes. What the feed said meanwhile wins.
+  // time the conversation loads with its agent at work: the snapshot holds
+  // none, and the feed pushes one only when it changes. What the feed said
+  // meanwhile wins.
   let feedOffered = true;
   async function readFeed() {
     if (!feedOffered || c.ended || c.gone) return;
@@ -4165,7 +4166,7 @@ function conversation(machineId, sessionId) {
         // An agent still starting would answer only once it is up.
         if (!c.starting) {
           refreshAll();
-          readFeed();
+          if (c.working) readFeed();
         }
       },
       record(r) {

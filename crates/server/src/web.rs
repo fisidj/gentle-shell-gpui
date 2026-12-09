@@ -3346,4 +3346,92 @@ mod tests {
         let snapshot = snapshot_of(turn(0, 10));
         assert!(first_snapshot(&snapshot, false).get("starting").is_none());
     }
+    /// The body as `desktop()` parses it, then the prompt the relay makes.
+    fn routed(raw: &str) -> Result<Value, u16> {
+        let request = Request {
+            method: "POST".into(),
+            path: "/api/desktop".into(),
+            query: HashMap::new(),
+            headers: vec![],
+            body: raw.as_bytes().to_vec(),
+        };
+        let body = body(&request).map_err(|e| e.0)?;
+        let method = text(&body, "method").map_err(|e| e.0)?;
+        desktop_allowed(method, &body["params"]).map_err(|e| e.0)?;
+        let payload = json!({"schema": pi_rpc::desktop_rpc::SCHEMA, "requestId": "web-desktop-1", "method": method, "params": body["params"]});
+        let prompt = pi_rpc::remote::relay::desktop_command(&payload.to_string(), 7).unwrap();
+        let line = prompt["message"].as_str().unwrap();
+        let doc: Value = serde_json::from_str(
+            line.strip_prefix(pi_rpc::desktop_rpc::PROMPT_COMMAND)
+                .unwrap()
+                .trim_start(),
+        )
+        .unwrap();
+        Ok(json!({"method": doc["method"], "params": doc["params"]}))
+    }
+
+    #[test]
+    fn a_feed_read_reaches_the_extension_as_checked_whatever_the_bodys_spelling() {
+        let bs = char::from(92u8);
+        let head = r#"{"machine":"m","session":"s","#;
+        let want = Ok(json!({"method": "get_snapshot", "params": {"sections": ["activity"]}}));
+        for raw in [
+            format!(
+                r#"{head}"method":"get_snapshot","params":{{"sections":["context"],"sections":["activity"]}}}}"#
+            ),
+            format!(
+                r#"{head}"method":"get_snapshot","params":{{"sections":["context"]}},"params":{{"sections":["activity"]}}}}"#
+            ),
+            format!(
+                r#"{head}"method":"get{bs}u005fsnapshot","params":{{"{bs}u0073ections":["{bs}u0061ctivity"]}}}}"#
+            ),
+            format!(
+                r#"{head}"method":"get_config","method":"get_snapshot","params":{{"sections":["activity"]}}}}"#
+            ),
+        ] {
+            assert_eq!(routed(&raw), want, "{raw}");
+        }
+        for raw in [
+            format!(
+                r#"{head}"method":"get_snapshot","params":{{"sections":["activity"],"sections":["context"]}}}}"#
+            ),
+            format!(
+                r#"{head}"method":"get_snapshot","params":{{"sections":["activity"]}},"params":{{"sections":["context"]}}}}"#
+            ),
+            format!(
+                r#"{head}"method":"get_snapshot","params":{{"sections":["activity{bs}u0000"]}}}}"#
+            ),
+            format!(r#"{head}"method":"get_snapshot ","params":{{"sections":["activity"]}}}}"#),
+            format!(r#"{head}"method":"GET_SNAPSHOT","params":{{"sections":["activity"]}}}}"#),
+        ] {
+            assert_eq!(routed(&raw), Err(403), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_thought_is_cut_on_a_character_boundary_and_odd_shapes_pass_untouched() {
+        let straddle = format!("{}😀", "a".repeat(OUTPUT_CAP - 2));
+        let message = json!({"role": "assistant", "content": ["x", 7, null, [], {"type": "thinking"},
+            {"type": "thinking", "thinking": 7}, {"type": "thinking", "thinking": "b".repeat(OUTPUT_CAP)},
+            {"type": "thinking", "thinking": straddle}]});
+        let (light, cuts) = lighter(&message);
+        assert_eq!(cuts, 1);
+        assert!(light["content"][6].get("cut").is_none());
+        assert_eq!(
+            light["content"][7]["thinking"].as_str().unwrap().len(),
+            OUTPUT_CAP - 2
+        );
+        assert_eq!(
+            &light["content"].as_array().unwrap()[..6],
+            &message["content"].as_array().unwrap()[..6]
+        );
+        for odd in [
+            json!({"role": "assistant", "content": "s"}),
+            json!({"role": "assistant", "content": {"type": "thinking", "thinking": "c".repeat(9000)}}),
+            json!("x"),
+            json!([1]),
+        ] {
+            assert_eq!(lighter(&odd), (odd.clone(), 0));
+        }
+    }
 }
