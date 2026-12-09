@@ -444,7 +444,11 @@ ol.md-list { list-style: decimal }
 .md-list li.task.done .box { background: var(--success); border-color: var(--success) }
 .md-list li.task.done > span:last-child { color: var(--muted); text-decoration: line-through }
 .md .code { position: relative; min-width: 0 }
-.md .code .lang { position: absolute; top: 4px; right: 8px; font: var(--meta-size) var(--mono); color: var(--muted) }
+.md .code .lang { position: absolute; top: 4px; right: 52px; font: var(--meta-size) var(--mono); color: var(--muted) }
+/* Copy, over the code's top corner on the code's own ground. */
+.md .code .copy { position: absolute; top: 0; right: 0; z-index: 1; min-width: 44px; min-height: 44px; padding: 0 var(--gap); display: grid; place-items: center; border-radius: var(--small-radius); background: var(--well); color: var(--muted); font-size: var(--text-xs) }
+.md .code .copy:hover { color: var(--fg) }
+.md .code .copy svg { width: 1rem; height: 1rem }
 .md .code pre { white-space: pre; overflow-x: auto; overscroll-behavior-x: contain; overflow-wrap: normal }
 .md .code code, .md pre code { background: none; color: inherit; padding: 0; font-size: inherit }
 .tbl { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; border-radius: var(--row-radius); border: 1px solid var(--edge) }
@@ -599,6 +603,20 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 /* The composer's images and bar */
 .round.attach { color: var(--muted) }
 .round.attach:hover:not(:disabled) { color: var(--fg); background: var(--hover) }
+/* The earlier prompts' chevrons, beside attach while they show; the chips
+   yield the room. */
+.recall { flex: none; display: flex }
+.round.step { color: var(--muted) }
+.round.step:hover:not(:disabled) { color: var(--fg); background: var(--hover) }
+.round.step:disabled { opacity: .4 }
+/* A message is pressed, not selected: a long press opens Copy. */
+.tx .prompt, .tx .say { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none }
+/* Over the transcript's foot, taking no room: back to the latest message
+   (at the right) and what a copy says (in the middle). */
+.jumpwrap { flex: none; position: relative; height: 0; z-index: 3 }
+.round.jump { position: absolute; right: var(--inset); bottom: var(--gap); background: var(--popover); border: 1px solid color-mix(in srgb, var(--border-strong) 80%, transparent); box-shadow: var(--island-shadow); color: var(--fg) }
+.round.jump:hover { background: color-mix(in srgb, var(--popover) 92%, var(--fg)) }
+.toast { position: absolute; left: 50%; bottom: calc(var(--gap) + 7px); transform: translateX(-50%); max-width: calc(100% - 2 * 44px - 4 * var(--inset)); padding: 6px var(--inset); border-radius: 999px; background: var(--popover); border: 1px solid var(--border); box-shadow: var(--island-shadow); font-size: var(--text-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none }
 .thumbs { display: flex; gap: var(--gap); overflow-x: auto; padding: 0 0 var(--gap) }
 .thumbs li { position: relative; flex: none }
 .thumbs img { width: 64px; height: 64px; object-fit: cover; border-radius: var(--row-radius); display: block; border: 1px solid var(--edge) }

@@ -1271,3 +1271,9 @@ test('edgeSwipe opens a drawer only from a narrow edge, on a mostly sideways mov
   // The box is the shell's, wherever it sits on a wide screen.
   assert.equal(edgeSwipe(at(210), at(260), { left: 200, right: 840 }), 'left');
 });
+
+test('a code block’s copy button is a 44 px target over the code’s corner', () => {
+  assert.match(rule('.md .code .copy'), /min-width: 44px/);
+  assert.match(rule('.md .code .copy'), /min-height: 44px/);
+  assert.match(rule('.md .code .copy'), /position: absolute/);
+});

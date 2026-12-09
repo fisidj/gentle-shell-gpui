@@ -4,7 +4,7 @@
 // nodes, never HTML, so agent text can't become markup; links open only
 // http(s) and mailto.
 
-import { h } from './dom.js';
+import { h, icon } from './dom.js';
 import { mermaidDiagram, diagramView } from './surfaces.js';
 import { t } from './i18n.js';
 
@@ -185,9 +185,47 @@ function codeBlock(code, lang) {
     const spec = mermaidDiagram(code);
     if (spec) return h('figure', { class: 'md-diagram' }, diagramView(spec), h('figcaption', {}, t('rich.mermaid')));
   }
+  // Copy, in the block's corner: it says Copied (or that it couldn't) for a
+  // moment, then shows its icon again.
+  const copy = h('button', { class: 'copy', type: 'button', 'aria-label': t('copy.code') }, icon('copy'));
+  copy.addEventListener('click', async () => {
+    copy.replaceChildren((await copyText(code)) ? t('copy.done') : t('copy.failed'));
+    setTimeout(() => copy.replaceChildren(icon('copy')), COPIED_MS);
+  });
   return h('div', { class: 'code' },
     lang ? h('span', { class: 'lang' }, lang) : null,
+    copy,
     h('pre', {}, h('code', {}, code)));
+}
+
+// How long a copy says it copied.
+export const COPIED_MS = 2000;
+
+// `text` on the clipboard: through the Clipboard API, else (an older browser,
+// or one that refuses it) the old way, a hidden field's text selected and
+// copied. Whether it worked.
+export async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const field = document.createElement('textarea');
+    field.value = text;
+    field.setAttribute('readonly', '');
+    field.setAttribute('aria-hidden', 'true');
+    Object.assign(field.style, { position: 'fixed', top: '0', left: '0', opacity: '0', pointerEvents: 'none' });
+    document.body.append(field);
+    field.select();
+    field.setSelectionRange?.(0, text.length);
+    let done = false;
+    try {
+      done = document.execCommand('copy');
+    } catch {
+      done = false;
+    }
+    field.remove();
+    return done;
+  }
 }
 
 // Lines of one paragraph: a line break where the agent broke the line.

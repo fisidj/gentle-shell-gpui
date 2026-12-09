@@ -1708,3 +1708,197 @@ test('the phase label of Gentle Shell’s session feed goes before the inferred 
   ]);
   assert.deepEqual(p.seen().transcript, [...SAID, 'tool failed', 'tool failed', 'worked'], 'the feed draws nothing in the transcript');
 });
+
+// S17 (P7a): the desktop's keyboard actions, by touch.
+
+// The transcript, and a long press on `el` in it: the finger down, held for
+// the press's time unless it moves (`move`, a pointer position) or the
+// transcript scrolls first (`scroll`), then lifted.
+const transcript = (p) => p.screen.find((e) => e.className === 'tx');
+const fire = (el, type, event = {}) => {
+  for (const fn of [...(el.listeners?.[type] || [])]) fn({ type, currentTarget: el, clientX: 100, clientY: 300, button: 0, pointerType: 'touch', preventDefault() { this.prevented = true; }, stopPropagation() {}, ...event });
+};
+async function longPress(p, el, { move, scroll } = {}) {
+  const tx = transcript(p);
+  fire(tx, 'pointerdown', { target: el });
+  if (move) fire(tx, 'pointermove', { target: el, ...move });
+  if (scroll) fire(tx, 'scroll', { target: tx });
+  await p.wait(500);
+  fire(tx, 'pointerup', { target: el });
+  await p.settle();
+}
+// The open sheet's buttons, by their text.
+const sheetButtons = (sheet) => { const found = []; sheet.find((e) => { if (e.tag === 'button' && e.className !== 'iconbtn') found.push(e.textContent); return false; }); return found; };
+const toast = (p) => p.screen.find((e) => e.className === 'toast');
+const agentSaid = (p, text) => p.screen.find((e) => e.className === 'say' && e.textContent === text);
+const youSaid = (p, text) => p.screen.find((e) => e.className === 'prompt' && e.children.find((c) => c.tag === 'span')?.textContent === text);
+
+test('a long press on the agent’s message opens Copy, which puts its text on the clipboard and says Copied for a moment; a press that moves or scrolls opens nothing', async () => {
+  const p = await conversationWith();
+  const say = agentSaid(p, 'Hi');
+  // A press that moves, or a scroll under it, is no long press.
+  await longPress(p, say.children[0], { move: { clientX: 100, clientY: 340 } });
+  await longPress(p, say.children[0], { scroll: true });
+  assert.equal(p.sheet('Message'), null);
+  await longPress(p, say.children[0]);
+  const sheet = p.sheet('Message');
+  assert.ok(sheet, 'the message sheet is open');
+  // Not the reader's own: nothing to edit.
+  assert.deepEqual(sheetButtons(sheet), ['Copy']);
+  await p.tap(p.button(sheet, 'Copy'));
+  assert.deepEqual(p.copied, ['Hi']);
+  assert.equal(p.sheet('Message'), null, 'the sheet closes');
+  assert.deepEqual([toast(p).hidden, toast(p).textContent], [false, 'Copied']);
+  await p.wait(2000);
+  assert.equal(toast(p).hidden, true);
+  // Nothing else changed.
+  assert.deepEqual(p.seen(), IDLE);
+});
+
+test('the context menu on a message opens the same sheet, and a clipboard that refuses says it couldn’t copy', async () => {
+  const p = page({ model: MODELS.mythos, binding: INHERITED, copyFails: true });
+  p.snapshot({ state: { model: MODELS.opus }, messages: HISTORY });
+  await p.settle();
+  const event = {};
+  fire(transcript(p), 'contextmenu', Object.assign(event, { target: youSaid(p, 'Hello'), preventDefault() { event.prevented = true; } }));
+  await p.settle();
+  assert.equal(event.prevented, true, 'the browser’s own menu stays shut');
+  assert.deepEqual(sheetButtons(p.sheet('Message')), ['Copy', 'Edit and resend']);
+  await p.tap(p.button(p.sheet('Message'), 'Copy'));
+  assert.deepEqual(p.copied, ['Hello']);
+  assert.equal(toast(p).textContent, 'Couldn’t copy');
+});
+
+test('Edit and resend on the reader’s own message puts its text and images back in the field, before what is typed, and takes nothing off the transcript', async () => {
+  const p = page({ model: MODELS.mythos, binding: INHERITED });
+  const shot = { type: 'image', mimeType: 'image/png', data: 'AAAA' };
+  p.snapshot({ state: { model: MODELS.opus }, messages: [{ role: 'user', content: [{ type: 'text', text: 'Fix the bug' }, shot] }, { role: 'assistant', content: [{ type: 'text', text: 'Done' }] }] });
+  await p.settle();
+  p.type('and the test');
+  await longPress(p, youSaid(p, 'Fix the bug').children[1]);
+  await p.tap(p.button(p.sheet('Message'), 'Edit and resend'));
+  assert.equal(p.sheet('Message'), null, 'the sheet closes');
+  assert.deepEqual(p.seen(), { ...IDLE, field: 'Fix the bug\nand the test', images: 1, transcript: ['you: Fix the bug [1 image]', 'agent: Done'] });
+  assert.equal(p.document.activeElement, p.field());
+  await p.send();
+  assert.deepEqual(p.commands[0].command, { type: 'prompt', message: 'Fix the bug\nand the test', images: [shot] });
+});
+
+test('the composer steps through the reader’s earlier prompts here, newest first, by its chevrons, a swipe or the arrow keys; typing leaves the history', async () => {
+  // No earlier prompt: no chevrons.
+  const empty = page({ model: MODELS.mythos, binding: INHERITED });
+  empty.snapshot({ state: { model: MODELS.opus }, messages: [] });
+  await empty.settle();
+  assert.equal(empty.screen.find((e) => e.className === 'recall').hidden, true);
+
+  const p = page({ model: MODELS.mythos, binding: INHERITED });
+  p.snapshot({ state: { model: MODELS.opus }, messages: [
+    { role: 'user', content: 'first' }, { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+    { role: 'user', content: 'second' }, { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+  ] });
+  await p.settle();
+  const recall = () => p.screen.find((e) => e.className === 'recall');
+  const chevron = (label) => recall().find((e) => e.attrs['aria-label'] === label);
+  const state = () => [p.field().value, recall().hidden, chevron('Earlier prompt').disabled, chevron('Later prompt').disabled];
+  const typing = async (text) => { p.type(text); fire(p.field(), 'input', { target: p.field() }); await p.settle(); };
+  const key = async (name, at) => { p.field().selectionStart = p.field().selectionEnd = at ?? p.field().value.length; fire(p.field(), 'keydown', { key: name }); await p.settle(); };
+  const form = p.screen.find((e) => e.tag === 'form' && e.className === 'composer');
+  const swipe = async (dy) => {
+    fire(form, 'touchstart', { target: p.field(), touches: [{ clientX: 100, clientY: 600 }] });
+    fire(form, 'touchend', { target: p.field(), changedTouches: [{ clientX: 104, clientY: 600 + dy }] });
+    await p.settle();
+  };
+  const trace = [['empty', state()]];
+  await p.tap(chevron('Earlier prompt'));
+  trace.push(['up', state()]);
+  await p.tap(chevron('Earlier prompt'));
+  trace.push(['up', state()]);
+  await p.tap(chevron('Later prompt'));
+  trace.push(['down', state()]);
+  await p.tap(chevron('Later prompt'));
+  trace.push(['down', state()]);
+  assert.deepEqual(trace, [
+    ['empty', ['', false, false, true]],
+    ['up', ['second', false, false, false]],
+    ['up', ['first', false, true, false]],
+    ['down', ['second', false, false, false]],
+    ['down', ['', false, false, true]],
+  ]);
+  // Typing over a recalled prompt leaves the history with what was typed;
+  // the arrow keys then move in the text as before.
+  await p.tap(chevron('Earlier prompt'));
+  await typing('second, again');
+  assert.deepEqual(state().slice(0, 2), ['second, again', true]);
+  await key('ArrowUp', 0);
+  assert.equal(p.field().value, 'second, again');
+  // An empty field shows them again; the arrow keys on the first and last
+  // line step too, but not with Shift (selecting).
+  await typing('');
+  assert.equal(recall().hidden, false);
+  await key('ArrowUp', 0);
+  await key('ArrowUp', 0);
+  assert.equal(p.field().value, 'first');
+  await key('ArrowDown');
+  assert.equal(p.field().value, 'second');
+  p.field().selectionStart = 0;
+  fire(p.field(), 'keydown', { key: 'ArrowUp', shiftKey: true });
+  assert.equal(p.field().value, 'second');
+  await key('ArrowDown');
+  assert.equal(p.field().value, '');
+  // A swipe up on the composer goes back, a swipe down forward.
+  await swipe(-80);
+  assert.equal(p.field().value, 'second');
+  await swipe(-80);
+  await swipe(80);
+  assert.equal(p.field().value, 'second');
+  // A recalled prompt sends as typed, and the field is empty again.
+  await p.send();
+  assert.deepEqual(p.commands[0].command, { type: 'prompt', message: 'second' });
+  assert.deepEqual(state().slice(0, 2), ['', false]);
+});
+
+test('scrolled away from the end, a round button brings back the latest message and the transcript follows the end again', async () => {
+  const p = await conversationWith();
+  const tx = transcript(p);
+  const jump = () => p.screen.find((e) => e.attrs['aria-label'] === 'Go to the latest message');
+  assert.equal(jump().hidden, true, 'at the end: no button');
+  Object.defineProperty(tx, 'scrollHeight', { value: 2000, configurable: true });
+  tx.clientHeight = 500;
+  tx.scrollTop = 900;
+  fire(tx, 'scroll', { target: tx });
+  await p.settle();
+  assert.equal(jump().hidden, false);
+  // New lines while away keep the place read.
+  p.record({ type: 'agent_start' });
+  await p.settle();
+  assert.equal(tx.scrollTop, 900);
+  await p.tap(jump());
+  assert.deepEqual([tx.scrollTop, jump().hidden], [2000, true]);
+  Object.defineProperty(tx, 'scrollHeight', { value: 2600, configurable: true });
+  p.record({ type: 'agent_settled' });
+  await p.settle();
+  assert.equal(tx.scrollTop, 2600, 'following the end again');
+});
+
+test('the conversation header has a + that opens the new-session screen, between the task pill and Close', async () => {
+  const p = await conversationWith();
+  const head = p.screen.find((e) => e.className === 'convhead');
+  const plus = head.find((e) => e.attrs['aria-label'] === 'New session');
+  assert.deepEqual([plus.tag, plus.attrs.href, plus.find((e) => e.tag === 'svg').attrs['data-icon']], ['a', '#/machines', 'plus']);
+  assert.deepEqual(head.children.map((e) => e.attrs['aria-label'] ?? e.className), ['Workspaces', 'Back to Inbox', 'todo-pill', 'New session', 'Close this session', 'Tools']);
+});
+
+test('as before, typing grows the field to its text and Ctrl or ⌘ with Enter sends', async () => {
+  const p = await conversationWith();
+  Object.defineProperty(p.field(), 'scrollHeight', { value: 72, configurable: true });
+  p.type('Fix the bug');
+  fire(p.field(), 'input', { target: p.field() });
+  assert.equal(p.field().style.height, '72px');
+  fire(p.field(), 'keydown', { key: 'Enter' });
+  await p.settle();
+  assert.deepEqual(p.commands, [], 'Enter alone is a new line');
+  fire(p.field(), 'keydown', { key: 'Enter', ctrlKey: true });
+  await p.settle();
+  fire(p.field(), 'keydown', { key: 'Enter', metaKey: true });
+  assert.deepEqual(p.commands.map((x) => x.command), [{ type: 'prompt', message: 'Fix the bug' }]);
+});

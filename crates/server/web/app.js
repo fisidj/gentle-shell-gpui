@@ -6,7 +6,7 @@
 // Agent text is untrusted: it only ever reaches the page as text nodes.
 
 import { h, append, icon } from './dom.js';
-import { markdown } from './rich.js';
+import { markdown, copyText, COPIED_MS } from './rich.js';
 import { surface, snapshotOf, eventMessage, kindName, diffBlock } from './surfaces.js';
 import { t, locale, language, setLanguage, pickLanguage, phoneLanguages, readChoice, saveChoice } from './i18n.js';
 
@@ -1649,6 +1649,9 @@ function userBubble(item, ctx) {
       h('button', { class: 'btn sec small', type: 'button', 'data-key': `unsent-${item.id}-edit`, onclick: () => ctx.edit?.(item.id) }, t('send.edit'))));
 }
 
+// What the agent's message says: its text blocks, as written.
+const saidText = (item) => item.blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n\n').trim();
+
 // `ctx.surfaces` holds the surfaces by id, the latest version of each, and
 // `ctx.surfaceCtx(snap)` what a surface sends the reader's edits with.
 export function renderItem(item, expanded = new Set(), ctx = {}) {
@@ -1656,7 +1659,7 @@ export function renderItem(item, expanded = new Set(), ctx = {}) {
     case 'user':
       return userBubble(item, ctx);
     case 'assistant': {
-      const text = item.blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n\n').trim();
+      const text = saidText(item);
       const thoughts = item.blocks.filter((b) => b.type === 'thinking').map((b) => thinkingRow(thinkingLook(b, item.streaming)));
       if (!text && !item.error && !thoughts.length) return h('span', { hidden: true });
       const say = text || item.error ? h('div', { class: 'say' }, h('div', { class: 'md' },
@@ -2276,6 +2279,12 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
   return { c, loadSnapshot, applyRecord, outgoing };
 }
 
+// A long press on a message: held this long (ms), moving no further (px).
+const LONG_PRESS = 500;
+const PRESS_SLOP = 10;
+// A swipe on the composer that steps through the earlier prompts (px).
+const SWIPE_TRAVEL = 40;
+
 function conversation(machineId, sessionId) {
   const meta = () => findSession(machineId, sessionId);
   const { c, loadSnapshot, applyRecord, outgoing } = transcriptModel({
@@ -2331,10 +2340,19 @@ function conversation(machineId, sessionId) {
     h('span', { class: 'phase' }, h('span', { class: 'flower', 'aria-hidden': 'true' }, '✻'), thinkingLabel), stopButton);
   const stopError = h('p', { class: 'err', role: 'alert' });
   const queued = h('ul', { class: 'queued', 'aria-label': t('conv.queued') });
-  const input = h('textarea', { id: 'composer', rows: '1', placeholder: t('conv.placeholder'), autocomplete: 'off', oninput: grow, onpaste: paste, onkeydown: (e) => {
+  const input = h('textarea', { id: 'composer', rows: '1', placeholder: t('conv.placeholder'), autocomplete: 'off', oninput: typed, onpaste: paste, onkeydown: (e) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       send();
+    }
+    // A hardware keyboard's arrows step through the earlier prompts from
+    // the field's first line (up) or last line (down), as the chevrons do.
+    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
+      const value = input.value;
+      const edge = e.key === 'ArrowUp'
+        ? value.lastIndexOf('\n', (input.selectionStart ?? 0) - 1) < 0
+        : value.indexOf('\n', input.selectionEnd ?? value.length) < 0;
+      if (edge && recall(e.key === 'ArrowUp' ? 1 : -1)) e.preventDefault();
     }
   } });
   const picker = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', multiple: true, hidden: true, onchange: (e) => {
@@ -2342,6 +2360,11 @@ function conversation(machineId, sessionId) {
     e.target.value = '';
   } });
   const attachButton = h('button', { class: 'round attach', type: 'button', 'aria-label': t('conv.attach'), onclick: () => picker.click() }, icon('clip'));
+  // The reader's earlier prompts here, newest first: the chevrons show while
+  // the field is empty or holds one of them.
+  const olderButton = h('button', { class: 'round step', type: 'button', 'aria-label': t('conv.recall_older'), onclick: () => recall(1) }, icon('chevu'));
+  const newerButton = h('button', { class: 'round step', type: 'button', 'aria-label': t('conv.recall_newer'), onclick: () => recall(-1) }, icon('chevd'));
+  const recallBar = h('span', { class: 'recall', hidden: true }, olderButton, newerButton);
   const thumbs = h('ul', { class: 'thumbs', 'aria-label': t('conv.images') });
   const chips = h('div', { class: 'cbar', role: 'toolbar', 'aria-label': t('conv.session') });
   // A chip's or the task pill's tool, opened in the tool drawer.
@@ -2355,7 +2378,23 @@ function conversation(machineId, sessionId) {
     e.preventDefault();
     send();
   } }, thumbs, h('label', { class: 'sr', for: 'composer' }, t('conv.message_label')), input,
-  h('div', { class: 'ctrls' }, attachButton, chips, sendButton), sendError, picker);
+  h('div', { class: 'ctrls' }, attachButton, recallBar, chips, sendButton), sendError, picker);
+  // A swipe up on the composer recalls an earlier prompt, down a later one,
+  // while the chevrons show and the field has nothing of its own to scroll.
+  let swipeFrom = null;
+  form.addEventListener('touchstart', (e) => {
+    const at = e.touches?.[0];
+    swipeFrom = at && e.touches.length === 1 ? { x: at.clientX, y: at.clientY } : null;
+  });
+  form.addEventListener('touchend', (e) => {
+    const at = e.changedTouches?.[0];
+    const from = swipeFrom;
+    swipeFrom = null;
+    if (!from || !at || recallBar.hidden || input.scrollHeight > input.clientHeight + 1) return;
+    const dx = at.clientX - from.x;
+    const dy = at.clientY - from.y;
+    if (Math.abs(dy) >= SWIPE_TRAVEL && Math.abs(dy) > 2 * Math.abs(dx)) recall(dy < 0 ? 1 : -1);
+  });
 
   const closeButton = h('button', { class: 'iconbtn close', type: 'button', 'aria-label': t('conv.close_session'), onclick: askClose }, icon('x'));
   // The desktop's title bar: the workspaces drawer's button, the session's
@@ -2364,11 +2403,16 @@ function conversation(machineId, sessionId) {
   // tools drawer's button.
   const leftButton = h('button', { class: 'iconbtn', type: 'button', 'aria-label': t('drawer.workspaces'), 'aria-controls': 'drawer-left', 'aria-expanded': 'false', onclick: (e) => drawers.open('left', e.currentTarget) }, icon('panel-l'));
   const rightButton = h('button', { class: 'iconbtn', type: 'button', 'aria-label': t('drawer.tools'), 'aria-controls': 'drawer-right', 'aria-expanded': 'false', onclick: (e) => drawers.open('right', e.currentTarget) }, icon('panel-r'));
-  const panel = h('main', { class: 'panel' }, tx, ended, asks, h('div', { class: 'thinkwrap' }, thinking, stopError), queued, form);
+  // Over the transcript's foot: back to the latest message while scrolled
+  // away from it, and what a copy says.
+  const jumpButton = h('button', { class: 'round jump', type: 'button', hidden: true, 'aria-label': t('conv.jump_latest'), onclick: jumpToLatest }, icon('down'));
+  const toast = h('p', { class: 'toast', role: 'status', hidden: true });
+  const panel = h('main', { class: 'panel' }, tx, h('div', { class: 'jumpwrap' }, toast, jumpButton), ended, asks, h('div', { class: 'thinkwrap' }, thinking, stopError), queued, form);
   const head = h('header', { class: 'convhead' },
     leftButton,
     h('a', { class: 'wschip', href: '#/', 'aria-label': t('nav.back_inbox') }, avatar, h('span', { class: 'tw' }, title, where), icon('chevd', 'cd')),
     todoBar,
+    h('a', { class: 'iconbtn', href: '#/machines', 'aria-label': t('nav.new_session') }, icon('plus')),
     closeButton,
     rightButton);
   // The drawers, the desktop's rails: the workspaces from the left, the
@@ -2414,7 +2458,93 @@ function conversation(machineId, sessionId) {
   }
   tx.addEventListener('scroll', () => {
     c.stick = tx.scrollHeight - tx.scrollTop - tx.clientHeight < 80;
+    drawJump();
   });
+  function drawJump() {
+    jumpButton.hidden = c.stick || !c.loaded;
+  }
+  function jumpToLatest() {
+    c.stick = true;
+    tx.scrollTop = tx.scrollHeight;
+    drawJump();
+  }
+
+  // A long press (or the context menu) on one of the reader's messages or
+  // the agent's opens what can be done with it: Copy, and on the reader's
+  // own, Edit and resend. A press that moves or scrolls is none; the tap
+  // that ends one opens nothing under the finger.
+  let press = null;
+  let pressedAt = 0; // when a long press last opened the sheet
+  let swallowClick = false;
+  const pressedItem = (target) => {
+    const node = target?.closest?.('.prompt, .say');
+    if (!node || node.closest('.outbox')) return null;
+    return c.items.find((item) => (item.kind === 'user' || item.kind === 'assistant') && item.el?.contains(node)) || null;
+  };
+  const cancelPress = () => {
+    if (press) clearTimeout(press.timer);
+    press = null;
+  };
+  tx.addEventListener('pointerdown', (e) => {
+    cancelPress();
+    swallowClick = false;
+    const item = e.button > 0 ? null : pressedItem(e.target);
+    if (!item) return;
+    press = { x: e.clientX, y: e.clientY, timer: setTimeout(() => {
+      press = null;
+      swallowClick = true;
+      messageActions(item);
+    }, LONG_PRESS) };
+  });
+  tx.addEventListener('pointermove', (e) => {
+    if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > PRESS_SLOP) cancelPress();
+  });
+  for (const type of ['pointerup', 'pointercancel', 'scroll']) tx.addEventListener(type, cancelPress);
+  tx.addEventListener('contextmenu', (e) => {
+    const item = pressedItem(e.target);
+    if (!item) return;
+    e.preventDefault();
+    // A touch's long press fires it too: one sheet, not two.
+    const opened = !press && Date.now() - pressedAt < LONG_PRESS * 2;
+    cancelPress();
+    if (!opened) messageActions(item);
+  });
+  tx.addEventListener('click', (e) => {
+    if (!swallowClick) return;
+    swallowClick = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+
+  function messageActions(item) {
+    pressedAt = Date.now();
+    const own = item.kind === 'user';
+    const text = own ? item.text : saidText(item) || item.error || '';
+    const option = (name, label, onclick) => h('button', { class: 'opt compact', type: 'button', onclick },
+      h('span', { class: 'oi', 'aria-hidden': 'true' }, icon(name)), h('span', { class: 'ol' }, h('b', {}, label)));
+    const sheet = openSheet(t('msg.title'), [
+      option('copy', t('copy.copy'), async () => {
+        const done = await copyText(text);
+        sheet.close();
+        say(done ? t('copy.done') : t('copy.failed'));
+      }),
+      own && !input.disabled ? option('pen', t('msg.edit_resend'), () => {
+        sheet.close();
+        // Its images the phone still has the data of.
+        restore(item.text, (item.images || []).filter(imageSrc).map((b) => ({ type: 'image', mimeType: b.mimeType, data: b.data, url: imageSrc(b) })));
+        input.focus();
+      }) : null,
+    ]);
+  }
+
+  // A short note over the transcript's foot (a copy done).
+  let toastWait = 0;
+  function say(text) {
+    toast.textContent = text;
+    toast.hidden = false;
+    clearTimeout(toastWait);
+    toastWait = setTimeout(() => { toast.hidden = true; }, COPIED_MS);
+  }
   // A question card, the keyboard or a new line resizing the transcript.
   const resized = new ResizeObserver(follow);
   resized.observe(tx);
@@ -2422,6 +2552,37 @@ function conversation(machineId, sessionId) {
   function grow() {
     input.style.height = 'auto';
     input.style.height = `${input.scrollHeight}px`;
+  }
+
+  // Typing leaves the earlier prompts: what is in the field is the reader's.
+  function typed() {
+    recalled = -1;
+    grow();
+    drawRecall();
+  }
+
+  // The prompt history: the reader's earlier prompts in this conversation,
+  // newest first, and the one the field holds (`recalled`, -1: none). One
+  // `step` back (1) or forward (-1), when it can go; forward from the newest
+  // empties the field.
+  let recalled = -1;
+  const earlierPrompts = () => c.items.filter((item) => item.kind === 'user' && item.text.trim()).map((item) => item.text).reverse();
+  const canRecall = () => !input.disabled && (recalled >= 0 || !input.value.trim()) && earlierPrompts().length > 0;
+  function recall(step) {
+    const prompts = earlierPrompts();
+    const at = Math.min(recalled + step, prompts.length - 1);
+    if (!canRecall() || at < -1 || at === recalled) return false;
+    recalled = at;
+    input.value = at < 0 ? '' : prompts[at];
+    grow();
+    input.setSelectionRange?.(input.value.length, input.value.length);
+    drawRecall();
+    return true;
+  }
+  function drawRecall() {
+    recallBar.hidden = !canRecall();
+    olderButton.disabled = recalled >= earlierPrompts().length - 1;
+    newerButton.disabled = recalled < 0;
   }
 
   // -- model
@@ -2557,7 +2718,9 @@ function conversation(machineId, sessionId) {
     attachButton.disabled = blocked;
     input.placeholder = working ? t('conv.placeholder_steer') : t('conv.placeholder');
     sendButton.setAttribute('aria-label', working ? t('conv.send_steer') : t('conv.send'));
+    drawRecall();
     follow();
+    drawJump();
   }
 
   function tick() {
@@ -2635,6 +2798,7 @@ function conversation(machineId, sessionId) {
     if ((!text && !images.length) || blockedSend() || input.disabled) return;
     const sent = images.splice(0, images.length);
     input.value = '';
+    recalled = -1;
     drawThumbs();
     grow();
     dispatch(text, sent);
@@ -2717,6 +2881,7 @@ function conversation(machineId, sessionId) {
   // Put `text` and `sent` back in the composer, before what is there now.
   function restore(text, sent) {
     input.value = [text, input.value].filter(Boolean).join('\n');
+    recalled = -1;
     images.unshift(...sent);
     drawThumbs();
     grow();

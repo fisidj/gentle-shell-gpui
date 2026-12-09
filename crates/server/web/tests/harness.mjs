@@ -4,6 +4,7 @@
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import * as i18n from '../i18n.js';
+import { COPIED_MS } from '../rich.js';
 
 const js = readFileSync(new URL('../app.js', import.meta.url), 'utf8')
   .replace(/^import .*$/gm, '')
@@ -121,7 +122,8 @@ export class ServerRefusal {
 // English unless set. `clear_queue` answers what it took out of the queue,
 // `host.queue` (`{ steering, followUp }`), and `abort` fails with
 // `host.abort` when it is an `Error`. `host.layout(el)`, when set, says
-// where an element sits (`{ top }`).
+// where an element sits (`{ top }`). What the reader copies goes in
+// `copied`; the clipboard refuses it while `host.copyFails` is set.
 export function page(host) {
   i18n.setLanguage(host.language ?? 'en');
   const root = new FakeElement('html');
@@ -203,6 +205,7 @@ export function page(host) {
   // `clock.now` is set.
   const timers = new Map();
   let timerId = 0;
+  const copied = [];
   const clock = { now: null };
   class FakeDate extends Date { static now() { return clock.now ?? super.now(); } }
   // Stand-ins for app.js's imports (stripped above), then what the screen
@@ -211,6 +214,7 @@ export function page(host) {
     ...i18n,
     h, append, icon: (name) => Object.assign(new FakeElement('svg'), { attrs: { 'data-icon': name } }), surface: () => null, snapshotOf: () => null,
     markdown: (text) => { const el = new FakeElement('div'); el.append(String(text)); return el; },
+    copyText: async (text) => { copied.push(text); return !host.copyFails; }, COPIED_MS,
     eventMessage: () => '', kindName: () => '', diffBlock: () => new FakeElement('div'),
     document, requestAnimationFrame: (f) => frames.push(f), cancelAnimationFrame() {}, ResizeObserver: class { observe() {} disconnect() {} },
     setInterval: () => 1, clearInterval() {},
@@ -395,7 +399,7 @@ export function page(host) {
   };
   return {
     document, view, screen, settle, chip, open, sheet, row, errors, asked, sent, run, button, tap, defined,
-    context, commands, ran, gets, timers, clock, field, type, pick, send, seen, wait, reopens,
+    context, commands, ran, gets, timers, clock, field, type, pick, send, seen, wait, reopens, copied,
     snapshot: (snap) => handlers.snapshot(snap),
     record: (r) => handlers.record(r),
     ended: (data) => handlers.ended(data),

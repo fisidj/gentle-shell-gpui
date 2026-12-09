@@ -14,7 +14,7 @@ class FakeText extends FakeNode {
   constructor(data) { super(); this.data = data; }
 }
 class FakeElement extends FakeNode {
-  constructor(tag) { super(); Object.assign(this, { tagName: tag.toUpperCase(), attrs: new Map(), childNodes: [], listeners: {}, className: '' }); }
+  constructor(tag) { super(); Object.assign(this, { tagName: tag.toUpperCase(), attrs: new Map(), childNodes: [], listeners: {}, className: '', style: {} }); }
   setAttribute(name, value) { this.attrs.set(name, String(value)); }
   getAttribute(name) { return this.attrs.has(name) ? this.attrs.get(name) : null; }
   removeAttribute(name) { this.attrs.delete(name); }
@@ -25,6 +25,10 @@ class FakeElement extends FakeNode {
   click() { for (const fn of this.listeners.click || []) fn({ type: 'click', currentTarget: this, preventDefault() {} }); }
   append(...nodes) { this.childNodes.push(...nodes.map((n) => (n instanceof FakeNode ? n : new FakeText(String(n))))); }
   replaceChildren(...nodes) { this.childNodes = []; this.append(...nodes); }
+  // A field's text selected, as the page's selection holds it; a node off
+  // the page.
+  select() { globalThis.document.selection = this.value; }
+  remove() { this.removed = true; }
 }
 const all = (el) => [el, ...(el.childNodes || []).flatMap(all)];
 const byTag = (el, tag) => all(el).filter((n) => n.tagName === tag);
@@ -80,6 +84,49 @@ test('headings, quotes, rules and code blocks; links open only http(s) and mailt
   assert.equal(byTag(root, 'EM')[0].textContent, 'it');
   assert.equal(safeUrl('javascript:alert(1)'), null);
   assert.deepEqual(tableCells('| a | b \\| c |'), ['a', 'b | c']);
+});
+
+test('a code block has a copy button that puts its code on the clipboard and says Copied; without the clipboard, the old way through a hidden field', async (t) => {
+  withDom(t);
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  t.after(() => Object.defineProperty(globalThis, 'navigator', saved));
+  // The waits the buttons set, run by the test.
+  const timers = [];
+  const realTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms) => timers.push({ fn, ms });
+  t.after(() => { globalThis.setTimeout = realTimeout; });
+  const written = [];
+  Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: async (text) => { written.push(text); } } }, configurable: true });
+  const tick = () => new Promise((r) => setImmediate(r));
+  const copyButton = (root) => byTag(root, 'BUTTON').find((b) => b.getAttribute('aria-label') === 'Copy code');
+  const root = md('```sh\nnpm test\n```');
+  copyButton(root).click();
+  await tick();
+  assert.deepEqual(written, ['npm test']);
+  assert.equal(copyButton(root).textContent, 'Copied');
+  // A moment later it shows its icon again.
+  assert.deepEqual(timers.map((x) => x.ms), [2000]);
+  timers.shift().fn();
+  assert.equal(byTag(copyButton(root), 'USE')[0]?.getAttribute('href'), '#i-copy');
+  // No clipboard (an older browser): the code goes through a hidden field,
+  // selected and copied, then taken off the page.
+  Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true });
+  const body = new FakeElement('body');
+  const copies = [];
+  Object.assign(globalThis.document, { body, execCommand: (name) => { copies.push([name, globalThis.document.selection]); return true; } });
+  const other = md('```\nconst a = 1;\n```');
+  copyButton(other).click();
+  await tick();
+  assert.deepEqual(copies, [['copy', 'const a = 1;']]);
+  assert.equal(body.childNodes.at(-1).removed, true);
+  assert.equal(copyButton(other).textContent, 'Copied');
+  // Neither way works: it says so.
+  globalThis.document.execCommand = () => false;
+  const third = md('```\nx\n```');
+  copyButton(third).click();
+  await tick();
+  assert.equal(copyButton(third).textContent, 'Couldn’t copy');
+  assert.deepEqual(written, ['npm test'], 'the clipboard was not asked again');
 });
 
 test('a mermaid flowchart becomes a diagram spec', () => {
