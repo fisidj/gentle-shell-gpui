@@ -135,6 +135,12 @@ pub enum PaletteAction {
     },
     /// Show the workspace at a recent folder, creating it when there is none.
     OpenFolder(PathBuf),
+    /// A place that is a folder or drive: the explorer opens there, as the
+    /// left panel's Places does.
+    OpenPlace(PathBuf),
+    /// A place that is a workspace (its index): go there and open one more
+    /// agent, as the left panel's Places does.
+    OpenProjectAgent(usize),
     /// Select the machine whose key it is, as its row in the sidebar's
     /// Machines does: ⌘O browses its folders.
     SelectMachine(String),
@@ -242,6 +248,55 @@ pub struct WorkspaceRow {
     pub activity: Activity,
 }
 
+/// The groups of Places, in their order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaceGroup {
+    Projects,
+    Favourites,
+    ThisComputer,
+}
+
+impl PlaceGroup {
+    pub const ALL: [PlaceGroup; 3] = [
+        PlaceGroup::Projects,
+        PlaceGroup::Favourites,
+        PlaceGroup::ThisComputer,
+    ];
+
+    /// Its name, as the left panel's Places heads it.
+    pub fn label(self, cx: &App) -> String {
+        language::text(
+            cx,
+            match self {
+                PlaceGroup::Projects => "workspace.places.projects",
+                PlaceGroup::Favourites => "workspace.places.favourites",
+                PlaceGroup::ThisComputer => "workspace.places.this_computer",
+            },
+        )
+    }
+
+    /// The icon of a folder or drive in it.
+    pub fn icon(self) -> IconName {
+        match self {
+            PlaceGroup::Projects => IconName::Folder,
+            PlaceGroup::Favourites => IconName::Star,
+            PlaceGroup::ThisComputer => IconName::HardDrive,
+        }
+    }
+}
+
+/// A place (the left panel's Places), which the switcher lists when tabs
+/// are horizontal and there is no left panel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaceRow {
+    pub group: PlaceGroup,
+    pub name: String,
+    pub folder: PathBuf,
+    /// A project that is a workspace (its index): one more agent there.
+    /// Otherwise the explorer opens at `folder`.
+    pub workspace: Option<usize>,
+}
+
 /// What a workspace's agents are doing: how many work and how many wait on
 /// you (an agent that waits isn't counted as working).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -273,6 +328,9 @@ pub struct PaletteInput {
     /// Folders recently opened or closed as workspaces, most recent first,
     /// without those open now.
     pub recent: Vec<PathBuf>,
+    /// Places, listed after the workspaces; none when the left panel shows
+    /// them.
+    pub places: Vec<PlaceRow>,
     /// The current workspace's root, for files and branches.
     pub root: PathBuf,
     pub category: Category,
@@ -312,6 +370,7 @@ pub struct PaletteView {
     commands: Vec<Row>,
     workspaces: Vec<WorkspaceRow>,
     recent: Vec<PathBuf>,
+    places: Vec<PlaceRow>,
     root: PathBuf,
     files: Option<Vec<FileEntry>>,
     branches: Option<Vec<Branch>>,
@@ -394,6 +453,7 @@ impl PaletteView {
             commands,
             workspaces: input.workspaces,
             recent: input.recent,
+            places: input.places,
             root: input.root,
             files: None,
             branches: None,

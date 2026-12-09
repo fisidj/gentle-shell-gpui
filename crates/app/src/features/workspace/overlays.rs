@@ -63,6 +63,7 @@ impl Workspace {
             commands,
             workspaces,
             recent: self.recent_folders_without_workspace(),
+            places: self.switcher_places(cx),
             root: self.root(),
             category,
             tab_layout: self.tab_layout,
@@ -343,6 +344,8 @@ impl Workspace {
                 self.create_workspace(Some(name), root, window, cx);
             }
             PaletteAction::OpenFolder(folder) => self.show_folder(folder, window, cx),
+            PaletteAction::OpenPlace(folder) => self.open_place(folder, window, cx),
+            PaletteAction::OpenProjectAgent(index) => self.open_project_agent(index, window, cx),
             PaletteAction::SelectMachine(fingerprint) => {
                 self.selected_machine = Some(fingerprint);
                 cx.notify();

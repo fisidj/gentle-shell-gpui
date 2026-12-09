@@ -39,6 +39,7 @@ fn open(cx: &mut TestAppContext, root: PathBuf) -> (Entity<PaletteView>, &mut Vi
         commands: Vec::new(),
         workspaces: Vec::new(),
         recent: Vec::new(),
+        places: Vec::new(),
         root,
         category: Category::Commands,
         tab_layout: TabLayout::Horizontal,

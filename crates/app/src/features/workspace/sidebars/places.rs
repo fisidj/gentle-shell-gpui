@@ -3,11 +3,13 @@
 //! at), Favourites (folders starred in the explorer) and This computer (the
 //! drives on Windows; the home folder and `/` elsewhere). A folder or drive
 //! opens the explorer there; a workspace goes to it and opens one more
-//! agent. The compact rail keeps one button that opens the explorer.
+//! agent. The compact rail keeps one button that opens the explorer; with
+//! horizontal tabs (no left panel) the workspace switcher lists them.
 
 use super::super::badge::workspace_avatar;
 use super::parts::ROW;
 use super::*;
+use crate::features::palette::{PlaceGroup, PlaceRow};
 use crate::features::workspaces::IGNORE_CASE;
 use crate::shared::language;
 use gentle_core::remote_machines::folder_group;
@@ -117,8 +119,58 @@ impl Workspace {
             .collect()
     }
 
+    /// Places in their order: Projects (the workspaces, then the recent
+    /// folders no workspace is open at), Favourites, This computer.
+    /// A folder's name is its own, a drive's or home's as This computer
+    /// gives it.
+    pub(in crate::features::workspace) fn place_rows(&self, cx: &App) -> Vec<PlaceRow> {
+        let folder = |group, name: Option<String>, folder: PathBuf| PlaceRow {
+            group,
+            name: name.unwrap_or_else(|| folder_group(&folder.to_string_lossy(), IGNORE_CASE).1),
+            folder,
+            workspace: None,
+        };
+        let workspaces = self
+            .spaces
+            .iter()
+            .enumerate()
+            .map(|(index, space)| PlaceRow {
+                group: PlaceGroup::Projects,
+                name: space.name.clone(),
+                folder: space.root.clone(),
+                workspace: Some(index),
+            });
+        let recent = self
+            .recent_projects()
+            .into_iter()
+            .map(|path| folder(PlaceGroup::Projects, None, path));
+        let favourites = self
+            .places
+            .favourites
+            .iter()
+            .map(|path| folder(PlaceGroup::Favourites, None, PathBuf::from(path)));
+        let computer = self
+            .this_computer(cx)
+            .into_iter()
+            .map(|(name, path)| folder(PlaceGroup::ThisComputer, Some(name.to_string()), path));
+        workspaces
+            .chain(recent)
+            .chain(favourites)
+            .chain(computer)
+            .collect()
+    }
+
+    /// Places for the title-bar workspace switcher: with horizontal tabs
+    /// there is no left panel to show them in.
+    pub(in crate::features::workspace) fn switcher_places(&self, cx: &App) -> Vec<PlaceRow> {
+        if self.tab_layout == TabLayout::Vertical {
+            return Vec::new();
+        }
+        self.place_rows(cx)
+    }
+
     /// A project that is a workspace: go there and open one more agent.
-    pub(super) fn open_project_agent(
+    pub(in crate::features::workspace) fn open_project_agent(
         &mut self,
         index: usize,
         window: &mut Window,
@@ -132,7 +184,7 @@ impl Workspace {
     }
 
     /// A folder or drive: the explorer opens exactly there.
-    pub(super) fn open_place(
+    pub(in crate::features::workspace) fn open_place(
         &mut self,
         folder: PathBuf,
         window: &mut Window,
@@ -151,6 +203,8 @@ impl Workspace {
         }
         let text = |key: &'static str, cx: &App| language::text(cx, key);
         let folder_tip = text("workspace.places.open_folder_tip", cx);
+        let agent_tip = text("workspace.places.open_workspace_tip", cx);
+        let places = self.place_rows(cx);
         let mut section = v_flex().gap_px().child(
             h_flex()
                 .px_2()
@@ -158,85 +212,60 @@ impl Workspace {
                 .pb_1()
                 .child(ui::section_label(text("workspace.places.section", cx))),
         );
-
-        section = section.child(Self::quiet_row(text("workspace.places.projects", cx), 0.));
-        let agent_tip = text("workspace.places.open_workspace_tip", cx);
-        for (index, space) in self.spaces.iter().enumerate() {
-            section = section.child(self.place_row(
-                ("places-workspace", index).into(),
-                workspace_avatar(&Mark::of(space)).into_any_element(),
-                space.name.clone().into(),
-                format!("{}\n{agent_tip}", space.root.display()).into(),
-                move |this, window, cx| this.open_project_agent(index, window, cx),
-                cx,
-            ));
-        }
-        for (ix, folder) in self.recent_projects().into_iter().enumerate() {
-            section = section.child(self.folder_place(
-                ("places-recent", ix).into(),
-                IconName::Folder,
-                None,
-                folder,
-                &folder_tip,
-                cx,
-            ));
-        }
-
-        section = section.child(Self::quiet_row(text("workspace.places.favourites", cx), 0.));
-        if self.places.favourites.is_empty() {
-            section = section.child(Self::quiet_row(
-                text("workspace.places.no_favourites", cx),
-                PLACE_INDENT,
-            ));
-        }
-        for (ix, folder) in self.places.favourites.iter().enumerate() {
-            section = section.child(self.folder_place(
-                ("places-favourite", ix).into(),
-                IconName::Star,
-                None,
-                PathBuf::from(folder),
-                &folder_tip,
-                cx,
-            ));
-        }
-
-        section = section.child(Self::quiet_row(
-            text("workspace.places.this_computer", cx),
-            0.,
-        ));
-        for (ix, (name, folder)) in self.this_computer(cx).into_iter().enumerate() {
-            section = section.child(self.folder_place(
-                ("places-computer", ix).into(),
-                IconName::HardDrive,
-                Some(name),
-                folder,
-                &folder_tip,
-                cx,
-            ));
+        for group in PlaceGroup::ALL {
+            section = section.child(Self::quiet_row(group.label(cx), 0.));
+            let mut listed = places
+                .iter()
+                .enumerate()
+                .filter(|(_, place)| place.group == group)
+                .peekable();
+            if group == PlaceGroup::Favourites && listed.peek().is_none() {
+                section = section.child(Self::quiet_row(
+                    text("workspace.places.no_favourites", cx),
+                    PLACE_INDENT,
+                ));
+            }
+            for (ix, place) in listed {
+                section = section.child(self.place_entry(ix, place, &folder_tip, &agent_tip, cx));
+            }
         }
         Some(section)
     }
 
-    /// A folder's row: `name`, else the folder's own name; it opens the
-    /// explorer there.
-    fn folder_place(
+    /// A place's row: a workspace (its avatar) opens one more agent there,
+    /// a folder or drive the explorer.
+    fn place_entry(
         &self,
-        id: ElementId,
-        icon: IconName,
-        name: Option<SharedString>,
-        folder: PathBuf,
-        what: &str,
+        ix: usize,
+        place: &PlaceRow,
+        folder_tip: &str,
+        agent_tip: &str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let path = folder.to_string_lossy();
-        let name = name.unwrap_or_else(|| folder_group(&path, IGNORE_CASE).1.into());
-        let tip: SharedString = format!("{path}\n{what}").into();
-        let icon = Icon::new(icon).xsmall().text_color(ui::muted());
+        let path = place.folder.display();
+        let name: SharedString = place.name.clone().into();
+        let space = place
+            .workspace
+            .and_then(|index| Some((index, self.spaces.get(index)?)));
+        if let Some((index, space)) = space {
+            return self.place_row(
+                ("places", ix).into(),
+                workspace_avatar(&Mark::of(space)).into_any_element(),
+                name,
+                format!("{path}\n{agent_tip}").into(),
+                move |this, window, cx| this.open_project_agent(index, window, cx),
+                cx,
+            );
+        }
+        let folder = place.folder.clone();
         self.place_row(
-            id,
-            icon.into_any_element(),
+            ("places", ix).into(),
+            Icon::new(place.group.icon())
+                .xsmall()
+                .text_color(ui::muted())
+                .into_any_element(),
             name,
-            tip,
+            format!("{path}\n{folder_tip}").into(),
             move |this, window, cx| this.open_place(folder.clone(), window, cx),
             cx,
         )
@@ -300,8 +329,10 @@ mod tests {
 
     use gpui_kit::TestAppContext;
 
+    use crate::features::palette::{PaletteAction, PlaceGroup, PlaceRow};
     use crate::features::workspace::tab_panel::tests::with_workspace;
     use crate::features::workspace::{Overlay, PaneKind, Space};
+    use crate::features::workspaces::TabLayout;
 
     /// A temporary folder, removed when dropped.
     struct Temp(PathBuf);
@@ -386,6 +417,66 @@ mod tests {
 
             assert!(ws.overlay.is_none());
             ws.open_place(folder, window, cx);
+            assert!(matches!(ws.overlay, Some((Overlay::Explorer(_), _))));
+        });
+    }
+
+    /// S15: with horizontal tabs (no left panel) the workspace switcher gets
+    /// the same places, in the same order: Projects (the workspaces, then
+    /// the recent folders no workspace is open at), Favourites, This
+    /// computer. With vertical tabs the left panel shows them: none.
+    #[gpui::test]
+    fn the_switcher_lists_places_only_with_horizontal_tabs(cx: &mut TestAppContext) {
+        let root = temp("switcher");
+        let (app, x, fav) = (root.0.join("app"), root.0.join("x"), root.0.join("fav"));
+        let spaces = vec![Space::new("app".into(), app.clone())];
+        with_workspace(cx, spaces, 0, move |ws, _, cx| {
+            ws.recent_folders = vec![x.clone(), app.clone()];
+            ws.places.favourites = vec![fav.to_string_lossy().into_owned()];
+            ws.places.drives = vec!["C:/".into()];
+            let place = |group, name: &str, folder: &std::path::Path, workspace| PlaceRow {
+                group,
+                name: name.into(),
+                folder: folder.to_path_buf(),
+                workspace,
+            };
+            let mut expected = vec![
+                place(PlaceGroup::Projects, "app", &app, Some(0)),
+                place(PlaceGroup::Projects, "x", &x, None),
+                place(PlaceGroup::Favourites, "fav", &fav, None),
+            ];
+            expected.extend(
+                ws.this_computer(cx)
+                    .into_iter()
+                    .map(|(name, folder)| place(PlaceGroup::ThisComputer, &name, &folder, None)),
+            );
+            assert_eq!(ws.tab_layout, TabLayout::Horizontal);
+            assert_eq!(ws.switcher_places(cx), expected);
+
+            ws.tab_layout = TabLayout::Vertical;
+            assert_eq!(ws.switcher_places(cx), []);
+        });
+    }
+
+    /// S15: the switcher's places act as the left panel's: a workspace gets
+    /// one more agent, a folder or drive opens the explorer there.
+    #[gpui::test]
+    fn the_switchers_places_act_as_the_left_panels(cx: &mut TestAppContext) {
+        let root = temp("switcher-open");
+        let spaces = vec![
+            Space::new("A".into(), root.0.join("a-gone")),
+            Space::new("B".into(), root.0.join("b-gone")),
+        ];
+        let folder = root.0.clone();
+        with_workspace(cx, spaces, 0, move |ws, window, cx| {
+            ws.run_palette_action(PaletteAction::OpenProjectAgent(1), window, cx);
+            assert_eq!(ws.current, 1);
+            assert_eq!(ws.spaces[1].tabs.len(), 1);
+            let pane = ws.focused_pane().unwrap();
+            assert_eq!(ws.panes[&pane].item.kind, PaneKind::Agent);
+
+            assert!(ws.overlay.is_none());
+            ws.run_palette_action(PaletteAction::OpenPlace(folder), window, cx);
             assert!(matches!(ws.overlay, Some((Overlay::Explorer(_), _))));
         });
     }

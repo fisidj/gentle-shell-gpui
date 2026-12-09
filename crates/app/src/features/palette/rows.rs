@@ -210,7 +210,46 @@ impl PaletteView {
                 current: false,
             })
         }));
+        rows.extend(self.place_rows(cx));
         rows
+    }
+
+    /// Places, when the left panel doesn't show them: each group headed as
+    /// a place, a workspace opening one more agent there and a folder or
+    /// drive the explorer, as the panel's rows do.
+    fn place_rows(&self, cx: &App) -> Vec<Row> {
+        let section = language::text(cx, "workspace.places.section");
+        let agent_tip = language::text(cx, "workspace.places.open_workspace_tip");
+        let folder_tip = language::text(cx, "workspace.places.open_folder_tip");
+        self.places
+            .iter()
+            .filter(|place| fuzzy_score(&self.needle.lower, &place.name).is_some())
+            .map(|place| {
+                let (icon, meta, action) = match place.workspace {
+                    Some(index) => (
+                        IconName::Bot,
+                        agent_tip.clone(),
+                        PaletteAction::OpenProjectAgent(index),
+                    ),
+                    None => (
+                        place.group.icon(),
+                        folder_tip.clone(),
+                        PaletteAction::OpenPlace(place.folder.clone()),
+                    ),
+                };
+                Row {
+                    icon,
+                    title: place.name.clone(),
+                    meta,
+                    detail: place.folder.display().to_string(),
+                    group: format!("{section} · {}", place.group.label(cx)),
+                    action,
+                    pending: false,
+                    workspace: None,
+                    current: false,
+                }
+            })
+            .collect()
     }
 
     /// The other machines this computer reaches, each with its sessions
@@ -441,7 +480,9 @@ mod tests {
 
     use std::path::PathBuf;
 
-    use super::super::{Category, PaletteAction, PaletteInput, PaletteView, WorkspaceRow};
+    use super::super::{
+        Category, PaletteAction, PaletteInput, PaletteView, PlaceGroup, PlaceRow, WorkspaceRow,
+    };
     use crate::features::workspaces::TabLayout;
 
     fn workspaces(cx: &mut TestAppContext) -> (Entity<PaletteView>, &mut VisualTestContext) {
@@ -454,12 +495,23 @@ mod tests {
         workspaces: Vec<WorkspaceRow>,
         recent: Vec<PathBuf>,
     ) -> (Entity<PaletteView>, &mut VisualTestContext) {
+        open_with_places(cx, category, workspaces, recent, Vec::new())
+    }
+
+    fn open_with_places(
+        cx: &mut TestAppContext,
+        category: Category,
+        workspaces: Vec<WorkspaceRow>,
+        recent: Vec<PathBuf>,
+        places: Vec<PlaceRow>,
+    ) -> (Entity<PaletteView>, &mut VisualTestContext) {
         cx.update(gpui_kit::init);
         let input = PaletteInput {
             tabs: Vec::new(),
             commands: Vec::new(),
             workspaces,
             recent,
+            places,
             root: std::env::temp_dir(),
             category,
             tab_layout: TabLayout::Horizontal,
@@ -532,6 +584,116 @@ mod tests {
             [&("beta".to_string(), PaletteAction::OpenFolder(beta))]
         );
         assert_eq!(rows.last().map(|(title, _)| title.as_str()), Some("beta"));
+    }
+
+    /// S15: the places given (horizontal tabs) follow the recent folders in
+    /// the workspace switcher, in their order, each group headed as a place;
+    /// a workspace opens one more agent there, a folder or drive the
+    /// explorer, and the row says which. A query filters them by name.
+    #[gpui::test]
+    fn places_follow_the_recent_folders(cx: &mut TestAppContext) {
+        let alpha = WorkspaceRow {
+            index: 0,
+            name: "alpha".into(),
+            tabs: 1,
+            current: true,
+            activity: Default::default(),
+        };
+        let notes = PathBuf::from("/x/notes-app");
+        let (root, x, fav, drive) = (
+            PathBuf::from("/w/alpha"),
+            PathBuf::from("/y/beta"),
+            PathBuf::from("/z/fav"),
+            PathBuf::from("C:/"),
+        );
+        let place = |group, name: &str, folder: &PathBuf, workspace| PlaceRow {
+            group,
+            name: name.into(),
+            folder: folder.clone(),
+            workspace,
+        };
+        let places = vec![
+            place(PlaceGroup::Projects, "alpha", &root, Some(0)),
+            place(PlaceGroup::Projects, "beta", &x, None),
+            place(PlaceGroup::Favourites, "fav", &fav, None),
+            place(PlaceGroup::ThisComputer, "C:", &drive, None),
+        ];
+        let (view, cx) = open_with_places(
+            cx,
+            Category::Workspaces,
+            vec![alpha],
+            vec![notes.clone()],
+            places,
+        );
+        assert_eq!(
+            titled(&view, cx),
+            [
+                ("alpha".into(), PaletteAction::SwitchWorkspace(0)),
+                ("Browse folders…".into(), PaletteAction::OpenExplorer),
+                ("notes-app".into(), PaletteAction::OpenFolder(notes)),
+                ("alpha".into(), PaletteAction::OpenProjectAgent(0)),
+                ("beta".into(), PaletteAction::OpenPlace(x.clone())),
+                ("fav".into(), PaletteAction::OpenPlace(fav)),
+                ("C:".into(), PaletteAction::OpenPlace(drive)),
+            ]
+        );
+        assert_eq!(
+            groups(&view, cx),
+            [
+                "Workspaces",
+                "Workspaces",
+                "Recent folders",
+                "Places · Projects",
+                "Places · Projects",
+                "Places · Favourites",
+                "Places · This computer",
+            ]
+        );
+        let metas: Vec<String> = view.read_with(cx, |this, _| {
+            this.rows[3..].iter().map(|row| row.meta.clone()).collect()
+        });
+        assert_eq!(
+            metas,
+            [
+                "Go to this workspace and open a new agent",
+                "Browse it in the explorer",
+                "Browse it in the explorer",
+                "Browse it in the explorer",
+            ]
+        );
+
+        search(&view, "beta", cx);
+        let found: Vec<_> = titled(&view, cx)
+            .into_iter()
+            .filter(|(_, action)| {
+                matches!(
+                    action,
+                    PaletteAction::OpenPlace(_) | PaletteAction::OpenProjectAgent(_)
+                )
+            })
+            .collect();
+        assert_eq!(found, [("beta".to_string(), PaletteAction::OpenPlace(x))]);
+    }
+
+    /// All keeps to the open workspaces: places are Workspaces rows.
+    #[gpui::test]
+    fn places_stay_out_of_all(cx: &mut TestAppContext) {
+        let places = vec![PlaceRow {
+            group: PlaceGroup::Favourites,
+            name: "fav".into(),
+            folder: PathBuf::from("/z/fav"),
+            workspace: None,
+        }];
+        let (view, cx) = open_with_places(cx, Category::All, Vec::new(), Vec::new(), places);
+        for query in ["", "fav"] {
+            search(&view, query, cx);
+            assert!(
+                !titled(&view, cx)
+                    .iter()
+                    .any(|(_, action)| matches!(action, PaletteAction::OpenPlace(_))),
+                "query {query:?}"
+            );
+        }
     }
 
     /// All keeps to the open workspaces: recent folders are a Workspaces row.
