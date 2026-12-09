@@ -17,6 +17,8 @@ test('phase inference follows tool activity, as the desktop infers it', () => {
   assert.equal(phaseOf('bash', { command: "echo 'a && cargo test'" }), null);
   assert.equal(phaseOf('subagent_run', { agent: 'gentle-ai-verify' }), 'checking');
   assert.equal(phaseOf('subagent_run', { agent: 'review-risk' }), null);
+  // A name every object answers to is no agent of ours.
+  for (const agent of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) assert.equal(phaseOf('subagent_run', { agent }), null, agent);
   assert.equal(phaseOf('gentle_odd_phase', { phase: 'closing' }), 'closing');
   assert.equal(phaseOf('mystery', {}), null);
 });

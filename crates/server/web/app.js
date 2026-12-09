@@ -1769,7 +1769,7 @@ export function phaseOf(tool, args) {
     case 'todo': return 'planning';
     case 'gentle_review': case 'gentle_review_scope': case 'gentle_review_capture': case 'gentle_review_capture_group': return 'checking';
     case 'subagent_run':
-      return { 'gentle-ai-worker': 'implementing', 'gentle-ai-verify': 'checking', 'gentle-ai-explore': 'exploring' }[arg('agent')] ?? null;
+      return new Map([['gentle-ai-worker', 'implementing'], ['gentle-ai-verify', 'checking'], ['gentle-ai-explore', 'exploring']]).get(arg('agent')) ?? null;
     case 'edit': case 'write': {
       const path = (arg('path') ?? arg('file_path') ?? '').replaceAll('\\', '/');
       return path.startsWith('odd/tasks/') || path.includes('/odd/tasks/') ? 'planning' : 'implementing';
