@@ -3,7 +3,7 @@
 // `node --test crates/server/web/tests/*.mjs`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { page, MODELS } from './harness.mjs';
+import { page, MODELS, ServerRefusal } from './harness.mjs';
 
 const INHERITED = { kind: 'inherited', profile: null, origin: null };
 
@@ -172,6 +172,99 @@ test('the workspace drawer lists the sessions by project with their state and co
   assert.deepEqual(p.history.entries, [{ state: null, url: '#/s/m/s' }, { state: null, url: '#/s/m/s3' }]);
   assert.equal(p.screen.find((e) => e.tag === 'h1').textContent, 'Pricing page');
   assert.equal(isOpen(p, 'left'), false);
+});
+
+// The workspace drawer's groups as read: the badge's classes, icon and
+// letters, the name, the count, whether it holds the session open here, and
+// its sessions' links.
+const projects = (p) => {
+  const groups = [];
+  drawer(p, 'left').find((e) => {
+    if (classes(e).includes('proj')) groups.push(e);
+    return false;
+  });
+  return groups.map((g) => {
+    const tile = g.find((e) => classes(e).includes('tile'));
+    return {
+      tile: classes(tile),
+      badge: tile.textContent,
+      icon: tile.find((e) => e.tag === 'svg')?.attrs['data-icon'] || null,
+      name: g.find((e) => e.tag === 'b').textContent,
+      count: g.find((e) => classes(e).includes('meta')).textContent,
+      current: g.attrs['aria-current'] === 'true',
+      sessions: g.find((e) => e.tag === 'ul').children.map((li) => li.children[0].attrs.href),
+    };
+  });
+};
+
+// This computer's sessions: two in the gentle-shell-gpui workspace's folder
+// (one deeper, spelled otherwise), one in no workspace's folder.
+const DESK = [{ id: 'm', name: 'pc', os: 'windows', status: 'connected', sessions: [
+  { id: 's', title: 'T', cwd: 'e:\\dev\\gentle-shell-gpui\\crates', state: 'idle' },
+  { id: 's2', title: 'Release notes', cwd: 'E:\\DEV\\gentle-shell-gpui', state: 'waiting' },
+  { id: 's3', title: 'Pricing page', cwd: 'E:\\DEV\\egdev-dashboard', state: 'working' },
+] }];
+const SPACES = { machine: 'm', workspaces: [
+  { name: 'gentle-shell-gpui', root: 'E:\\DEV\\gentle-shell-gpui', color: 'info' },
+  { name: 'Site', root: 'E:\\DEV\\site', icon: 'code', color: 'teal' },
+] };
+
+// A conversation on DESK's session `s` with its workspace drawer open.
+async function desk(host) {
+  const p = await conversation(host);
+  p.state.machines = DESK;
+  p.view.machines();
+  await p.settle();
+  await p.tap(toggle(p, 'left'));
+  return p;
+}
+
+const IN_SPACES = [
+  { tile: ['tile', 'hue', 'hue-info', 'cur'], badge: 'GS', icon: null, name: 'gentle-shell-gpui', count: '2 sessions', current: true, sessions: ['#/s/m/s', '#/s/m/s2'] },
+  { tile: ['tile', 'hue', 'hue-teal'], badge: '', icon: 'code', name: 'Site', count: '0 sessions', current: false, sessions: [] },
+  { tile: ['tile'], badge: '', icon: 'folder', name: 'Other folders', count: '1 session', current: false, sessions: ['#/s/m/s3'] },
+];
+
+test('the workspace drawer groups this computer’s sessions by its desktop workspaces, in their order with their names, badges and colors, the rest under Other folders', async () => {
+  const p = await desk({ workspaces: SPACES });
+  assert.ok(p.gets.includes('api/workspaces'));
+  assert.deepEqual(projects(p), IN_SPACES);
+  // A session tapped still opens in place of the drawer.
+  await p.tap(named(drawer(p, 'left'), 'Pricing pageWorking'));
+  assert.equal(p.location.hash, '#/s/m/s3');
+  const es = await desk({ workspaces: SPACES, language: 'es' });
+  assert.deepEqual(projects(es).map((g) => [g.name, g.count]), [['gentle-shell-gpui', '2 sesiones'], ['Site', '0 sesiones'], ['Otras carpetas', '1 sesión']]);
+});
+
+test('when the desktop’s workspaces can’t be read (an older host, a failure, none defined) the drawer groups by folder as before', async () => {
+  const byFolder = [
+    { tile: ['tile', 'cur'], badge: 'Cr', icon: null, name: 'crates', count: '1 session', current: true, sessions: ['#/s/m/s'] },
+    { tile: ['tile'], badge: 'GS', icon: null, name: 'gentle-shell-gpui', count: '1 session', current: false, sessions: ['#/s/m/s2'] },
+    { tile: ['tile'], badge: 'ED', icon: null, name: 'egdev-dashboard', count: '1 session', current: false, sessions: ['#/s/m/s3'] },
+  ];
+  const cases = { older: {}, failed: { workspaces: new Error('host down') }, refused: { workspaces: new ServerRefusal(403, 'not yours') }, none: { workspaces: { machine: 'm', workspaces: [] } } };
+  for (const [why, host] of Object.entries(cases)) {
+    const p = await desk(host);
+    assert.ok(p.gets.includes('api/workspaces'), why);
+    assert.deepEqual(projects(p), byFolder, why);
+    assert.deepEqual(p.errors(), [], why);
+  }
+});
+
+test('each opening reads the workspaces again, and a read that fails keeps those last shown', async () => {
+  let answer = SPACES;
+  const p = await desk({ workspaces: () => answer });
+  assert.deepEqual(projects(p), IN_SPACES);
+  await p.key('Escape');
+  answer = new Error('host down');
+  await p.tap(toggle(p, 'left'));
+  assert.deepEqual(projects(p), IN_SPACES);
+  await p.key('Escape');
+  // Reordered on the computer: the next opening shows it.
+  answer = { machine: 'm', workspaces: [SPACES.workspaces[1], SPACES.workspaces[0]] };
+  await p.tap(toggle(p, 'left'));
+  assert.deepEqual(projects(p).map((g) => g.name), ['Site', 'gentle-shell-gpui', 'Other folders']);
+  assert.equal(p.gets.filter((url) => url === 'api/workspaces').length, 3);
 });
 
 test('every tool opens in the tool drawer at full width, with Back to the list and Close; the plan is listed only while there is one', async () => {

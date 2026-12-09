@@ -94,6 +94,7 @@ const state = {
   tried: false, // a connection attempt finished, either way
   openShown: false, // the Open group, folded until asked
   latest: new Map(), // `${machine}\n${session}` -> {lead, code} seen in its records
+  workspaces: null, // the desktop's workspaces last read (`desktopWorkspaces`)
 };
 
 const key = (machine, session) => `${machine}\n${session}`;
@@ -421,7 +422,7 @@ export function groupOf(sessionState) {
 const sinceOf = (session) => (validTime(session.since) ? session.since : 0);
 
 // Every session the host lists, with its machine, in the machines' order:
-// the list the Inbox sorts by state and the workspace drawer by project.
+// the list the Inbox sorts by state.
 function sessionEntries(machines) {
   const all = [];
   for (const machine of machines || []) for (const session of machine.sessions || []) all.push({ machine, session });
@@ -561,25 +562,95 @@ export function badgeInitials(name) {
   return words.length > 1 ? out : out + ([...words[0]][1] || '').toLowerCase();
 }
 
-// The sessions as the desktop's workspace rail groups them. The computer's
-// own workspaces don't reach the host yet, so for now a group is the folder
-// its sessions run in on one machine; the computer's workspaces would take
-// the folder's place here. Each group has its machine, folder, name and
-// badge, its sessions in the list's order, and whether it holds `current`
-// (`{ machine, session }`, the session open on the phone).
-export function projectGroups(machines, current = null) {
+// The badge icons the phone has a drawing of, by the name the desktop saves
+// (`BadgeIcon`); the others show the initials. The theme colors a badge can
+// take (`BadgeColor`).
+const BADGE_ICONS = new Map([['folder', 'folder'], ['code', 'code'], ['globe', 'globe'], ['brain', 'brain'], ['server', 'server'], ['pen', 'pen'], ['star', 'star']]);
+const BADGE_COLORS = ['accent', 'info', 'teal', 'success', 'champagne', 'warning', 'danger', 'purple'];
+
+// The desktop's workspaces as `GET api/workspaces` answers them
+// (`{ machine, workspaces: [{ name, root, icon?, color }] }`): the machine
+// they belong to and, in the rail's order, each one's name, folder, badge
+// icon (one the phone draws, else null) and color (a badge color, else
+// null). Null when the answer isn't that.
+export function desktopWorkspaces(answer) {
+  if (typeof answer?.machine !== 'string' || !Array.isArray(answer.workspaces)) return null;
+  const workspaces = answer.workspaces
+    .filter((w) => typeof w?.name === 'string' && typeof w.root === 'string')
+    .map((w) => ({ name: w.name, root: w.root, icon: BADGE_ICONS.get(w.icon) || null, color: BADGE_COLORS.includes(w.color) ? w.color : null }));
+  return { machine: answer.machine, workspaces };
+}
+
+// A folder as the desktop compares them (`gentle_core::paths::normalize`):
+// a Windows path (a drive letter or `\\`) with `/` for `\`, no `\\?\` prefix,
+// no trailing `/` (`/` becomes empty).
+function normalFolder(path) {
+  let p = String(path);
+  if (p.startsWith('\\\\') || /^[A-Za-z]:/.test(p)) p = p.replace(/\\/g, '/');
+  if (p.startsWith('//?/UNC/')) p = `//${p.slice(8)}`;
+  else if (p.startsWith('//?/')) p = p.slice(4);
+  return p.replace(/\/+$/, '');
+}
+
+// Whether `path` is `folder` or inside it (`gentle_core::paths::within`),
+// letters compared without case (ASCII only, as there) on `ignoreCase`.
+function withinFolder(path, folder, ignoreCase) {
+  const lower = (s) => (ignoreCase ? s.replace(/[A-Z]/g, (c) => c.toLowerCase()) : s);
+  const [p, f] = [normalFolder(path), normalFolder(folder)];
+  if (lower(p) === lower(f)) return true;
+  return p.length > f.length + 1 && p[f.length] === '/' && lower(p.slice(0, f.length)) === lower(f);
+}
+
+// The index in `roots` of the workspace a session running in `cwd` lists
+// under, -1 for none: the one whose folder holds `cwd`, the deepest when
+// they nest, the first of equal ones. The desktop's rule for its detached
+// sessions, `gentle_core::remote_machines::place_sessions`
+// (crates/core/src/remote_machines.rs); the phone knows no tabs, so every
+// session is placed by its folder. `ignoreCase`: the machine's file system
+// doesn't tell `Repo` from `repo` apart.
+export function placeSession(cwd, roots, ignoreCase) {
+  if (typeof cwd !== 'string') return -1;
+  let best = -1;
+  roots.forEach((root, i) => {
+    if (withinFolder(cwd, root, ignoreCase) && (best < 0 || normalFolder(root).length > normalFolder(roots[best]).length)) best = i;
+  });
+  return best;
+}
+
+// The sessions as the desktop's workspace rail groups them. On the machine
+// whose workspaces `desktop` holds (`desktopWorkspaces`), when it has any:
+// each workspace in the rail's order, with its badge, the sessions
+// `placeSession` puts there, then those in no workspace's folder (`other`),
+// as the desktop's Other folders. Elsewhere, a group is the folder its
+// sessions run in. Each group has its machine, folder, name and badge
+// (initials, icon, color), its sessions in the list's order, and whether it
+// holds `current` (`{ machine, session }`, the session open on the phone).
+export function projectGroups(machines, current = null, desktop = null) {
   const groups = new Map();
-  for (const { machine, session } of sessionEntries(machines)) {
-    const path = String(session.cwd || '').replace(/(.)[\\/]+$/, '$1');
-    const id = key(machine.id, path);
-    let group = groups.get(id);
-    if (!group) {
-      const name = path ? basename(path) : '';
-      group = { key: id, machine, path, name, initials: badgeInitials(name), sessions: [], current: false };
-      groups.set(id, group);
+  const add = (id, made) => {
+    if (!groups.has(id)) groups.set(id, { key: id, icon: null, color: null, sessions: [], current: false, ...made });
+    return groups.get(id);
+  };
+  for (const machine of machines || []) {
+    const spaces = desktop?.machine === machine.id ? desktop.workspaces : [];
+    // The desktop's own rule: case is ignored on Windows and macOS.
+    const ignoreCase = machine.os === 'windows' || machine.os === 'macos';
+    spaces.forEach((w, i) => add(key(machine.id, `#${i}`), { machine, path: w.root, name: w.name, initials: badgeInitials(w.name), icon: w.icon, color: w.color }));
+    for (const session of machine.sessions || []) {
+      let group;
+      if (spaces.length) {
+        const at = placeSession(session.cwd, spaces.map((w) => w.root), ignoreCase);
+        group = at < 0
+          ? add(key(machine.id, '#other'), { machine, path: '', name: '', initials: '', icon: 'folder', other: true })
+          : groups.get(key(machine.id, `#${at}`));
+      } else {
+        const path = String(session.cwd || '').replace(/(.)[\\/]+$/, '$1');
+        const name = path ? basename(path) : '';
+        group = add(key(machine.id, path), { machine, path, name, initials: badgeInitials(name) });
+      }
+      group.sessions.push({ machine, session });
+      if (current?.machine === machine.id && current?.session === session.id) group.current = true;
     }
-    group.sessions.push({ machine, session });
-    if (current?.machine === machine.id && current?.session === session.id) group.current = true;
   }
   return [...groups.values()];
 }
@@ -3252,14 +3323,25 @@ function conversation(machineId, sessionId) {
     });
   }
 
-  // The workspace drawer: each machine's sessions by project, each with its
-  // state, the one open here marked; a session tapped opens in its place.
-  function drawWorkspaces() {
+  // The workspace drawer: each machine's sessions by workspace (or project
+  // folder), each with its state, the one open here marked; a session tapped
+  // opens in its place. Opened (`at`), it reads the desktop's workspaces
+  // again and draws once they land; a read that fails keeps those last read.
+  function drawWorkspaces(at) {
+    if (at) {
+      request('api/workspaces').then((answer) => {
+        const read = desktopWorkspaces(answer);
+        if (read) state.workspaces = read;
+      }, () => {}).then(() => {
+        if (leftDrawer.isConnected && drawers.at().side === 'left') drawWorkspaces();
+      });
+    }
     if (!state.machines) {
       refill(leftBody, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('inbox.loading')));
       return leftHeading;
     }
-    const groups = projectGroups(state.machines, { machine: machineId, session: sessionId });
+    const groups = projectGroups(state.machines, { machine: machineId, session: sessionId }, state.workspaces);
+    const tile = (g) => h('span', { class: ['tile', g.color && `hue hue-${g.color}`, g.current && 'cur'].filter(Boolean).join(' '), 'aria-hidden': 'true' }, g.icon ? icon(g.icon) : g.initials);
     const sessionLink = ({ machine, session }) => {
       const current = machine.id === machineId && session.id === sessionId;
       const off = machine.status === 'unreachable';
@@ -3281,8 +3363,8 @@ function conversation(machineId, sessionId) {
       h('h3', { class: 'eyebrow dmach' }, h('span', {}, machine.name), h('span', { class: 'dcount' }, machine.status === 'unreachable' ? t('machine.unreachable') : sessionCounts(machine))),
       h('ul', { class: 'projs' }, groups.filter((g) => g.machine === machine).map((g) => h('li', { class: 'proj', 'aria-current': g.current ? 'true' : null },
         h('div', { class: 'phead' },
-          h('span', { class: g.current ? 'tile cur' : 'tile', 'aria-hidden': 'true' }, g.initials),
-          h('span', { class: 'pcol' }, h('b', {}, g.name || t('drawer.no_folder')), h('span', { class: 'meta' }, t('count.sessions', { n: g.sessions.length })))),
+          tile(g),
+          h('span', { class: 'pcol' }, h('b', {}, g.other ? t('drawer.other_folders') : g.name || t('drawer.no_folder')), h('span', { class: 'meta' }, t('count.sessions', { n: g.sessions.length })))),
         h('ul', {}, g.sessions.map(sessionLink))))),
     ]));
     return leftHeading;

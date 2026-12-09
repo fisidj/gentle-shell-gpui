@@ -709,6 +709,17 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .phead { display: flex; align-items: center; gap: var(--gap); min-height: 44px; padding: 0 var(--gap) }
 .tile { flex: none; width: 1.75rem; height: 1.75rem; border-radius: var(--small-radius); display: grid; place-items: center; border: 1px solid transparent; background: rgb(155 15 255 / .4); color: var(--fg); font: 700 .6875rem/1 var(--ui) }
 .tile.cur { background: rgb(255 15 66 / .4); border-color: var(--info) }
+/* A desktop workspace's tile on its badge color (`badge::badge_hue`). */
+.tile.hue { background: color-mix(in srgb, var(--hue) 40%, transparent) }
+.tile.hue.cur { border-color: var(--hue) }
+.hue-accent { --hue: var(--petal) }
+.hue-info { --hue: var(--info) }
+.hue-teal { --hue: var(--teal) }
+.hue-success { --hue: var(--success) }
+.hue-champagne { --hue: var(--champagne) }
+.hue-warning { --hue: var(--warning) }
+.hue-danger { --hue: var(--error) }
+.hue-purple { --hue: var(--purple) }
 .pcol { flex: 1; min-width: 0; display: grid }
 .pcol b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .pcol .meta { font-size: var(--text-xs) }

@@ -12,6 +12,7 @@ import {
   confirmationOf,
   contextTone,
   currentModel,
+  desktopWorkspaces,
   diffRows,
   drawerStep,
   drawerTools,
@@ -35,6 +36,7 @@ import {
   pendingGrace,
   permissionChoices,
   permissionMode,
+  placeSession,
   projectGroups,
   pinFolder,
   projectFolders,
@@ -951,6 +953,93 @@ test('projectGroups groups each machine’s sessions by their folder, counts the
   assert.equal(projectGroups(machines).some((g) => g.current), false);
   assert.deepEqual(projectGroups(null), []);
   assert.deepEqual(projectGroups([{ id: 'x', name: 'x' }]), []);
+});
+
+test('placeSession puts a session under the workspace whose folder holds its own, the deepest, as the desktop does', () => {
+  // The cases of gentle_core::remote_machines::place_sessions' own tests.
+  const roots = ['/code', '/code/app', 'C:\\Work\\Site'];
+  const placed = ['/code/app/src', '/code/app/', '/code/other', '/codex', 'c:/work/site/web', '/tmp/scratch', undefined, null]
+    .map((cwd) => placeSession(cwd, roots, true));
+  assert.deepEqual(placed, [1, 1, 0, -1, 2, -1, -1, -1]);
+  // Case matters where the file system tells it apart.
+  assert.equal(placeSession('/Code/app', ['/code'], false), -1);
+  // Two workspaces on the same folder: the first.
+  assert.equal(placeSession('/code', ['/code', '/code/'], false), 0);
+  // However Windows spells it: separators, a trailing one, drive case, `\\?\`.
+  const desk = ['E:\\DEV\\gentle-shell-gpui'];
+  for (const cwd of ['E:\\DEV\\gentle-shell-gpui', 'e:/dev/gentle-shell-gpui/crates', 'E:\\DEV\\gentle-shell-gpui\\', '\\\\?\\E:\\DEV\\gentle-shell-gpui\\web']) {
+    assert.equal(placeSession(cwd, desk, true), 0, cwd);
+  }
+  assert.equal(placeSession('E:\\DEV\\gentle-shell-gpui-old', desk, true), -1);
+  assert.equal(placeSession('\\\\?\\UNC\\server\\share\\app', ['\\\\server\\share'], true), 0);
+  // On Unix a backslash is part of a name.
+  assert.equal(placeSession('/code\\app', ['/code'], false), -1);
+  assert.equal(placeSession('/anything', ['/'], false), 0);
+  assert.equal(placeSession('/code', [], false), -1);
+});
+
+test('desktopWorkspaces keeps each workspace’s name, folder, an icon the phone draws and a badge color, and nothing that is not one', () => {
+  assert.deepEqual(desktopWorkspaces({ machine: 'this', workspaces: [
+    { name: 'gentle-shell-gpui', root: 'E:\\DEV\\gentle-shell-gpui', color: 'info' },
+    { name: 'Site', root: '/srv/site', icon: 'code', color: 'teal' },
+    { name: 'Bot', root: '/srv/bot', icon: 'rocket', color: 'purple' },
+    { name: 'Odd', root: '/srv/odd', icon: 'constructor', color: 'toString' },
+    { name: 'No root' },
+    { root: '/no/name' },
+    null,
+  ] }), { machine: 'this', workspaces: [
+    { name: 'gentle-shell-gpui', root: 'E:\\DEV\\gentle-shell-gpui', icon: null, color: 'info' },
+    { name: 'Site', root: '/srv/site', icon: 'code', color: 'teal' },
+    // An icon the phone has no drawing of: the initials stand in.
+    { name: 'Bot', root: '/srv/bot', icon: null, color: 'purple' },
+    { name: 'Odd', root: '/srv/odd', icon: null, color: null },
+  ] });
+  assert.deepEqual(desktopWorkspaces({ machine: 'this', workspaces: [] }), { machine: 'this', workspaces: [] });
+  for (const answer of [null, {}, { machine: 'this' }, { workspaces: [] }, { machine: 'this', workspaces: {} }, 'text']) {
+    assert.equal(desktopWorkspaces(answer), null, JSON.stringify(answer));
+  }
+});
+
+test('projectGroups with the desktop’s workspaces groups that machine’s sessions under them in their order, the rest after them, other machines by folder', () => {
+  const machines = [
+    { id: 'mac', name: 'mac', os: 'macos', status: 'connected', sessions: [{ id: 'e', title: 'Labels', cwd: '/Users/me/site', state: 'idle' }] },
+    { id: 'this', name: 'pc', os: 'windows', status: 'connected', sessions: [
+      { id: 'a', title: 'Landing', cwd: 'E:\\DEV\\egdev-dashboard', state: 'idle' },
+      { id: 'b', title: 'Phone parity', cwd: 'e:\\dev\\gentle-shell-gpui\\crates', state: 'working' },
+      { id: 'c', title: 'Scratch', cwd: 'D:\\tmp', state: 'idle' },
+      { id: 'd', title: 'Nowhere', state: 'idle' },
+      { id: 'f', title: 'Repo', cwd: 'E:\\DEV\\gentle-shell-gpui', state: 'waiting' },
+    ] },
+  ];
+  const desktop = { machine: 'this', workspaces: [
+    { name: 'gentle-shell-gpui', root: 'E:\\DEV\\gentle-shell-gpui', icon: null, color: 'info' },
+    { name: 'Empty', root: 'F:\\empty', icon: 'code', color: 'teal' },
+    { name: 'egdev', root: 'E:\\DEV\\egdev-dashboard', icon: null, color: null },
+  ] };
+  const shape = (groups) => groups.map((g) => ({ machine: g.machine.id, name: g.name, initials: g.initials, icon: g.icon, color: g.color, other: Boolean(g.other), sessions: g.sessions.map((x) => x.session.id), current: g.current }));
+  assert.deepEqual(shape(projectGroups(machines, { machine: 'this', session: 'b' }, desktop)), [
+    // Another machine: by folder, as before.
+    { machine: 'mac', name: 'site', initials: 'Si', icon: null, color: null, other: false, sessions: ['e'], current: false },
+    // The workspaces in the desktop's order, an empty one too, then the
+    // sessions no workspace's folder holds.
+    { machine: 'this', name: 'gentle-shell-gpui', initials: 'GS', icon: null, color: 'info', other: false, sessions: ['b', 'f'], current: true },
+    { machine: 'this', name: 'Empty', initials: 'Em', icon: 'code', color: 'teal', other: false, sessions: [], current: false },
+    { machine: 'this', name: 'egdev', initials: 'Eg', icon: null, color: null, other: false, sessions: ['a'], current: false },
+    { machine: 'this', name: '', initials: '', icon: 'folder', color: null, other: true, sessions: ['c', 'd'], current: false },
+  ]);
+  // Case where the machine's file system tells it apart.
+  const linux = [{ id: 'this', name: 'box', os: 'linux', sessions: [{ id: 'x', cwd: '/Code/app', state: 'idle' }] }];
+  const onLinux = projectGroups(linux, null, { machine: 'this', workspaces: [{ name: 'code', root: '/code', icon: null, color: null }] });
+  assert.deepEqual(shape(onLinux).map((g) => [g.name, g.other, g.sessions]), [['code', false, []], ['', true, ['x']]]);
+  // No session outside them: no group for the rest.
+  const inside = projectGroups([machines[1]], null, { machine: 'this', workspaces: [{ name: 'all', root: 'E:\\', icon: null, color: null }, { name: 'd', root: 'D:\\', icon: null, color: null }] });
+  assert.deepEqual(shape(inside).map((g) => [g.name, g.sessions]), [['all', ['a', 'b', 'f']], ['d', ['c']], ['', ['d']]]);
+  // None defined, none read, or another machine's: by folder, as before.
+  const byFolder = shape(projectGroups(machines, null));
+  for (const fallback of [null, { machine: 'this', workspaces: [] }, { machine: 'elsewhere', workspaces: desktop.workspaces }]) {
+    assert.deepEqual(shape(projectGroups(machines, null, fallback)), byFolder, JSON.stringify(fallback));
+  }
+  assert.deepEqual(byFolder.map((g) => g.name), ['site', 'egdev-dashboard', 'crates', 'tmp', '', 'gentle-shell-gpui']);
 });
 
 test('drawerTools lists the tools of the tool drawer in the desktop rail’s order, the plan only while the agent has one', () => {

@@ -108,8 +108,11 @@ export class ServerRefusal {
 // (its own refusal is `{ error }` with HTTP 200, as the server passes it
 // on); a folder answers `GET api/browse` with `host.browse` and a file
 // `GET api/file` with `host.file`, each an answer or a function of the `path`
-// asked for, the same kinds; each GET is in `gets`, and any other GET is
-// 404. The phone asks for reduced
+// asked for, the same kinds; the desktop's workspaces answer
+// `GET api/workspaces` with `host.workspaces`, an answer or a function that
+// gives one, the same kinds (404, as on a host too old for them, while not
+// set); each GET is in `gets`, and any other GET is
+// 404. An icon is drawn as an `svg` naming it in `data-icon`. The phone asks for reduced
 // motion while `host.reducedMotion` is set. Its texts are in `host.language`,
 // English unless set.
 export function page(host) {
@@ -198,7 +201,7 @@ export function page(host) {
   // asks of the page.
   const context = {
     ...i18n,
-    h, append, icon: () => new FakeElement('svg'), surface: () => null, snapshotOf: () => null,
+    h, append, icon: (name) => Object.assign(new FakeElement('svg'), { attrs: { 'data-icon': name } }), surface: () => null, snapshotOf: () => null,
     markdown: (text) => { const el = new FakeElement('div'); el.append(String(text)); return el; },
     eventMessage: () => '', kindName: () => '', diffBlock: () => new FakeElement('div'),
     document, requestAnimationFrame: (f) => frames.push(f), cancelAnimationFrame() {}, ResizeObserver: class { observe() {} disconnect() {} },
@@ -232,8 +235,8 @@ export function page(host) {
     if (init?.body === undefined) {
       gets.push(url);
       const [route, query = ''] = url.split('?');
-      const fake = { 'api/git': ['git', 'view'], 'api/browse': ['browse', 'path'], 'api/file': ['file', 'path'] }[route];
-      if (!fake) return reply(404, { error: 'no such API' });
+      const fake = { 'api/git': ['git', 'view'], 'api/browse': ['browse', 'path'], 'api/file': ['file', 'path'], 'api/workspaces': ['workspaces', null] }[route];
+      if (!fake || host[fake[0]] === undefined && fake[0] === 'workspaces') return reply(404, { error: 'no such API' });
       const [name, param] = fake;
       const asked = new URLSearchParams(query).get(param);
       const answer = await (typeof host[name] === 'function' ? host[name](asked) : host[name]);
