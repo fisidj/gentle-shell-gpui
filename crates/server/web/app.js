@@ -310,15 +310,24 @@ async function desktop(machine, session, method, params = {}) {
 }
 
 // A bottom sheet over the screen (full screen with `full`), closed by its
-// button, the backdrop or Escape. It answers its close function.
+// button, the backdrop or Escape. It answers its close function. As a
+// drawer does, it holds the keyboard while it shows: what is behind it is
+// inert (what was already stays so), the focus goes into it and, once it
+// closes, back to what opened it.
 let sheetOpen = null;
 function openSheet(title, content, { full = false } = {}) {
   sheetOpen?.();
   const back = h('div', { class: `sheet-back${full ? ' full' : ''}` });
   const body = h('div', { class: 'sheet-body' });
   append(body, content);
+  const shell = document.querySelector('.app');
+  const covered = [...shell.children].filter((el) => !el.hasAttribute('inert'));
+  let open = true;
   const close = () => {
+    if (!open) return;
+    open = false;
     back.remove();
+    for (const el of covered) el.removeAttribute('inert');
     document.removeEventListener('keydown', onKey);
     if (sheetOpen === close) sheetOpen = null;
     opener?.focus?.();
@@ -335,11 +344,16 @@ function openSheet(title, content, { full = false } = {}) {
     if (e.target === back) close();
   });
   document.addEventListener('keydown', onKey);
-  document.querySelector('.app').append(back);
+  for (const el of covered) el.setAttribute('inert', '');
+  shell.append(back);
   heading.focus();
   sheetOpen = close;
   return { close, body };
 }
+
+// A computer's pointer (a mouse or a trackpad, which hovers): there, as in
+// the desktop app, Enter sends and the composer takes the focus.
+const hasMouse = () => Boolean(globalThis.matchMedia?.('(hover: hover) and (pointer: fine)').matches);
 
 // A picked or pasted image as a prompt's `images` carry it, base64. One
 // larger than IMAGE_SIDE px a side, or heavier than 1.5 MB, is redrawn at
@@ -419,7 +433,9 @@ function route() {
   else if (parts[0] === 'stats') view = statsScreen();
   else view = inbox();
   showBanner();
-  if (!firstRoute) screen.querySelector('h1')?.focus();
+  // A screen that put the focus somewhere of its own (the composer on a
+  // computer) keeps it.
+  if (!firstRoute && !screen.contains(document.activeElement)) screen.querySelector('h1')?.focus();
   firstRoute = false;
 }
 
@@ -697,11 +713,12 @@ export function projectGroups(machines, current = null, desktop = null) {
 }
 
 // The tool drawer's list in the desktop rail's order (Git, Agents, Usage,
-// Profiles, Configuration): the tools the phone has, the plan only while the
-// agent keeps one, the history only once the session's extension offers it,
-// and Stats and Settings, which are screens of their own.
-export function drawerTools({ plan = false, history = false } = {}) {
-  return ['changes', 'files', 'git', 'agents', 'jobs', ...(plan ? ['plan'] : []), 'session', ...(history ? ['history'] : []), 'stats', 'profiles', 'settings'];
+// Profiles, Configuration): the tools the phone has, and Stats and Settings,
+// which are screens of their own. The plan and the history are in their
+// places from the start (greyed out until the agent keeps a plan and the
+// session's extension offers its history), so no row moves under a finger.
+export function drawerTools() {
+  return ['changes', 'files', 'git', 'agents', 'jobs', 'plan', 'session', 'history', 'stats', 'profiles', 'settings'];
 }
 
 // What the drawers show (`side`: none, `left` or `right`; `tool`: the one open
@@ -1329,11 +1346,24 @@ export function historyRow(entry) {
   const n = entry.messageCount;
   return {
     id: entry.id,
-    title: text(entry.name) || text(entry.firstMessage) || entry.id,
+    title: text(entry.name) || skillTyped(text(entry.firstMessage)) || entry.id,
     when: validTime(entry.modified) ? since(entry.modified) : '',
     count: Number.isInteger(n) && n >= 0 ? t('count.messages', { n }) : '',
     current: entry.current === true,
   };
+}
+
+// A message started with a skill as it was typed: the harness sends
+// `/skill:name args` as `<skill name="name" location="…">\n…\n</skill>` and
+// the args after it (and a listing may cut it before the block ends). Any
+// other text as it is.
+const SKILL_OPEN = /^<skill name="([^"\n]+)" location="[^"\n]*">\n/;
+function skillTyped(text) {
+  const open = SKILL_OPEN.exec(text);
+  if (!open) return text;
+  const end = text.lastIndexOf('\n</skill>');
+  const args = end < open[0].length - 1 ? '' : text.slice(end + '\n</skill>'.length).trim();
+  return `/skill:${open[1]}${args ? ` ${args}` : ''}`;
 }
 
 // The History list once a `list_sessions` page (`{ sessions, nextCursor? }`)
@@ -2437,7 +2467,11 @@ function conversation(machineId, sessionId) {
   const stopError = h('p', { class: 'err', role: 'alert' });
   const queued = h('ul', { class: 'queued', 'aria-label': t('conv.queued') });
   const input = h('textarea', { id: 'composer', rows: '1', placeholder: t('conv.placeholder'), autocomplete: 'off', oninput: typed, onpaste: paste, onkeydown: (e) => {
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+    // Ctrl or Cmd+Enter sends; on a computer Enter does too, and Shift+Enter
+    // writes the new line, as in the desktop app (a phone's Enter writes
+    // it). The Enter that ends an IME composition is the composition's.
+    const composing = e.isComposing || e.keyCode === 229;
+    if (e.key === 'Enter' && !composing && (e.metaKey || e.ctrlKey || (hasMouse() && !e.shiftKey && !e.altKey))) {
       e.preventDefault();
       send();
     }
@@ -3113,6 +3147,9 @@ function conversation(machineId, sessionId) {
 
   function drawTodo() {
     panel.classList.toggle('has-todo', Boolean(c.todo?.length));
+    // The tool list, while it shows, greys the plan out or lights it up in
+    // its place.
+    if (toolNav?.isConnected && listedPlan !== Boolean(c.todo?.length)) refill(toolNav, toolEntries());
     if (!c.todo?.length) {
       todoBar.hidden = true;
       return;
@@ -4110,6 +4147,7 @@ function conversation(machineId, sessionId) {
   };
   let toolBody = null; // where the tool open in the drawer draws
   let toolNav = null; // the drawer's list of tools, while it shows
+  let listedPlan = false; // whether that list offers the plan
 
   // A tool's content in the tool drawer, as its sheet had it: its body,
   // `close`, which closes the drawer, and `shown`, whether the drawer still
@@ -4123,13 +4161,16 @@ function conversation(machineId, sessionId) {
     return { body, close: () => { if (body.isConnected) drawers.close(); }, shown: () => body === toolBody && drawers.at().side === 'right' };
   }
 
-  // The tool drawer's list, each entry keyed so a redraw keeps the focus.
+  // The tool drawer's list, each entry keyed so a redraw keeps the focus;
+  // the plan waits for one, the history for the extension to offer it.
   function toolEntries() {
-    return drawerTools({ plan: Boolean(c.todo?.length), history: historyOffered === true }).map((id) => {
+    listedPlan = Boolean(c.todo?.length);
+    const waiting = { plan: !listedPlan, history: historyOffered !== true };
+    return drawerTools().map((id) => {
       const entry = TOOLS[id];
       return entry.href
         ? h('a', { class: 'dtool', href: entry.href, 'data-key': `tool-${id}`, onclick: (e) => { e.preventDefault(); navigate(entry.href); } }, icon(entry.icon), entry.title())
-        : h('button', { class: 'dtool', type: 'button', 'data-key': `tool-${id}`, onclick: () => drawers.tool(id) }, icon(entry.icon), entry.title());
+        : h('button', { class: 'dtool', type: 'button', 'data-key': `tool-${id}`, disabled: waiting[id], onclick: () => drawers.tool(id) }, icon(entry.icon), entry.title());
     });
   }
 
@@ -4295,6 +4336,9 @@ function conversation(machineId, sessionId) {
 
   drawChrome();
   drawThumbs();
+  // On a computer the composer takes the focus, as on the desktop; never on
+  // a phone, where it would bring the keyboard up.
+  if (hasMouse()) input.focus({ preventScroll: true });
   const stopTick = every(1000, tick);
   // While the agent works, or a subagent or a background process runs (also
   // after the turn ended), what runs changes on its own.
@@ -4824,6 +4868,11 @@ function resetText(at) {
   return t('reset.in', { time: d ? t('time.days_hours', { d, h: hours }) : hours ? t('time.hours_minutes', { h: hours, m }) : t('time.minutes', { n: m }) });
 }
 
+// A subscription window's name as the desktop gives it: Claude's weekly and
+// 5-hour windows by name, any other as it came.
+const WINDOW_NAMES = { week: () => t('usage.window.week'), '7d': () => t('usage.window.week'), '5h': () => t('usage.window.five_hours') };
+const windowName = (label) => (Object.hasOwn(WINDOW_NAMES, label) ? WINDOW_NAMES[label]() : label);
+
 export function usageRows(data) {
   return (Array.isArray(data?.providers) ? data.providers : []).map((p) => ({
     provider: String(p.provider || ''),
@@ -4834,7 +4883,7 @@ export function usageRows(data) {
       name: String(l.name || ''),
       reached: l.limitReached === true,
       windows: (Array.isArray(l.windows) ? l.windows : []).map((w) => ({
-        label: String(w.label || ''),
+        label: windowName(String(w.label || '')),
         percent: Math.max(0, Math.min(100, Number(w.usedPercent) || 0)),
         reset: resetText(w.resetAt),
       })),

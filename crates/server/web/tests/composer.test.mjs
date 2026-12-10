@@ -220,3 +220,56 @@ test('on a 390 px portrait phone the composer row keeps the model, effort and co
   assert.match(css, /\.chip-btn\.model \{ flex: 0 1 auto; min-width: 44px; overflow: hidden;/);
   assert.match(css, /\.chip-btn \{ flex: none;/);
 });
+
+// P31: on a computer (a mouse or a trackpad), Enter sends and Shift+Enter
+// writes a new line, as in the desktop app; on a phone Enter writes a new
+// line. Ctrl or Cmd+Enter sends on both, and the Enter that ends an IME
+// composition never sends.
+const prompts = (p) => p.commands.filter((x) => x.command.type === 'prompt').map((x) => x.command.message);
+
+// Each key that must not send is pressed while a send could go (nothing on
+// its way), the one that sends last: one prompt on its way holds the next.
+test('on a computer Enter sends and Shift+Enter writes a new line; Ctrl or Cmd+Enter sends too, and an IME composition’s Enter never does', async () => {
+  const p = await conversation({ pointer: 'fine' });
+  // Shift+Enter, Alt+Enter: a new line, as the field writes it.
+  p.type('first');
+  assert.equal(await p.press('Enter', { shiftKey: true }), false);
+  assert.equal(await p.press('Enter', { altKey: true }), false);
+  // The Enter that picks an IME candidate is the composition's, not a send.
+  assert.equal(await p.press('Enter', { isComposing: true }), false);
+  assert.equal(await p.press('Enter', { keyCode: 229 }), false);
+  assert.equal(await p.press('Enter', { ctrlKey: true, isComposing: true }), false);
+  assert.deepEqual(prompts(p), []);
+  assert.equal(p.field().value, 'first');
+  assert.equal(await p.press('Enter'), true, 'the Enter is not written in the field');
+  assert.deepEqual(prompts(p), ['first']);
+  assert.equal(p.field().value, '');
+  for (const mods of [{ ctrlKey: true }, { metaKey: true }]) {
+    const q = await conversation({ pointer: 'fine' });
+    q.type('with a modifier');
+    assert.equal(await q.press('Enter', mods), true);
+    assert.deepEqual(prompts(q), ['with a modifier'], JSON.stringify(mods));
+  }
+});
+
+test('on a phone Enter writes a new line and only Ctrl or Cmd+Enter sends, never while an IME composes', async () => {
+  for (const mods of [{ ctrlKey: true }, { metaKey: true }]) {
+    const p = await conversation();
+    p.type('a thought');
+    assert.equal(await p.press('Enter'), false, 'the field writes the new line');
+    assert.equal(await p.press('Enter', { shiftKey: true }), false);
+    assert.equal(await p.press('Enter', { ...mods, isComposing: true }), false);
+    assert.equal(await p.press('Enter', { ...mods, keyCode: 229 }), false);
+    assert.deepEqual(prompts(p), []);
+    assert.equal(p.field().value, 'a thought');
+    assert.equal(await p.press('Enter', mods), true);
+    assert.deepEqual(prompts(p), ['a thought'], JSON.stringify(mods));
+  }
+});
+
+test('on a computer the composer has the focus once a conversation opens; on a phone nothing takes it, so the keyboard stays down', async () => {
+  const pc = page({ model: MODELS.mythos, binding: INHERITED, pointer: 'fine' });
+  assert.ok(pc.document.activeElement === pc.field(), 'the composer has the focus');
+  const phone = page({ model: MODELS.mythos, binding: INHERITED });
+  assert.ok(phone.document.activeElement === null, 'nothing has the focus');
+});

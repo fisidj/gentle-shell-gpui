@@ -57,7 +57,9 @@ import {
   toolResult,
   transcriptModel,
   unpinFolder,
+  usageRows,
 } from '../app.js';
+import { setLanguage } from '../i18n.js';
 
 test('appBox follows the visible area, fills a layout shrunk for the keyboard, and gives up while pinch-zoomed', () => {
   assert.deepEqual(appBox({ offsetTop: 0, height: 844, scale: 1 }), { top: 0, height: 844, pinned: false });
@@ -751,10 +753,10 @@ test('a tool call renders collapsed as one button, and a tap expands it until ta
   assert.equal(byTag(again, 'PRE').length, 0);
 });
 
-test('an expanded tool shows its output in its own contained scroll', () => {
+test('an expanded tool shows its output in its own scroll, which hands a drag on to the transcript at its end', () => {
   assert.match(rule('.tool-detail'), /max-height:/);
   assert.match(rule('.tool-detail'), /overflow-y: auto/);
-  assert.match(rule('.tool-detail'), /overscroll-behavior: contain/);
+  assert.doesNotMatch(rule('.tool-detail'), /overscroll-behavior/);
   assert.match(rule('.tool-line'), /font: [^;]*var\(--ui\)/);
   assert.match(rule('.tool-line'), /text-overflow: ellipsis|overflow: hidden/);
 });
@@ -1074,14 +1076,8 @@ test('projectGroups with the desktop’s workspaces groups that machine’s sess
   assert.deepEqual(byFolder.map((g) => g.name), ['site', 'egdev-dashboard', 'crates', 'tmp', '', 'gentle-shell-gpui', 'AUTOMATIZAR VIDEO']);
 });
 
-test('drawerTools lists the tools of the tool drawer in the desktop rail’s order, the plan only while the agent has one', () => {
-  assert.deepEqual(drawerTools({ plan: false }), ['changes', 'files', 'git', 'agents', 'jobs', 'session', 'stats', 'profiles', 'settings']);
-  assert.deepEqual(drawerTools({ plan: true }), ['changes', 'files', 'git', 'agents', 'jobs', 'plan', 'session', 'stats', 'profiles', 'settings']);
-});
-
-test('drawerTools lists History after Session once the session’s extension offers it', () => {
-  assert.deepEqual(drawerTools({ history: true }), ['changes', 'files', 'git', 'agents', 'jobs', 'session', 'history', 'stats', 'profiles', 'settings']);
-  assert.deepEqual(drawerTools({ plan: true, history: true }), ['changes', 'files', 'git', 'agents', 'jobs', 'plan', 'session', 'history', 'stats', 'profiles', 'settings']);
+test('drawerTools lists the tools of the tool drawer in the desktop rail’s order, the plan and History always in their places', () => {
+  assert.deepEqual(drawerTools(), ['changes', 'files', 'git', 'agents', 'jobs', 'plan', 'session', 'history', 'stats', 'profiles', 'settings']);
 });
 
 test('historyRow names a past conversation by its name, else its first message, with when it was last used, its messages and whether it runs now', () => {
@@ -1101,6 +1097,34 @@ test('historyRow names a past conversation by its name, else its first message, 
     { id: 'c', title: 'c', when: '', count: '', current: false },
   );
   for (const entry of [null, 'a', {}, { id: '' }, { id: 7 }]) assert.equal(historyRow(entry), null);
+});
+
+// P31: a conversation started with a skill (`/skill:name args`, which the
+// harness sends expanded) is titled as it was typed, not as raw markup.
+test('historyRow titles a conversation started with a skill by the command typed, not its <skill> markup', () => {
+  const block = '<skill name="architecture-docs" location="C:\\Users\\u\\skills\\architecture-docs\\SKILL.md">\nReferences are relative to C:\\Users\\u\\skills.\n\n# Architecture docs\n</skill>';
+  const title = (firstMessage, name) => historyRow({ id: 'a', firstMessage, name }).title;
+  assert.equal(title(`${block}\n\nDocument the ADRs`), '/skill:architecture-docs Document the ADRs');
+  assert.equal(title(`${block}\nDocument the ADRs`), '/skill:architecture-docs Document the ADRs');
+  assert.equal(title(block), '/skill:architecture-docs');
+  // Pi's listing may cut a long first message before the block ends.
+  assert.equal(title('<skill name="architecture-docs" location="C:\\x\\SKILL.md">\nReferences are rel'), '/skill:architecture-docs');
+  // Its own name still wins, and text that only mentions a skill block stays as written.
+  assert.equal(title(block, 'Docs pass'), 'Docs pass');
+  assert.equal(title('see <skill name="a" location="b">\nx\n</skill> here'), 'see <skill name="a" location="b">\nx\n</skill> here');
+});
+
+// P31: the windows of a subscription read in the reader's language, as the
+// desktop names them; any other keeps the label it came with.
+test('usageRows names the weekly and 5-hour windows as the desktop does, in English and Spanish', () => {
+  const rows = () => usageRows({ providers: [{ provider: 'anthropic', limits: [{ name: 'Claude', windows: ['5h', 'week', '7d', '1d', 'month'].map((label) => ({ label, usedPercent: 10 })) }] }] })[0].limits[0].windows.map((w) => w.label);
+  assert.deepEqual(rows(), ['5-hour limit', 'Weekly · all models', 'Weekly · all models', '1d', 'month']);
+  setLanguage('es');
+  try {
+    assert.deepEqual(rows(), ['Límite de 5 horas', 'Semanal · todos los modelos', 'Semanal · todos los modelos', '1d', 'month']);
+  } finally {
+    setLanguage('en');
+  }
 });
 
 test('historyPage keeps the rows of the pages read so far and the next page’s cursor; a first page starts over, and an answer that is no page is null', () => {

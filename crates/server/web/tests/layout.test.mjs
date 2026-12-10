@@ -116,6 +116,37 @@ test('with a mouse the scrollbars take the theme: thin, in its colours, with no 
   assert.doesNotMatch(outside, /scrollbar-color|(^|[\s}])::-webkit-scrollbar/);
 });
 
+// P31 (B4): an opened detail never traps a drag.
+test('an opened tool row, thought or subagent thread never traps a drag: at its end its scroll goes on to the transcript, and rotated it grows with the transcript', () => {
+  // Its own scroll hands on to the list it sits in (the transcript, the
+  // drawer's body) at its end: no `contain`, which kept the drag in it.
+  const detail = rule(top, '.tool-detail');
+  assert.match(detail, /max-height: 50dvh; overflow-y: auto;/);
+  assert.doesNotMatch(detail, /overscroll-behavior/);
+  assert.match(rule(top, '.tx'), /overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain/);
+  assert.match(rule(top, '.dbody'), /overflow-y: auto; overscroll-behavior: contain/);
+  // Rotated (a 211 px transcript), it is no box of its own: it grows and the
+  // transcript scrolls, as the Files viewer does everywhere.
+  assert.match(rule(block(css, LANDSCAPE), '.tool-detail'), /max-height: none; overflow: visible/);
+  assert.match(rule(top, '.tbody > .tool-detail'), /max-height: none; overflow: visible/);
+});
+
+// P31: a tap on a phone leaves no hover background behind.
+test('hover styles apply only where there is hover, so a tap leaves no row lit', () => {
+  // The stylesheet less every block of a media query that asks for hover.
+  let rest = css;
+  for (const head of [...css.matchAll(/@media[^{]*\(hover: hover\)[^{]*\{/g)].map((m) => m[0].slice(0, -1).trim())) {
+    rest = rest.replace(`${head} {${block(rest, head)}}`, '');
+  }
+  const ungated = [...rest.matchAll(/([^{}]*:hover[^{}]*)\{/g)].map((m) => m[1].trim());
+  assert.deepEqual(ungated, []);
+  // The rows and buttons still light up under a mouse.
+  const hover = [...css.matchAll(/@media \(hover: hover\) \{([^{}]*\{[^{}]*\})\s*\}/g)].map((m) => m[1]).join('\n');
+  for (const selector of ['.iconbtn:hover', '.tool-line:hover', 'button.think:hover', '.sess:hover', '.dtool:hover:not(:disabled)', '.chip-btn:hover']) {
+    assert.match(hover, new RegExp(`(^|[\\s,])${selector.replace(/[.()]/g, '\\$&')}[\\s,{]`), selector);
+  }
+});
+
 test('the phase’s icon and its label have a gap between them', () => {
   assert.match(rule(top, '.flower'), /margin-inline-end: var\(--gutter\)/);
 });

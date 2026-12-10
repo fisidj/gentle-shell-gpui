@@ -65,7 +65,7 @@ const ASKED = (view) => `api/git?machine=m&session=s&view=${view}`;
 test('the Git tool sits after Files and opens on the branches: the checked-out one marked, an upstream with how far ahead and behind, one gone said so', async () => {
   const p = await conversation({ git: views });
   await p.tap(p.screen.find((e) => e.tag === 'button' && e.attrs['aria-controls'] === 'drawer-right'));
-  assert.deepEqual(tools(p), ['Changes', 'Files', 'Git', 'Subagents', 'Background processes', 'Session', 'Stats', 'Profiles', 'Settings']);
+  assert.deepEqual(tools(p), ['Changes', 'Files', 'Git', 'Subagents', 'Background processes', 'Plan', 'Session', 'History', 'Stats', 'Profiles', 'Settings']);
   assert.deepEqual(p.gets, [], 'nothing is read until the tool opens');
   await p.tap(named(drawer(p), 'Git'));
   assert.equal(drawer(p).attrs['aria-label'], 'Git');
@@ -185,7 +185,7 @@ test('a detached HEAD, no commits yet and a cut branch list each say so', async 
 test('in Spanish the Git tool, its views, marks and notes read in Spanish', async () => {
   const p = await conversation({ language: 'es', git: views });
   await p.tap(p.screen.find((e) => e.tag === 'button' && e.attrs['aria-controls'] === 'drawer-right'));
-  assert.deepEqual(tools(p), ['Cambios', 'Archivos', 'Git', 'Subagentes', 'Procesos en segundo plano', 'Sesión', 'Estadísticas', 'Perfiles', 'Configuración']);
+  assert.deepEqual(tools(p), ['Cambios', 'Archivos', 'Git', 'Subagentes', 'Procesos en segundo plano', 'Tareas', 'Sesión', 'Historial', 'Estadísticas', 'Perfiles', 'Configuración']);
   await p.tap(named(drawer(p), 'Git'));
   assert.deepEqual(shown(p), {
     views: ['Ramas (shown)', 'Commits recientes'],

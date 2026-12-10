@@ -393,6 +393,8 @@ export const CATALOGS = {
     'usage.sessions_messages': 'Sessions · messages',
     'usage.tokens': 'Tokens',
     'usage.used': '{percent}% used',
+    'usage.window.five_hours': '5-hour limit',
+    'usage.window.week': 'Weekly · all models',
     'usage.window_used': '{label} used',
 
     // Settings: the language, the host, its machines and notifications.
@@ -854,6 +856,8 @@ export const CATALOGS = {
     'usage.sessions_messages': 'Sesiones · mensajes',
     'usage.tokens': 'Tokens',
     'usage.used': '{percent}% usado',
+    'usage.window.five_hours': 'Límite de 5 horas',
+    'usage.window.week': 'Semanal · todos los modelos',
     'usage.window_used': '{label} usado',
 
     // Settings: the language, the host, its machines and notifications.

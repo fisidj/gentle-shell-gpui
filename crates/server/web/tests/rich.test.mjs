@@ -174,6 +174,23 @@ test('a link is a box that opens it, with a copy button that puts its address on
   assert.deepEqual(linkify('no links here'), ['no links here']);
 });
 
+// P31: an address the agent writes as inline code is a link box too, its
+// text still code; code that only holds an address among other words stays code.
+test('inline code that is an address is a link box with its copy button, its label still code', (t) => {
+  withDom(t);
+  const root = md('Open `http://127.0.0.1:9999/` now, or run `curl https://x.dev/y` and `npm test`.');
+  const boxes = all(root).filter((n) => n.className === 'link');
+  assert.equal(boxes.length, 1);
+  const [a] = byTag(boxes[0], 'A');
+  assert.deepEqual([a.getAttribute('href'), a.getAttribute('title'), a.getAttribute('target'), a.getAttribute('rel')], ['http://127.0.0.1:9999/', 'http://127.0.0.1:9999/', '_blank', 'noopener noreferrer']);
+  assert.deepEqual(byTag(a, 'CODE').map((c) => c.textContent), ['http://127.0.0.1:9999/']);
+  assert.ok(byTag(boxes[0], 'BUTTON').some((b) => b.getAttribute('aria-label') === 'Copy link'));
+  assert.deepEqual(byTag(root, 'CODE').map((c) => c.textContent), ['http://127.0.0.1:9999/', 'curl https://x.dev/y', 'npm test']);
+  assert.equal(root.textContent, 'Open http://127.0.0.1:9999/ now, or run curl https://x.dev/y and npm test.');
+  // Only a web address, as a plain one: other code stays code.
+  assert.equal(all(md('`javascript:alert(1)`, `mailto:a@b.dev` and `ftp://x.dev`')).filter((n) => n.className === 'link').length, 0);
+});
+
 test('the reader’s message shows its links as boxes, its text as written', (t) => {
   withDom(t);
   const bubble = renderItem({ kind: 'user', id: 'u', text: 'look at https://a.dev/x please' });

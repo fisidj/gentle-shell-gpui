@@ -1362,7 +1362,7 @@ test('in Spanish the earlier-messages and full-messages buttons read in Spanish'
 
 // The plan a trimmed snapshot carries from the messages it left out, a
 // `todo` call's plan in the messages, what the task pill says (null while
-// hidden), and the tools the drawer lists.
+// hidden), and the tools the drawer offers (a greyed-out one left out).
 const CARRIED = { tasks: [{ title: 'Ship it', status: 'in_progress' }, { title: 'Test it', status: 'pending' }] };
 const planned = (title) => [
   { role: 'assistant', content: [{ type: 'toolCall', id: 'p1', name: 'todo', arguments: { action: 'write' } }] },
@@ -1374,7 +1374,7 @@ const pillSays = (p) => {
 };
 async function toolsListed(p) {
   await p.tap(p.screen.find((e) => e.tag === 'button' && e.attrs['aria-controls'] === 'drawer-right'));
-  const tools = p.screen.find((e) => e.attrs.id === 'drawer-right').find((e) => e.tag === 'nav').children.map((e) => e.textContent);
+  const tools = p.screen.find((e) => e.attrs.id === 'drawer-right').find((e) => e.tag === 'nav').children.filter((e) => !('disabled' in e.attrs)).map((e) => e.textContent);
   await p.key('Escape');
   return tools;
 }
