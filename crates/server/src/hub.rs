@@ -2430,6 +2430,95 @@ mod tests {
         assert!(questions.recv().is_err(), "it was asked something");
     }
 
+    /// R3-003: a missing file, a folder, a file that isn't regular (Unix)
+    /// and one the account can't open reach the phone as the machine's
+    /// `fs_read` words them, unchanged (`/api/file` answers it as a 200
+    /// `{"error"}`): the full path, then why, in `fs_read`'s own words for a
+    /// folder or a file that isn't regular, in the system's (its language,
+    /// its error number) when it can't open one. Its answer carries only
+    /// that text, so missing and unreadable can't be told apart without
+    /// reading the system's words; the hub maps none of them.
+    #[test]
+    fn what_the_machine_says_of_a_file_it_cannot_read_reaches_the_phone_as_it_says_it() {
+        let base = std::env::temp_dir().join(format!("gs-hub-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("notes")).unwrap();
+        std::fs::write(base.join("locked.md"), "x").unwrap();
+        let cwd = dunce::canonicalize(&base).unwrap();
+        let cwd = cwd.to_str().unwrap().to_string();
+        // The machine answers as its server does: this system's `fs_read`.
+        let (hub, _questions) = played(
+            &json!({"type": "hello", "files": true}),
+            vec![SessionInfo {
+                cwd: Some(cwd.clone()),
+                ..SessionInfo::named("s1", "Notes")
+            }],
+            |message| {
+                let id = message["id"].as_str()?;
+                let path = message["path"].as_str()?;
+                Some(match crate::files::read(path, FILE_LIMIT) {
+                    Ok(file) => wire::fs_read_result(id, &file),
+                    Err(error) => json!({"type": "error", "id": id, "message": error}),
+                })
+            },
+        );
+        runs(&hub, Some(std::env::consts::OS));
+        let joint = std::path::MAIN_SEPARATOR;
+        let said = |name: &str| {
+            let file = format!("{cwd}{joint}{name}");
+            let why = crate::files::read(&file, FILE_LIMIT).unwrap_err();
+            assert_eq!(
+                hub.read_file("m", "s1", name),
+                Err(Failure::Refused(why.clone())),
+                "{name}"
+            );
+            (file, why)
+        };
+        let (file, why) = said("gone.md");
+        assert!(
+            why.starts_with(&format!("{file}: ")) && why.ends_with("(os error 2)"),
+            "{why}"
+        );
+        let (file, why) = said("notes");
+        assert_eq!(why, format!("{file} is a folder, not a file"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/dev/null", base.join("null")).unwrap();
+            let (file, why) = said("null");
+            assert_eq!(why, format!("{file} is not a regular file"));
+        }
+        // Held open by another, unshared (Windows); without permissions
+        // (Unix), unless this account reads it anyway (root).
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(base.join("locked.md"))
+                .unwrap()
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let none = std::fs::Permissions::from_mode(0o000);
+            std::fs::set_permissions(base.join("locked.md"), none).unwrap();
+        }
+        let locked = format!("{cwd}{joint}locked.md");
+        if cfg!(windows) || crate::files::read(&locked, FILE_LIMIT).is_err() {
+            let (file, why) = said("locked.md");
+            let number = if cfg!(windows) { 32 } else { 13 };
+            assert!(
+                why.starts_with(&format!("{file}: "))
+                    && why.ends_with(&format!("(os error {number})")),
+                "{why}"
+            );
+        }
+        #[cfg(windows)]
+        drop(held);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn a_desktop_widget_is_the_answer_to_its_request() {
         let line = json!({"schema": "gentle-shell.desktop-rpc/v1", "type": "response", "requestId": "web-desktop-3", "ok": true, "data": {"jobs": []}});
