@@ -380,6 +380,13 @@ function fitField(input, fitted) {
 // the desktop app, Enter sends and the composer takes the focus.
 const hasMouse = () => Boolean(globalThis.matchMedia?.('(hover: hover) and (pointer: fine)').matches);
 
+// Whether a key pressed in a composer's field sends: Ctrl or Cmd+Enter; on a
+// computer Enter too, Shift+Enter writing the new line, as in the desktop app
+// (a phone's Enter writes it). The Enter that ends an IME composition is the
+// composition's.
+const sendsOnEnter = (e) => e.key === 'Enter' && !(e.isComposing || e.keyCode === 229) &&
+  (e.metaKey || e.ctrlKey || (hasMouse() && !e.shiftKey && !e.altKey));
+
 // A picked or pasted image as a prompt's `images` carry it, base64. One
 // larger than IMAGE_SIDE px a side, or heavier than 1.5 MB, is redrawn at
 // most that size as JPEG; any other keeps its type and bytes.
@@ -2535,11 +2542,7 @@ function conversation(machineId, sessionId) {
   const stopError = h('p', { class: 'err', role: 'alert' });
   const queued = h('ul', { class: 'queued', 'aria-label': t('conv.queued') });
   const input = h('textarea', { id: 'composer', rows: '1', placeholder: t('conv.placeholder'), autocomplete: 'off', oninput: typed, onpaste: paste, onkeydown: (e) => {
-    // Ctrl or Cmd+Enter sends; on a computer Enter does too, and Shift+Enter
-    // writes the new line, as in the desktop app (a phone's Enter writes
-    // it). The Enter that ends an IME composition is the composition's.
-    const composing = e.isComposing || e.keyCode === 229;
-    if (e.key === 'Enter' && !composing && (e.metaKey || e.ctrlKey || (hasMouse() && !e.shiftKey && !e.altKey))) {
+    if (sendsOnEnter(e)) {
       e.preventDefault();
       send();
     }
