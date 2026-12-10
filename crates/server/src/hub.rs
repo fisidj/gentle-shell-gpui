@@ -276,6 +276,12 @@ struct Link {
     stopped: AtomicBool,
     /// Its server is this one.
     itself: AtomicBool,
+    /// How long it has to answer what the phone asks: [`ANSWER_DEADLINE`],
+    /// shorter in tests.
+    answer_wait: Duration,
+    /// How long it has to answer a bot's start:
+    /// [`BOT_START_ANSWER_DEADLINE`], shorter in tests.
+    bot_start_wait: Duration,
 }
 
 impl Link {
@@ -369,9 +375,9 @@ impl Link {
             None => false,
         };
         let wait = if message["type"] == "bot_assignment_start" {
-            BOT_START_ANSWER_DEADLINE
+            self.bot_start_wait
         } else {
-            ANSWER_DEADLINE
+            self.answer_wait
         };
         let reply = if sent {
             answered.recv_timeout(wait).ok()
@@ -1042,6 +1048,8 @@ impl Hub {
             wake: Mutex::new(Some(wake)),
             stopped: AtomicBool::new(false),
             itself: AtomicBool::new(false),
+            answer_wait: ANSWER_DEADLINE,
+            bot_start_wait: BOT_START_ANSWER_DEADLINE,
         });
         self.links.lock().unwrap().push(link.clone());
         let hub = Arc::downgrade(self);
@@ -1643,6 +1651,22 @@ mod tests {
         sessions: Vec<SessionInfo>,
         answer: impl Fn(&Value) -> Option<Value> + Send + 'static,
     ) -> (Hub, mpsc::Receiver<Value>) {
+        played_waiting(
+            (ANSWER_DEADLINE, BOT_START_ANSWER_DEADLINE),
+            hello,
+            sessions,
+            answer,
+        )
+    }
+
+    /// [`played`], the hub waiting `waits` for its answers: to what the
+    /// phone asks, and to a bot's start.
+    fn played_waiting(
+        (answer_wait, bot_start_wait): (Duration, Duration),
+        hello: &Value,
+        sessions: Vec<SessionInfo>,
+        answer: impl Fn(&Value) -> Option<Value> + Send + 'static,
+    ) -> (Hub, mpsc::Receiver<Value>) {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let socket = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let relay = Connection::plain(Stream::Tcp(socket), "box".into()).unwrap();
@@ -1674,6 +1698,8 @@ mod tests {
             wake: Mutex::default(),
             stopped: AtomicBool::new(false),
             itself: AtomicBool::new(false),
+            answer_wait,
+            bot_start_wait,
         });
         link.seen.lock().unwrap().connected(1, None);
         link.seen.lock().unwrap().listed(sessions);
@@ -2341,23 +2367,31 @@ mod tests {
         );
     }
 
-    /// A private bot's start waits for its agent to boot, up to the
-    /// server's own minute: the phone gets the run the machine answers
-    /// after longer than any other request may take, not "not reachable".
+    /// The hub's two waits in these tests, standing for the real ones (30 s,
+    /// and a little over the server's own minute for a bot's start).
+    const USUAL: Duration = Duration::from_millis(300);
+    const START: Duration = Duration::from_millis(900);
+
+    /// A private bot's start waits for its agent to boot, longer than any
+    /// other request: the phone gets the run the machine answers after the
+    /// usual wait, not "not reachable"; and a start the machine never
+    /// answers is "not reachable" once its own wait passed, not later.
     #[test]
     fn a_bot_start_outlasts_a_slow_agent_boot() {
-        let boot = ANSWER_DEADLINE + Duration::from_secs(1);
-        let (hub, _questions) = played(
+        let (hub, _questions) = played_waiting(
+            (USUAL, START),
             &json!({"type": "hello", "botAssignmentRuns": true}),
             Vec::new(),
             move |message| {
-                (message["type"] == "bot_assignment_start").then(|| {
-                    std::thread::sleep(boot);
-                    json!({"type": "bot_assignment_run", "id": message["id"],
-                        "botId": message["botId"], "assignmentId": message["assignmentId"],
-                        "state": "delivered", "sessionId": "0123456789abcdef",
-                        "sessionAvailable": true})
-                })
+                (message["type"] == "bot_assignment_start" && message["assignmentId"] == "a1").then(
+                    || {
+                        std::thread::sleep(USUAL * 2);
+                        json!({"type": "bot_assignment_run", "id": message["id"],
+                            "botId": message["botId"], "assignmentId": message["assignmentId"],
+                            "state": "delivered", "sessionId": "0123456789abcdef",
+                            "sessionAvailable": true})
+                    },
+                )
             },
         );
         assert_eq!(
@@ -2366,13 +2400,25 @@ mod tests {
                 "state": "delivered", "sessionId": "0123456789abcdef",
                 "sessionAvailable": true}))
         );
+        let started = Instant::now();
+        assert_eq!(
+            hub.bot_assignment_run("m", "b1", "a2", true),
+            Err(Failure::Unreachable("box is not reachable".into()))
+        );
+        let waited = started.elapsed();
+        assert!(
+            waited >= START && waited < START + Duration::from_millis(500),
+            "{waited:?}"
+        );
     }
 
     /// Every other request keeps the usual wait: a run's status the machine
-    /// never answers is "not reachable" once that wait passed.
+    /// never answers is "not reachable" once that wait passed, long before
+    /// a start's.
     #[test]
     fn other_requests_keep_the_usual_wait() {
-        let (hub, _questions) = played(
+        let (hub, _questions) = played_waiting(
+            (USUAL, START),
             &json!({"type": "hello", "botAssignmentRuns": true}),
             Vec::new(),
             |_| None,
@@ -2383,10 +2429,7 @@ mod tests {
             Err(Failure::Unreachable("box is not reachable".into()))
         );
         let waited = started.elapsed();
-        assert!(
-            waited >= ANSWER_DEADLINE && waited < BOT_START_ANSWER_DEADLINE,
-            "{waited:?}"
-        );
+        assert!(waited >= USUAL && waited < START, "{waited:?}");
     }
 
     /// What the machine refuses, a session it doesn't list and a server too
