@@ -566,3 +566,30 @@ fn the_star_asks_for_the_folder_shown_and_follows_the_list(cx: &mut TestAppConte
         assert!(bounds("explorer-crumbs", cx).right() <= star.left());
     }
 }
+
+/// A folder picker (a bot's folder) keeps no Favourites: it shows no star
+/// and asks for none.
+#[gpui_kit::test]
+fn a_folder_picker_has_no_star(cx: &mut TestAppContext) {
+    let root = temp("pick-star");
+    init(cx);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ExplorerView::new(root.0.clone(), Vec::new(), Backend::Local, window, cx).picking()
+    });
+    cx.run_until_parked();
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let seen = asked.clone();
+    let _subscription = cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &ExplorerEvent, _| {
+            if let ExplorerEvent::ToggleFavourite(folder, starred) = event {
+                seen.borrow_mut().push((folder.clone(), *starred));
+            }
+        })
+    });
+
+    view.update(cx, |this, cx| this.toggle_favourite(cx));
+    assert!(asked.borrow().is_empty());
+    zoom(&view, 16., 1920., cx);
+    bounds("explorer-pick", cx);
+    assert!(cx.debug_bounds("explorer-favourite").is_none());
+}

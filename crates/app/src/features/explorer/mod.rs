@@ -252,9 +252,10 @@ impl ExplorerView {
         )
     }
 
-    /// The star: this computer's folders only, once one is shown.
+    /// The star: this computer's folders only, once one is shown; none
+    /// while picking a folder.
     fn toggle_favourite(&mut self, cx: &mut Context<Self>) {
-        if self.remote.is_none() && !self.dir.as_os_str().is_empty() {
+        if self.remote.is_none() && !self.pick && !self.dir.as_os_str().is_empty() {
             cx.emit(ExplorerEvent::ToggleFavourite(
                 self.dir.clone(),
                 !self.starred(),
@@ -901,9 +902,9 @@ impl ExplorerView {
     }
 
     /// The header's star, filled while the folder shown is a favourite;
-    /// none for another machine's folders.
+    /// none for another machine's folders or while picking a folder.
     fn render_star(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.remote.is_some() || self.dir.as_os_str().is_empty() {
+        if self.remote.is_some() || self.pick || self.dir.as_os_str().is_empty() {
             return None;
         }
         let starred = self.starred();
