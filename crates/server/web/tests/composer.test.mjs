@@ -386,6 +386,58 @@ test('on a 390 px portrait phone the composer row keeps the model, effort and co
   assert.match(css, /\.chip-btn \{ flex: none;/);
 });
 
+// P38: a chip cut at Send's edge, with nothing saying the row goes on (seen
+// on an iPhone on its side). The page lays nothing out: a test gives the
+// row the sizes a browser would (its chips' whole width, its own, how far
+// it is scrolled) and says what moved it.
+const chipRow = (p) => p.screen.find((e) => e.attrs.role === 'toolbar' && e.className.split(' ')[0] === 'cbar');
+const fades = (p) => ['fade-l', 'fade-r'].filter((name) => chipRow(p).classList.contains(name));
+const scrollRow = async (p, left) => {
+  chipRow(p).scrollLeft = left;
+  for (const fn of chipRow(p).listeners?.scroll || []) fn({ type: 'scroll', target: chipRow(p) });
+  await p.settle();
+};
+
+test('a chips row longer than its room fades at each edge past which more chips lie: the right at its start, both scrolled to the middle, the left at its end, none when they all fit', async () => {
+  const p = await conversation();
+  // 844 x 390 on its side: 467 px of chips in a 299 px row.
+  Object.assign(chipRow(p), { scrollWidth: 467, clientWidth: 299 });
+  await scrollRow(p, 0);
+  assert.deepEqual(fades(p), ['fade-r']);
+  await scrollRow(p, 84);
+  assert.deepEqual(fades(p), ['fade-l', 'fade-r']);
+  await scrollRow(p, 168);
+  assert.deepEqual(fades(p), ['fade-l']);
+  // A screen of more than one pixel per CSS pixel stops a part of one short
+  // of either end: that is the end all the same.
+  await scrollRow(p, 167.5);
+  assert.deepEqual(fades(p), ['fade-l']);
+  await scrollRow(p, 0.5);
+  assert.deepEqual(fades(p), ['fade-r']);
+  // Everything fits (a wide row; a mouse's, whose chips wrap): no fade.
+  Object.assign(chipRow(p), { scrollWidth: 299 });
+  await scrollRow(p, 0);
+  assert.deepEqual(fades(p), []);
+});
+
+test('the row says it goes on without a scroll: once its chips are drawn anew wider than the row, and once the row’s width changes (the phone turned)', async () => {
+  const p = await conversation();
+  const row = chipRow(p);
+  Object.assign(row, { scrollLeft: 0, scrollWidth: 299, clientWidth: 299 });
+  // The chips drawn anew (the agent at work, a list loaded) now overflow.
+  row.scrollWidth = 467;
+  p.record({ type: 'agent_start' });
+  await p.settle();
+  assert.deepEqual(fades(p), ['fade-r']);
+  // Turned on its side, the row holds them all; turned back, it doesn't.
+  row.clientWidth = 467;
+  await p.resize(row);
+  assert.deepEqual(fades(p), []);
+  row.clientWidth = 262;
+  await p.resize(row);
+  assert.deepEqual(fades(p), ['fade-r']);
+});
+
 // P31: on a computer (a mouse or a trackpad), Enter sends and Shift+Enter
 // writes a new line, as in the desktop app; on a phone Enter writes a new
 // line. Ctrl or Cmd+Enter sends on both, and the Enter that ends an IME

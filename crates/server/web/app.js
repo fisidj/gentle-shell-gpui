@@ -2733,12 +2733,15 @@ function conversation(machineId, sessionId) {
     toastWait = setTimeout(() => { toast.hidden = true; }, COPIED_MS);
   }
   // A question card, the keyboard or a new line resizing the transcript;
-  // the + menu's room over the composer changes with it.
+  // the + menu's room over the composer changes with it. The chips' row
+  // resized (the phone turned) has more or less past its edges.
   const resized = new ResizeObserver(() => {
     follow();
     if (moreOpen) placeMore();
+    drawFade();
   });
   resized.observe(tx);
+  resized.observe(chips);
 
   // -- the + menu
 
@@ -3371,8 +3374,23 @@ function conversation(machineId, sessionId) {
     const focused = document.activeElement?.closest?.('.cbar') ? buttons().indexOf(document.activeElement) : -1;
     chips.replaceChildren(...items);
     if (focused >= 0) buttons()[focused]?.focus();
+    if (!fadeFrame) fadeFrame = requestAnimationFrame(() => { fadeFrame = 0; drawFade(); });
     drawWork();
   }
+
+  // The chips' row fades at an edge past which more chips lie (app.css), so
+  // a chip cut there reads as going on: read as the row scrolls, once it is
+  // resized (`resized`) and once its chips are drawn anew and laid out (the
+  // next frame). No fade where they all fit (a mouse's row wraps them), nor
+  // at the row's end: a screen finer than a CSS pixel stops a part of one
+  // short of it.
+  let fadeFrame = 0;
+  function drawFade() {
+    const left = chips.scrollLeft;
+    chips.classList.toggle('fade-l', left > 1);
+    chips.classList.toggle('fade-r', chips.scrollWidth - chips.clientWidth - left > 1);
+  }
+  chips.addEventListener('scroll', drawFade, { passive: true });
 
   // What runs on its own, counted: on the working line while it shows, its
   // icons and counts; else on its own line, in words. Nothing once none

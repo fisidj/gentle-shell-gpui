@@ -143,6 +143,8 @@ export class ServerRefusal {
 // catalogs by language, or the element's text as is when a string. Markdown
 // is drawn by rich.js's own `markdown` while `host.rich` is set (a mermaid
 // fence as plain code), else by a stand-in that shows the text as it came.
+// The page lays nothing out: `resize(el)` tells the observers watching `el`
+// that its size changed, as a browser does once a layout moved it.
 export function page(host) {
   i18n.setLanguage(host.language ?? 'en');
   const root = new FakeElement('html');
@@ -221,6 +223,13 @@ export function page(host) {
     return el;
   };
   const frames = [];
+  // The resize observers the screen made, each with what it watches.
+  const observers = [];
+  class ResizeObserver {
+    constructor(fn) { Object.assign(this, { fn, watched: [] }); observers.push(this); }
+    observe(el) { this.watched.push(el); }
+    disconnect() { this.watched = []; }
+  }
   // The waits the screen set, by id, its repeating ones, and the time
   // `Date.now()` reads while `clock.now` is set.
   const timers = new Map();
@@ -238,7 +247,7 @@ export function page(host) {
     linkify: (text) => [String(text)],
     copyText: async (text) => { copied.push(text); return !host.copyFails; }, COPIED_MS,
     eventMessage: () => '', kindName: () => '', diffBlock: () => new FakeElement('div'),
-    document, requestAnimationFrame: (f) => frames.push(f), cancelAnimationFrame() {}, ResizeObserver: class { observe() {} disconnect() {} },
+    document, requestAnimationFrame: (f) => frames.push(f), cancelAnimationFrame() {}, ResizeObserver,
     setInterval: (fn, ms) => { intervals.set(++timerId, { fn, ms }); return timerId; },
     clearInterval: (id) => { intervals.delete(id); },
     setTimeout: (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; },
@@ -465,5 +474,9 @@ export function page(host) {
       return prevented;
     },
     back: async () => { history.back(); await settle(); },
+    resize: async (el) => {
+      for (const o of observers) if (o.watched.includes(el)) o.fn([{ target: el }]);
+      await settle();
+    },
   };
 }

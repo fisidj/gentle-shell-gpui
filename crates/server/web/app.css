@@ -840,6 +840,13 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
    (its chevron first); what follows scrolls. */
 .cprim { flex: none; max-width: 100%; display: flex; align-items: center; gap: 2px }
 .cbar::-webkit-scrollbar { display: none }
+/* An edge past which more chips lie fades out over 2rem, so the chip cut
+   there reads as going on (app.js marks each while there is more to scroll
+   that way). A mask has no colour: the row fades into whatever the
+   translucent composer shows, in every theme, and its chips take taps. */
+.cbar.fade-l { --fade-l: 2rem }
+.cbar.fade-r { --fade-r: 2rem }
+.cbar.fade-l, .cbar.fade-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--fade-l, 0px), #000 calc(100% - var(--fade-r, 0px)), transparent); mask-image: linear-gradient(to right, transparent, #000 var(--fade-l, 0px), #000 calc(100% - var(--fade-r, 0px)), transparent) }
 .chip-btn { flex: none; display: inline-flex; align-items: center; gap: 6px; min-width: 44px; min-height: 44px; max-width: 14rem; padding: 0 var(--gap); border-radius: var(--row-radius); color: var(--muted); font-size: var(--text-xs) }
 .chip-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 @media (hover: hover) { .chip-btn:hover { background: var(--hover); color: var(--fg) } }

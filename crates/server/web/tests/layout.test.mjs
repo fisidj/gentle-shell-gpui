@@ -86,6 +86,27 @@ test('on a tablet or a PC, or with a mouse, every chip shows: the chips wrap to 
   assert.match(rule(top, '.cbar'), /scrollbar-width: none/);
 });
 
+// P38: a chip cut at Send's edge, the row giving no sign it goes on.
+test('the chips’ row fades out at an edge past which more chips lie: a mask with no colour of its own, so the translucent composer shows through in every theme, nothing laid over the chips, nothing that moves', () => {
+  // 2rem of the row at each edge app.js marks (composer.test.mjs: while
+  // there is more to scroll that way).
+  assert.match(rule(top, '.cbar.fade-l'), /^ ?--fade-l: 2rem ?$/);
+  assert.match(rule(top, '.cbar.fade-r'), /^ ?--fade-r: 2rem ?$/);
+  const both = [...top.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(([, sel]) => sel.trim() === '.cbar.fade-l, .cbar.fade-r')?.[2].replace(/\s+/g, ' ') ?? '';
+  const fade = 'linear-gradient(to right, transparent, #000 var(--fade-l, 0px), #000 calc(100% - var(--fade-r, 0px)), transparent)';
+  assert.ok(both.includes(`-webkit-mask-image: ${fade};`), both);
+  assert.ok(both.includes(` mask-image: ${fade}`), both);
+  // Only the mask: no colour, no box or layer over the chips to take a tap,
+  // no transition, and no scroll-driven animation (reduced motion's
+  // `animation: none` would take the fade away with it).
+  assert.doesNotMatch(both, /background|color|pointer-events|transition|animation/);
+  assert.doesNotMatch(css, /\.cbar[^{]*::?(before|after)/);
+  assert.doesNotMatch(css, /animation-timeline|scroll-timeline/);
+  // At every width and pointer: where the chips wrap (a tablet, a PC, a
+  // mouse) nothing lies past an edge, so nothing is marked.
+  assert.doesNotMatch(block(css, WIDE_ROW), /fade/);
+});
+
 // P37: a computer's browser window under 501 px high is no phone on its side.
 test('the one-row composer is a phone’s on its side, by touch: a short window with a mouse keeps the stacked composer, its + at the field’s left and its chips beside it', () => {
   const land = block(css, LANDSCAPE);
