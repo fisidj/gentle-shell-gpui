@@ -44,7 +44,7 @@ test('in Spanish the drawers, their tools and the way back read in Spanish', asy
   await p.tap(toggle(p, 'right'));
   const right = drawer(p, 'right');
   assert.equal(right.attrs['aria-label'], 'Herramientas');
-  assert.deepEqual(right.find((e) => e.tag === 'nav').children.map((e) => e.textContent), ['Cambios', 'Archivos', 'Git', 'Subagentes', 'Procesos en segundo plano', 'Sesión', 'Estadísticas', 'Perfiles', 'Configuración']);
+  assert.deepEqual(right.find((e) => e.tag === 'nav').children.map((e) => e.textContent), ['Cambios', 'Archivos', 'Git', 'Subagentes', 'Procesos en segundo plano', 'Tareas', 'Sesión', 'Historial', 'Estadísticas', 'Perfiles', 'Configuración']);
   await p.tap(named(right, 'Subagentes'));
   assert.equal(right.attrs['aria-label'], 'Subagentes');
   assert.equal(right.find((e) => e.className === 'dback').textContent, 'Herramientas');
@@ -272,14 +272,14 @@ test('each opening reads the workspaces again, and a read that fails keeps those
   assert.equal(p.gets.filter((url) => url === 'api/workspaces').length, 3);
 });
 
-test('every tool opens in the tool drawer at full width, with Back to the list and Close; the plan is listed only while there is one', async () => {
+test('every tool opens in the tool drawer at full width, with Back to the list and Close; the plan opens only while there is one', async () => {
   const p = await conversation({ agents: [] });
   await p.tap(toggle(p, 'right'));
   const right = drawer(p, 'right');
   const list = () => right.find((e) => e.tag === 'nav').children.map((e) => [e.tag, e.textContent, e.attrs.href || '']);
   assert.deepEqual(list(), [
     ['button', 'Changes', ''], ['button', 'Files', ''], ['button', 'Git', ''], ['button', 'Subagents', ''], ['button', 'Background processes', ''],
-    ['button', 'Session', ''], ['a', 'Stats', '#/stats'], ['button', 'Profiles', ''], ['a', 'Settings', '#/settings'],
+    ['button', 'Plan', ''], ['button', 'Session', ''], ['button', 'History', ''], ['a', 'Stats', '#/stats'], ['button', 'Profiles', ''], ['a', 'Settings', '#/settings'],
   ]);
   assert.equal(classes(right).includes('wide'), false);
   const content = {
@@ -310,7 +310,7 @@ test('every tool opens in the tool drawer at full width, with Back to the list a
     { role: 'toolResult', toolCallId: 't1', content: [], details: { gentleTodo: { tasks: [{ title: 'Draw the drawers', status: 'in_progress' }, { title: 'Test them', status: 'pending' }] } } },
   ]);
   await plan.tap(toggle(plan, 'right'));
-  assert.ok(named(drawer(plan, 'right'), 'Plan'));
+  assert.equal('disabled' in named(drawer(plan, 'right'), 'Plan').attrs, false);
   await plan.key('Escape');
   await plan.tap(plan.screen.find((e) => e.className === 'todo-pill'));
   assert.equal(drawer(plan, 'right').attrs['aria-label'], 'Plan');
@@ -464,4 +464,63 @@ test('a page reloaded with a tool open starts closed, and Back then leaves as it
   assert.equal(q.location.hash, '#/s/m/s');
   await q.back();
   assert.equal(q.location.hash, '#/');
+});
+
+// P31 (B5): a sheet is modal for the keyboard too, as the drawers are.
+test('a sheet holds the keyboard as the drawers do: what is behind it is inert while it shows, the focus goes into it and back to what opened it, and Escape closes it', async () => {
+  const p = await conversation();
+  const closer = p.screen.find((e) => e.tag === 'button' && e.className === 'iconbtn close');
+  const behind = () => p.app.children.filter((e) => !classes(e).includes('sheet-back'));
+  const inert = () => behind().map((e) => e.hasAttribute('inert'));
+  assert.deepEqual(inert(), [false, false]);
+  for (const how of ['Escape', 'button', 'backdrop']) {
+    closer.focus();
+    await p.tap(closer);
+    const back = sheets(p);
+    assert.ok(back, how);
+    assert.deepEqual(inert(), [true, true], `${how}: the screen and the banner behind the sheet`);
+    assert.equal(focusIn(p, back), true, `${how}: the focus is in the sheet`);
+    if (how === 'Escape') await p.key('Escape');
+    else if (how === 'button') await p.tap(labelled(back, 'Close'));
+    else await p.tap(back);
+    assert.equal(sheets(p), null, how);
+    assert.deepEqual(inert(), [false, false], `${how}: the page is back`);
+    assert.equal(p.document.activeElement, closer, `${how}: the focus is back on what opened it`);
+  }
+  // What was inert before the sheet opened stays so once it closes.
+  p.app.children[1].setAttribute('inert', '');
+  await p.tap(closer);
+  await p.key('Escape');
+  assert.deepEqual(inert(), [false, true]);
+});
+
+// P31 (B6): the tool list never moves under the finger.
+test('the tool list keeps every tool in its place from the start: the plan and the history wait, greyed out, until there is a plan and the session’s extension offers its history', async () => {
+  let offer;
+  const p = await conversation({ agents: [], sessions: () => new Promise((resolve) => { offer = resolve; }) });
+  await p.tap(toggle(p, 'right'));
+  const right = drawer(p, 'right');
+  const rows = () => right.find((e) => e.tag === 'nav').children.map((e) => [e.textContent, 'disabled' in e.attrs]);
+  const ORDER = ['Changes', 'Files', 'Git', 'Subagents', 'Background processes', 'Plan', 'Session', 'History', 'Stats', 'Profiles', 'Settings'];
+  assert.deepEqual(rows().map(([name]) => name), ORDER);
+  assert.deepEqual(rows().filter(([, off]) => off).map(([name]) => name), ['Plan', 'History']);
+  // The history offered while the list shows: it lights up where it was.
+  offer({ sessions: [{ id: 'a', modified: Date.now(), firstMessage: 'Before', current: true }] });
+  await p.settle();
+  assert.deepEqual(rows().map(([name]) => name), ORDER);
+  assert.deepEqual(rows().filter(([, off]) => off).map(([name]) => name), ['Plan']);
+  // A plan written while the list shows: the same.
+  p.record({ type: 'agent_start' });
+  p.record({ type: 'tool_execution_start', toolCallId: 'p1', toolName: 'todo', args: { action: 'write' } });
+  p.record({ type: 'tool_execution_end', toolCallId: 'p1', toolName: 'todo', result: { content: [], details: { gentleTodo: { tasks: [{ title: 'Keep the rows', status: 'in_progress' }] } } } });
+  await p.settle();
+  assert.deepEqual(rows().map(([name]) => name), ORDER);
+  assert.deepEqual(rows().filter(([, off]) => off).map(([name]) => name), []);
+  await p.tap(named(right, 'Plan'));
+  assert.equal(right.attrs['aria-label'], 'Plan');
+  assert.match(right.textContent, /Keep the rows/);
+  // A greyed-out row is a disabled button: it opens nothing.
+  const q = await conversation({ agents: [] });
+  await q.tap(toggle(q, 'right'));
+  assert.equal('disabled' in named(drawer(q, 'right'), 'Plan').attrs, true);
 });

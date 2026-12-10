@@ -78,7 +78,7 @@ const LISTING = {
 test('the Files tool sits after Changes and lists the session’s folder: folders first, then files, .git left out, Up no further than the folder', async () => {
   const p = await conversation({ browse: folders, file: files });
   await p.tap(p.screen.find((e) => e.tag === 'button' && e.attrs['aria-controls'] === 'drawer-right'));
-  assert.deepEqual(tools(p), ['Changes', 'Files', 'Git', 'Subagents', 'Background processes', 'Session', 'Stats', 'Profiles', 'Settings']);
+  assert.deepEqual(tools(p), ['Changes', 'Files', 'Git', 'Subagents', 'Background processes', 'Plan', 'Session', 'History', 'Stats', 'Profiles', 'Settings']);
   assert.deepEqual(p.gets, [], 'nothing is read until the tool opens');
   await p.tap(named(drawer(p), 'Files'));
   assert.equal(drawer(p).attrs['aria-label'], 'Files');
@@ -218,7 +218,7 @@ test('on a Windows folder the folders are browsed with its own separator and a f
 test('in Spanish the Files tool, its listing, the file and its notes read in Spanish', async () => {
   const p = await conversation({ language: 'es', browse: folders, file: files });
   await p.tap(p.screen.find((e) => e.tag === 'button' && e.attrs['aria-controls'] === 'drawer-right'));
-  assert.deepEqual(tools(p), ['Cambios', 'Archivos', 'Git', 'Subagentes', 'Procesos en segundo plano', 'Sesión', 'Estadísticas', 'Perfiles', 'Configuración']);
+  assert.deepEqual(tools(p), ['Cambios', 'Archivos', 'Git', 'Subagentes', 'Procesos en segundo plano', 'Tareas', 'Sesión', 'Historial', 'Estadísticas', 'Perfiles', 'Configuración']);
   await p.tap(named(drawer(p), 'Archivos'));
   assert.equal(drawer(p).attrs['aria-label'], 'Archivos');
   assert.deepEqual(shown(p), { ...LISTING, up: 'Up (blocked)', list: 'Archivos en w' });

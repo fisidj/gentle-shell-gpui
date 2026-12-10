@@ -122,7 +122,8 @@ export class ServerRefusal {
 // set), and the desktop theme `GET api/theme` with `host.theme` the same
 // way; each GET is in `gets`, and any other GET is 404. An icon is drawn as
 // an `svg` naming it in `data-icon`. The phone asks for reduced
-// motion while `host.reducedMotion` is set. Its texts are in `host.language`,
+// motion while `host.reducedMotion` is set, and is a computer (a mouse or a
+// trackpad: a fine pointer that hovers) while `host.pointer` is `'fine'`. Its texts are in `host.language`,
 // English unless set. `clear_queue` answers what it took out of the queue,
 // `host.queue` (`{ steering, followUp }`), and `abort` fails with
 // `host.abort` when it is an `Error`. `host.layout(el)`, when set, says
@@ -233,7 +234,10 @@ export function page(host) {
     clearTimeout: (id) => { timers.delete(id); },
     Date: FakeDate,
     location, history, ...listen('window'),
-    matchMedia: (query) => ({ matches: query === '(prefers-reduced-motion: reduce)' && Boolean(host.reducedMotion) }),
+    matchMedia: (query) => ({
+      matches: (query === '(prefers-reduced-motion: reduce)' && Boolean(host.reducedMotion))
+        || (query === '(hover: hover) and (pointer: fine)' && host.pointer === 'fine'),
+    }),
   };
   context.globalThis = context;
   context.window = context;
@@ -431,6 +435,15 @@ export function page(host) {
     app, state: t.state, history, location,
     // A key pressed on the page, and the system's Back.
     key: async (key) => { dispatch('document', 'keydown', { key, preventDefault() {} }); await settle(); },
+    // A key pressed in the composer's field (`mods`: shiftKey, ctrlKey,
+    // metaKey, altKey, isComposing, keyCode), and whether the page kept the
+    // key from the field (a new line not written).
+    press: async (key, mods = {}) => {
+      let prevented = false;
+      for (const fn of field().listeners.keydown) fn({ key, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, isComposing: false, ...mods, target: field(), preventDefault() { prevented = true; } });
+      await settle();
+      return prevented;
+    },
     back: async () => { history.back(); await settle(); },
   };
 }

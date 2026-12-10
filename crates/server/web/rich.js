@@ -243,6 +243,9 @@ export function linkify(text) {
   return String(text ?? '').split(new RegExp(BARE_URL.source, 'g')).map((part, i) => (i % 2 ? link(part, part) : part)).filter((part) => part !== '');
 }
 
+// Inline code that is a web address and nothing else: a link box too.
+const CODE_URL = new RegExp(`^${BARE_URL.source}$`);
+
 const SAFE_URL = /^(https?:\/\/|mailto:)/i;
 export function safeUrl(url) {
   const trimmed = String(url || '').trim();
@@ -270,7 +273,7 @@ export function inline(text) {
   let m;
   while ((m = re.exec(src))) {
     if (m.index > last) out.push(src.slice(last, m.index));
-    if (m[1] != null) out.push(h('code', {}, m[1]));
+    if (m[1] != null) out.push(CODE_URL.test(m[1]) ? link(m[1], h('code', {}, m[1])) : h('code', {}, m[1]));
     else if (m[2] != null) out.push(link(m[3], inline(m[2])));
     else if (m[4] != null) out.push(link(m[4], m[4]));
     else if (m[5] != null) out.push(link(m[5], m[5]));
