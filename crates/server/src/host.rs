@@ -3921,4 +3921,51 @@ mod tests {
             assert!(Options::parse(&args(wrong)).is_err(), "{wrong:?}");
         }
     }
+    /// P20 merge: the name `get_state` gives (`sessionName`, read by
+    /// `remember_file`) titles a session by the desktop's rule, an empty one
+    /// keeps the title, and a later prompt never replaces the name; a title
+    /// restored unlike its folder stays until the agent names it.
+    #[test]
+    fn a_name_read_from_get_state_titles_a_session_and_holds_against_prompts() {
+        let files = Files::new("rename");
+        let project = files.project();
+        let folder = folder_title(&project);
+        let server = restored_server(
+            &files.0.join("state"),
+            no_agent,
+            &[
+                saved_session("a1", &folder, &project, None),
+                saved_session("b2", "Fix the bug", &project, None),
+            ],
+        );
+        let prompt = json!({"type": "message_start",
+            "message": {"role": "user", "content": [{"type": "text", "text": "Something else"}]}});
+        let mut state = server.state.lock().unwrap();
+        let a1 = state.session("a1").unwrap();
+        assert!(!a1.rename("  "));
+        assert_eq!(a1.title, folder);
+        assert!(a1.rename(" Auth fixes "));
+        assert_eq!(a1.title, "Auth fixes");
+        assert!(!a1.rename("Auth fixes"));
+        assert!(!retitle(
+            &prompt,
+            &mut a1.title,
+            &mut a1.title_source,
+            &folder
+        ));
+        assert_eq!(a1.title, "Auth fixes");
+        // A long or multi-line name lists on one line, cut as Pi's listing is.
+        assert!(a1.rename(&format!("{}\nmore", "n".repeat(130))));
+        assert_eq!(a1.title, format!("{}…", "n".repeat(120)));
+        let b2 = state.session("b2").unwrap();
+        assert!(!retitle(
+            &prompt,
+            &mut b2.title,
+            &mut b2.title_source,
+            &folder
+        ));
+        assert_eq!(b2.title, "Fix the bug");
+        assert!(b2.rename("Named"));
+        assert_eq!(b2.title, "Named");
+    }
 }
