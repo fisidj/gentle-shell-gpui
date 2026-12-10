@@ -21,9 +21,11 @@
 //! - `POST /api/answer` `{machine,session,id,value|confirmed|cancelled}`:
 //!   `{ok:true}`, or `{error}`.
 //! - `GET /api/browse?machine=<id>&path=<path>`: the server's `folder`.
-//! - `GET /api/file?machine=<id>&session=<id>&path=<path>`: the server's
-//!   `file`, a text file of that session's folder (up to
-//!   `pi_rpc::remote::relay::FILE_LIMIT` bytes), or `{error}`.
+//! - `GET /api/file?machine=<id>&session=<id>&path=<path>`: `file`
+//!   `{type,id,path,size,text,truncated}`, a text file of that session's
+//!   folder (its first 256 KiB), read through the machine's own `fs_read`
+//!   once the hub found the path inside that folder (`Hub::read_file`), or
+//!   `{error}`.
 //! - `GET /api/git?machine=<id>&session=<id>&view=branches|log`: the
 //!   server's `git`, that session repository's branches or latest commits,
 //!   or `{error}`; any other view is 400.

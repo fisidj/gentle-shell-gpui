@@ -50,6 +50,18 @@ const LAST_RETRY: Duration = Duration::from_secs(60);
 /// How long a machine has to answer what the phone asks.
 const ANSWER_DEADLINE: Duration = Duration::from_secs(30);
 
+/// The most bytes of a session's file the phone reads (`GET /api/file`):
+/// its first 256 KiB.
+const FILE_LIMIT: u64 = 256 * 1024;
+
+/// Why a file of a session's folder isn't read for the phone.
+const OUTSIDE: &str = "that file is outside the session's folder";
+const NOT_A_NAME: &str = "that is not the name of a file in the session's folder";
+const NOT_TEXT: &str = "not a text file";
+const NO_SESSION: &str = "there is no such session";
+const NO_FILES: &str =
+    "that machine's gentle-shell-server is too old to read its files; update it there";
+
 /// How long this machine's own server has to say `hello`.
 const HELLO_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -216,12 +228,30 @@ pub enum Failure {
 
 struct Peer {
     relay: Connection,
+    /// It reads its files for its owner (`fs_read`), the hub included.
+    files: bool,
     bot_definitions: bool,
     bot_assignments: bool,
     bot_assignment_replies: bool,
     bot_assignment_runs: bool,
     bot_activations: bool,
     bot_delete: bool,
+}
+
+impl Peer {
+    /// `relay`, past the `hello` its server answered.
+    fn new(relay: Connection, hello: &Value) -> Self {
+        Self {
+            relay,
+            files: plain::runs_files(hello),
+            bot_definitions: wire::supports_bot_definitions(hello),
+            bot_assignments: wire::supports_bot_assignments(hello),
+            bot_assignment_replies: hello["botAssignmentReplies"] == true,
+            bot_assignment_runs: wire::supports_bot_assignment_runs(hello),
+            bot_activations: hello["botActivations"] == true,
+            bot_delete: wire::supports_bot_delete(hello),
+        }
+    }
 }
 
 /// One machine the hub keeps connected.
@@ -247,15 +277,38 @@ impl Link {
         self.connection.lock().unwrap().take();
     }
 
+    /// That its server can't be reached now.
+    fn unreachable(&self) -> Failure {
+        Failure::Unreachable(format!("{} is not reachable", self.name.lock().unwrap()))
+    }
+
+    /// The folder of its session `session`, as its server lists it.
+    fn folder_of(&self, session: &str) -> Result<String, Failure> {
+        if self.connection.lock().unwrap().is_none() {
+            return Err(self.unreachable());
+        }
+        self.seen
+            .lock()
+            .unwrap()
+            .sessions
+            .iter()
+            .find(|listed| listed.id == session)
+            .and_then(|listed| listed.cwd.clone())
+            .ok_or_else(|| Failure::Refused(NO_SESSION.into()))
+    }
+
     /// Send `message`, which carries `id`, and wait for the message
     /// answering it.
     fn ask(&self, id: &str, message: &Value) -> Result<Value, Failure> {
-        let name = self.name.lock().unwrap().clone();
         let (answer, answered) = mpsc::channel();
         self.pending.lock().unwrap().insert(id.to_string(), answer);
         let sent = match self.connection.lock().unwrap().as_ref() {
             Some(peer) => {
                 // Check the capabilities of the very connection used to send.
+                if message["type"] == "fs_read" && !peer.files {
+                    self.pending.lock().unwrap().remove(id);
+                    return Err(Failure::Refused(NO_FILES.into()));
+                }
                 if matches!(
                     message["type"].as_str(),
                     Some("bot_assignment_reply_append" | "bot_assignment_reply_list")
@@ -313,7 +366,7 @@ impl Link {
             None
         };
         self.pending.lock().unwrap().remove(id);
-        reply.ok_or_else(|| Failure::Unreachable(format!("{name} is not reachable")))
+        reply.ok_or_else(|| self.unreachable())
     }
 }
 
@@ -702,12 +755,39 @@ impl Hub {
         }
     }
 
-    /// The text file `path` of `session`'s folder on `machine`, as its
-    /// server's `file`.
+    /// The text file `path` of `session`'s folder on `machine`, as the phone
+    /// reads it: `{type: "file", id, path, size, text, truncated}`, `path`
+    /// absolute with `/`. The hub resolves `path` in the folder the
+    /// machine lists for that session, by its text alone ([`session_file`]),
+    /// and asks that machine's own `fs_read`, the owner's, for its first
+    /// [`FILE_LIMIT`] bytes, which must be UTF-8 without NUL ([`file_text`]).
+    /// The machine follows links as it opens the file: one inside the
+    /// folder that points elsewhere is read there.
     pub fn read_file(&self, machine: &str, session: &str, path: &str) -> Result<Value, Failure> {
         let link = self.link(machine)?;
+        let cwd = link.folder_of(session)?;
+        let file = session_file(&cwd, path).map_err(|why| Failure::Refused(why.into()))?;
         let id = self.next("file");
-        file_answer(&link.ask(&id, &wire::read_file(&id, session, path))?)
+        let reply = link.ask(&id, &wire::fs_read(&id, &file, FILE_LIMIT))?;
+        let mut read = match wire::parse_fs_read_answer(&reply) {
+            Some(Ok(read)) => read,
+            Some(Err(why)) => return Err(Failure::Refused(why)),
+            None => return Err(refusal(&reply)),
+        };
+        // Never more than was asked, whatever the machine sent.
+        if read.data.len() as u64 > FILE_LIMIT {
+            read.data.truncate(FILE_LIMIT as usize);
+            read.truncated = true;
+        }
+        let text = file_text(read.data, read.truncated)?;
+        let shown = if windows_folder(&cwd) {
+            file.replace('\\', "/")
+        } else {
+            file
+        };
+        let answer = json!({"type": "file", "id": id, "path": shown, "size": read.len,
+            "text": text, "truncated": read.truncated});
+        Ok(answer)
     }
 
     /// `view` of the repository of `session`'s folder on `machine`, as its
@@ -1059,13 +1139,135 @@ fn refusal(reply: &Value) -> Failure {
     )
 }
 
-/// A `read_file`'s `reply` as the phone gets it: the `file`, its own fields
-/// only, or the server's refusal (a server before `read_file` refuses it as
-/// a type it doesn't know).
-fn file_answer(reply: &Value) -> Result<Value, Failure> {
-    match wire::parse_file(reply) {
-        Some(read) => Ok(wire::file(reply["id"].as_str().unwrap_or_default(), &read)),
-        None => Err(refusal(reply)),
+/// Whether the session folder `cwd`, as its machine lists it, is a Windows
+/// path: every other system's starts with `/`.
+fn windows_folder(cwd: &str) -> bool {
+    !cwd.starts_with('/')
+}
+
+/// The file `path` names in the session folder `cwd`, written as `cwd`'s
+/// machine writes paths, or why it is refused: `path` relative to the
+/// folder, or absolute inside it, judged by its text alone before any
+/// machine is asked. `.` and `..` are resolved, and nothing may leave the
+/// folder. On Windows ([`windows_folder`]) both `\` and `/` separate and
+/// letters compare in any case; an absolute path must start with a drive
+/// (`C:\`), so another drive, a UNC, `\\?\` or `\\.\` path, a path rooted
+/// without a drive and a drive-relative one (`C:x`) are refused, and so is
+/// a name Windows reads as another file ([`windows_name`]).
+fn session_file(cwd: &str, path: &str) -> Result<String, &'static str> {
+    let windows = windows_folder(cwd);
+    let separator = move |c: char| c == '/' || (windows && c == '\\');
+    let folder = resolved(cwd.split(separator));
+    let (start, asked) = if windows && path.starts_with(separator) {
+        return Err(OUTSIDE);
+    } else if path.starts_with(separator) {
+        (Vec::new(), path)
+    } else if windows
+        && path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && path.as_bytes().get(1) == Some(&b':')
+    {
+        if !path[2..].starts_with(separator) {
+            return Err(OUTSIDE);
+        }
+        (vec![&path[..2]], &path[3..])
+    } else {
+        (folder.clone(), path)
+    };
+    let parts: Vec<&str> = asked.split(separator).collect();
+    if windows
+        && parts
+            .iter()
+            .any(|part| !matches!(*part, "" | "." | "..") && !windows_name(part))
+    {
+        return Err(NOT_A_NAME);
+    }
+    let whole = resolved(start.into_iter().chain(parts));
+    let same = |a: &&str, b: &&str| {
+        if windows {
+            a.to_lowercase() == b.to_lowercase()
+        } else {
+            a == b
+        }
+    };
+    if whole.len() < folder.len() || !folder.iter().zip(&whole).all(|(a, b)| same(a, b)) {
+        return Err(OUTSIDE);
+    }
+    let rest = &whole[folder.len()..];
+    if rest.is_empty() {
+        return Ok(cwd.to_string());
+    }
+    let joint = if windows { "\\" } else { "/" };
+    Ok(format!(
+        "{}{joint}{}",
+        cwd.trim_end_matches(separator),
+        rest.join(joint)
+    ))
+}
+
+/// `parts` of a path with `.` and empty parts left out and each `..`
+/// taking off the part before it.
+fn resolved<'a>(parts: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut whole = Vec::new();
+    for part in parts {
+        match part {
+            "" | "." => {}
+            ".." => {
+                whole.pop();
+            }
+            part => whole.push(part),
+        }
+    }
+    whole
+}
+
+/// Whether Windows reads `name` as the file of that name: not an alternate
+/// data stream (`name:stream`), no trailing dot or space (which it drops,
+/// so `.. ` is `..`), and no device (`CON`, `PRN`, `AUX`, `NUL`, `COM0`-`9`,
+/// `LPT0`-`9`, `CONIN$`, `CONOUT$`, in any case, with any extension).
+fn windows_name(name: &str) -> bool {
+    if name.contains(':') || name.ends_with(['.', ' ']) {
+        return false;
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    let numbered = |kind: &str| {
+        stem.strip_prefix(kind).is_some_and(|number| {
+            let mut digits = number.chars();
+            matches!(
+                (digits.next(), digits.next()),
+                (Some('0'..='9' | '¹' | '²' | '³'), None)
+            )
+        })
+    };
+    !(matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || numbered("COM")
+        || numbered("LPT"))
+}
+
+/// The text of what an `fs_read` read of a file, `truncated` when the
+/// limit cut it: UTF-8 without NUL, else not text; the character the limit
+/// split is left out.
+fn file_text(data: Vec<u8>, truncated: bool) -> Result<String, Failure> {
+    let not_text = || Failure::Refused(NOT_TEXT.into());
+    if data.contains(&0) {
+        return Err(not_text());
+    }
+    match String::from_utf8(data) {
+        Ok(text) => Ok(text),
+        // Only the last character, split by the limit, is incomplete.
+        Err(error) if truncated && error.utf8_error().error_len().is_none() => {
+            let end = error.utf8_error().valid_up_to();
+            let mut data = error.into_bytes();
+            data.truncate(end);
+            String::from_utf8(data).map_err(|_| not_text())
+        }
+        Err(_) => Err(not_text()),
     }
 }
 
@@ -1108,15 +1310,7 @@ fn keep(hub: &Weak<Hub>, link: &Arc<Link>, woken: &mpsc::Receiver<()>) {
                     Target::This => Some(std::env::consts::OS.to_string()),
                     _ => plain::server_os(&hello).map(str::to_string),
                 };
-                *link.connection.lock().unwrap() = Some(Peer {
-                    relay: connection,
-                    bot_definitions: wire::supports_bot_definitions(&hello),
-                    bot_assignments: wire::supports_bot_assignments(&hello),
-                    bot_assignment_replies: hello["botAssignmentReplies"] == true,
-                    bot_assignment_runs: wire::supports_bot_assignment_runs(&hello),
-                    bot_activations: hello["botActivations"] == true,
-                    bot_delete: wire::supports_bot_delete(&hello),
-                });
+                *link.connection.lock().unwrap() = Some(Peer::new(connection, &hello));
                 if link.stopped.load(Ordering::SeqCst) {
                     link.connection.lock().unwrap().take();
                     return;
@@ -1315,6 +1509,414 @@ fn named(tailnet: Option<&str>, hostname: impl FnOnce() -> Option<String>) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pi_rpc::remote::Stream;
+
+    /// A machine's server the test plays, which `hub` reaches as machine
+    /// `m` (`box`): it said `hello`, it lists `sessions`, and it answers
+    /// each message with what `answer` gives (nothing for `None`). Every
+    /// message it gets comes out of the receiver, in order.
+    fn played(
+        hello: &Value,
+        sessions: Vec<SessionInfo>,
+        answer: impl Fn(&Value) -> Option<Value> + Send + 'static,
+    ) -> (Hub, mpsc::Receiver<Value>) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let relay = Connection::plain(Stream::Tcp(socket), "box".into()).unwrap();
+        let (served, _) = listener.accept().unwrap();
+        let server = Connection::plain(Stream::Tcp(served), "hub".into()).unwrap();
+        let (asked, questions) = mpsc::channel();
+        std::thread::spawn(move || {
+            let incoming = server.incoming();
+            while let Ok(message) = incoming.recv_blocking() {
+                let reply = answer(&message);
+                if asked.send(message).is_err() {
+                    return;
+                }
+                if let Some(reply) = reply {
+                    let _ = server.send(&reply);
+                }
+            }
+        });
+        let link = Arc::new(Link {
+            id: "m".into(),
+            name: Mutex::new("box".into()),
+            target: Target::Ssh {
+                destination: "me@box".into(),
+                port: None,
+            },
+            seen: Mutex::new(Seen::new()),
+            connection: Mutex::default(),
+            pending: Pending::default(),
+            wake: Mutex::default(),
+            stopped: AtomicBool::new(false),
+            itself: AtomicBool::new(false),
+        });
+        link.seen.lock().unwrap().connected(1, None);
+        link.seen.lock().unwrap().listed(sessions);
+        let incoming = relay.incoming();
+        *link.connection.lock().unwrap() = Some(Peer::new(relay, hello));
+        // Its answers reach whoever waits for them, as `keep` passes them.
+        let weak = Arc::downgrade(&link);
+        std::thread::spawn(move || {
+            while let Ok(message) = incoming.recv_blocking() {
+                let Some(link) = weak.upgrade() else { return };
+                heard(&Weak::new(), &link, &message);
+            }
+        });
+        let hub = Hub {
+            paths: Paths::in_dir(&std::env::temp_dir()),
+            instance: "test".into(),
+            name: OnceLock::new(),
+            links: Mutex::new(vec![link]),
+            watchers: Mutex::default(),
+            viewers: Mutex::default(),
+            counter: AtomicU64::new(0),
+        };
+        (hub, questions)
+    }
+
+    /// A server that reads its files (`"files": true`), with session `s1`
+    /// in `cwd`, whose `fs_read` reads `data` of a file `len` bytes long,
+    /// cut there when `truncated`; any other message is one it doesn't know.
+    fn file_server(
+        cwd: &str,
+        data: &[u8],
+        len: u64,
+        truncated: bool,
+    ) -> (Hub, mpsc::Receiver<Value>) {
+        let file = wire::FsFile {
+            len,
+            modified: Some(1_765_000_000_000),
+            data: data.to_vec(),
+            truncated,
+        };
+        played(
+            &json!({"type": "hello", "files": true}),
+            vec![SessionInfo {
+                cwd: Some(cwd.into()),
+                ..SessionInfo::named("s1", "Notes")
+            }],
+            move |message| {
+                Some(match message["type"].as_str() {
+                    Some("fs_read") => wire::fs_read_result(message["id"].as_str()?, &file),
+                    _ => wire::error(
+                        message,
+                        &format!("unknown message type {}", message["type"]),
+                    ),
+                })
+            },
+        )
+    }
+
+    /// A session's file reaches the phone as a `file`, read through the
+    /// machine's own `fs_read` (its first 256 KiB) at the path in the
+    /// session's folder, written as that machine writes paths and shown
+    /// with `/`; the fields are the ones the phone always got.
+    #[test]
+    fn a_session_file_is_read_through_fs_read_inside_its_folder() {
+        for (cwd, asked, shown) in [
+            (
+                "/home/me/web",
+                "/home/me/web/notes/a.md",
+                "/home/me/web/notes/a.md",
+            ),
+            (
+                r"C:\Users\me\web",
+                r"C:\Users\me\web\notes\a.md",
+                "C:/Users/me/web/notes/a.md",
+            ),
+        ] {
+            let (hub, questions) = file_server(cwd, "hello ñ\n".as_bytes(), 9, false);
+            assert_eq!(
+                hub.read_file("m", "s1", "notes/a.md"),
+                Ok(json!({"type": "file", "id": "web-file-1", "path": shown,
+                    "size": 9, "text": "hello ñ\n", "truncated": false}))
+            );
+            assert_eq!(
+                questions.recv().unwrap(),
+                json!({"type": "fs_read", "id": "web-file-1", "path": asked, "limit": 262_144})
+            );
+        }
+    }
+
+    /// A path that leaves the session's folder, or that Windows would read
+    /// as another file, is refused by its text before the machine is asked
+    /// anything; the next read inside is the first thing it hears.
+    #[test]
+    fn a_path_out_of_the_session_folder_is_refused_before_the_machine_is_asked() {
+        let unix = [
+            "../outside.txt",
+            "notes/../../outside.txt",
+            "../web-2/c.txt",
+            "/home/me/web-2/c.txt",
+            "/home/me/web/../outside.txt",
+            "/etc/passwd",
+            "/",
+        ];
+        let (hub, questions) = file_server("/home/me/web", b"x", 1, false);
+        for path in unix {
+            assert_eq!(
+                hub.read_file("m", "s1", path),
+                Err(Failure::Refused(OUTSIDE.into())),
+                "{path}"
+            );
+        }
+        assert!(hub.read_file("m", "s1", "a.md").is_ok());
+        assert_eq!(questions.recv().unwrap()["path"], "/home/me/web/a.md");
+
+        let (hub, questions) = file_server(r"C:\Users\me\web", b"x", 1, false);
+        for path in [
+            r"..\outside.txt",
+            r"D:\Users\me\web\a.md",
+            r"\\server\share\a.md",
+            r"\\?\C:\Users\me\web\a.md",
+            r"\\.\pipe\x",
+            "C:x",
+        ] {
+            assert_eq!(
+                hub.read_file("m", "s1", path),
+                Err(Failure::Refused(OUTSIDE.into())),
+                "{path}"
+            );
+        }
+        for path in ["a.md:secret", "a.md.", "a.md ", "CON", r"notes\nul.txt"] {
+            assert_eq!(
+                hub.read_file("m", "s1", path),
+                Err(Failure::Refused(NOT_A_NAME.into())),
+                "{path}"
+            );
+        }
+        assert!(hub.read_file("m", "s1", "a.md").is_ok());
+        assert_eq!(questions.recv().unwrap()["path"], r"C:\Users\me\web\a.md");
+    }
+
+    /// Where a path names a file, by its text alone and as the session's
+    /// machine writes paths: relative to the folder or absolute inside it,
+    /// `.` and `..` resolved; on Windows (a folder not starting with `/`)
+    /// either separator, any letter case, and never a drive change, a UNC,
+    /// `\\?\` or `\\.\` path, a path rooted without a drive, a drive-relative
+    /// one, a stream (`name:stream`), a name ending in a dot or a space, or
+    /// a device name.
+    #[test]
+    fn a_path_names_a_file_of_the_session_folder_by_its_text_alone() {
+        let unix = "/home/me/web";
+        let a = "/home/me/web/notes/a.md";
+        for (path, named) in [
+            ("notes/a.md", a),
+            ("notes/../notes/./a.md", a),
+            ("./notes//a.md", a),
+            ("/home/me/web/notes/a.md", a),
+            ("/home/me/web/../web/notes/a.md", a),
+            // A backslash is part of a name here.
+            (r"notes\a.md", r"/home/me/web/notes\a.md"),
+            // The folder itself, which the machine says is no file.
+            (".", unix),
+            ("/home/me/web/", unix),
+        ] {
+            assert_eq!(session_file(unix, path), Ok(named.to_string()), "{path}");
+        }
+        for path in [
+            "..",
+            "../outside.txt",
+            "notes/../../outside.txt",
+            "../web-2/c.txt",
+            "/home/me/web-2/c.txt",
+            "/home/me/web/../outside.txt",
+            "/home/me",
+            "/etc/passwd",
+            "/",
+            // Letters compare as written.
+            "/home/me/Web/a.md",
+        ] {
+            assert_eq!(session_file(unix, path), Err(OUTSIDE), "{path}");
+        }
+        // A session at the root covers everything.
+        assert_eq!(session_file("/", "../etc/hosts"), Ok("/etc/hosts".into()));
+        assert_eq!(session_file("/", "/etc/hosts"), Ok("/etc/hosts".into()));
+
+        let windows = r"C:\Users\me\web";
+        let a = r"C:\Users\me\web\notes\a.md";
+        for (path, named) in [
+            ("notes/a.md", a),
+            (r"notes\a.md", a),
+            (r"notes\..\notes\.\a.md", a),
+            ("C:/Users/me/web/notes/a.md", a),
+            (r"c:\users\ME\web\notes\a.md", a),
+            (r"C:\Users\me\web\..\web\notes\a.md", a),
+            (".", windows),
+        ] {
+            assert_eq!(session_file(windows, path), Ok(named.to_string()), "{path}");
+        }
+        for path in [
+            "..",
+            r"..\outside.txt",
+            r"notes\..\..\outside.txt",
+            "../web-2/c.txt",
+            r"C:\Users\me\web-2\c.txt",
+            r"C:\Windows\win.ini",
+            r"C:\",
+            // Another drive.
+            r"D:\Users\me\web\a.md",
+            "d:/Users/me/web/a.md",
+            // Drive-relative: that drive's current folder, wherever it is.
+            "C:",
+            "C:x",
+            r"D:notes\a.md",
+            // Rooted without a drive.
+            r"\Users\me\web\a.md",
+            "/Users/me/web/a.md",
+            // UNC, verbatim and device forms, with either separator.
+            r"\\server\share\a.md",
+            "//server/share/a.md",
+            r"\/server/share/a.md",
+            r"/\server\share\a.md",
+            r"\\?\C:\Users\me\web\a.md",
+            r"\\?\UNC\server\share\a.md",
+            r"\\.\pipe\x",
+            r"\\.\C:\Users\me\web\a.md",
+        ] {
+            assert_eq!(session_file(windows, path), Err(OUTSIDE), "{path}");
+        }
+        for path in [
+            // Alternate data streams.
+            "a.md:secret",
+            "a.md::$DATA",
+            r"notes:x\a.md",
+            // Trailing dots and spaces, which Windows drops (`.. ` is `..`).
+            "a.md.",
+            "a.md ",
+            r"notes.\a.md",
+            r"notes \a.md",
+            "...",
+            r".. \outside.txt",
+            " ",
+            // Devices, any case, with an extension, in any folder.
+            "CON",
+            "con",
+            "PRN",
+            "aux .md",
+            "nul.txt",
+            r"notes\COM1",
+            "LPT9.log",
+            "com0",
+            "CONIN$",
+            "conout$",
+            "COM¹",
+            "lpt³.txt",
+        ] {
+            assert_eq!(session_file(windows, path), Err(NOT_A_NAME), "{path}");
+        }
+        // Names that only look like those are names.
+        for path in ["CONSOLE.md", "com10", "nul_.txt", "a.b.md", ".gitignore"] {
+            assert!(session_file(windows, path).is_ok(), "{path}");
+        }
+
+        // A UNC or verbatim folder: what is inside it, relative to it.
+        for cwd in [r"\\server\share\web", r"\\?\C:\Users\me\web"] {
+            assert_eq!(
+                session_file(cwd, "notes/a.md"),
+                Ok(format!(r"{cwd}\notes\a.md")),
+                "{cwd}"
+            );
+            assert_eq!(session_file(cwd, r"..\x"), Err(OUTSIDE), "{cwd}");
+            assert_eq!(session_file(cwd, &format!(r"{cwd}\a.md")), Err(OUTSIDE));
+        }
+        // A session at a drive's root covers that drive.
+        assert_eq!(
+            session_file(r"C:\", r"Windows\win.ini"),
+            Ok(r"C:\Windows\win.ini".into())
+        );
+    }
+
+    /// Only text crosses: UTF-8 without NUL in what was read; a file of
+    /// exactly the limit comes whole, and the character the limit split is
+    /// left out of a longer one.
+    #[test]
+    fn only_utf8_text_crosses_and_a_long_file_is_cut_at_a_character() {
+        let limit = FILE_LIMIT as usize;
+        let read = |data: &[u8], len: u64, truncated: bool| {
+            let (hub, _questions) = file_server("/w", data, len, truncated);
+            hub.read_file("m", "s1", "f.txt")
+        };
+        let not_text = Err(Failure::Refused(NOT_TEXT.into()));
+        assert_eq!(read(b"text\0more", 9, false), not_text);
+        assert_eq!(read(b"caf\xe9 ok", 7, false), not_text);
+        // Cut inside a character only when the limit falls there.
+        assert_eq!(read(b"ok \xc3", 4, false), not_text);
+
+        // Exactly the limit: all of it.
+        let full = "a".repeat(limit);
+        let answer = read(full.as_bytes(), limit as u64, false).unwrap();
+        assert_eq!(
+            (
+                &answer["size"],
+                answer["text"].as_str().unwrap().len(),
+                &answer["truncated"]
+            ),
+            (&json!(limit), limit, &json!(false))
+        );
+        // Past it: the first bytes, the ñ the limit split left out.
+        let mut split = "a".repeat(limit - 1).into_bytes();
+        split.push("ñ".as_bytes()[0]);
+        let answer = read(&split, 300_000, true).unwrap();
+        assert_eq!(
+            (&answer["size"], &answer["text"], &answer["truncated"]),
+            (&json!(300_000), &json!("a".repeat(limit - 1)), &json!(true))
+        );
+        // A NUL within what was read is binary, even when the file is long.
+        let mut early = b"a\0".to_vec();
+        early.resize(limit, b'a');
+        assert_eq!(read(&early, 300_000, true), not_text);
+        // More than was asked is never passed on.
+        let more = "a".repeat(limit + 10);
+        let answer = read(more.as_bytes(), (limit + 10) as u64, false).unwrap();
+        assert_eq!(
+            (answer["text"].as_str().unwrap().len(), &answer["truncated"]),
+            (limit, &json!(true))
+        );
+    }
+
+    /// What the machine refuses, a session it doesn't list and a server too
+    /// old to read files are said, never waited for; an older server is not
+    /// even asked.
+    #[test]
+    fn a_refusal_a_session_not_listed_or_an_older_server_is_said_at_once() {
+        let owner = "only this machine's owner may read its files";
+        let session = || {
+            vec![SessionInfo {
+                cwd: Some("/w".into()),
+                ..SessionInfo::named("s1", "Notes")
+            }]
+        };
+        let (hub, _questions) = played(
+            &json!({"type": "hello", "files": true}),
+            session(),
+            move |message| Some(wire::error(message, owner)),
+        );
+        assert_eq!(
+            hub.read_file("m", "s1", "a.md"),
+            Err(Failure::Refused(owner.into()))
+        );
+        assert_eq!(
+            hub.read_file("m", "s2", "a.md"),
+            Err(Failure::Refused(NO_SESSION.into()))
+        );
+
+        let (hub, questions) = played(
+            &json!({"type": "hello", "closeUndo": true}),
+            session(),
+            |_| None,
+        );
+        let started = Instant::now();
+        assert_eq!(
+            hub.read_file("m", "s1", "a.md"),
+            Err(Failure::Refused(NO_FILES.into()))
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        hub.links.lock().unwrap().clear();
+        assert!(questions.recv().is_err(), "it was asked something");
+    }
 
     #[test]
     fn a_desktop_widget_is_the_answer_to_its_request() {
@@ -1335,40 +1937,6 @@ mod tests {
             desktop_key("web-1"),
             "web-1",
             "apart from the relay's own ids"
-        );
-    }
-
-    #[test]
-    fn a_file_read_reaches_the_phone_as_its_fields_and_an_older_server_refuses() {
-        let read = wire::FileText {
-            path: "/home/me/web/readme.md".into(),
-            size: 5,
-            text: "hello".into(),
-            truncated: false,
-        };
-        let sent = wire::file("web-file-1", &read);
-        assert_eq!(file_answer(&sent), Ok(sent.clone()));
-        // Nothing but its fields crosses.
-        let mut more = sent.clone();
-        more["extra"] = json!("x");
-        assert_eq!(file_answer(&more), Ok(sent.clone()));
-        // A server before `read_file` refuses it as a type it doesn't know.
-        let older = wire::error(
-            &wire::read_file("web-file-2", "s", "a.md"),
-            "unknown message type \"read_file\"",
-        );
-        assert_eq!(
-            file_answer(&older),
-            Err(Failure::Refused(
-                "unknown message type \"read_file\"".into()
-            ))
-        );
-        // A malformed answer is no file.
-        let mut malformed = sent.clone();
-        malformed["text"] = json!(7);
-        assert_eq!(
-            file_answer(&malformed),
-            Err(Failure::Refused("refused".into()))
         );
     }
 

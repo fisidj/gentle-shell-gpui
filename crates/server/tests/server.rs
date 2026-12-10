@@ -5941,9 +5941,10 @@ fn phone_access_streams_machines_and_sessions_and_drives_them() {
     panic!("the closed session is still listed");
 }
 
-/// A text file of a session's folder, over the relay and through phone
-/// access; nothing outside that folder, and nothing of a session that
-/// isn't there.
+/// A text file of a session's folder through phone access, which the hub
+/// reads with this machine's `fs_read`; nothing outside that folder, and
+/// nothing of a session that isn't there. Over the relay `read_file` is
+/// gone: a client with the owner's grant reads files with `fs_read`.
 #[test]
 fn a_session_folders_text_file_is_read_and_nothing_outside_it() {
     let scratch = Scratch::new("file");
@@ -5972,41 +5973,20 @@ fn a_session_folders_text_file_is_read_and_nothing_outside_it() {
         .to_string();
     let outside = "that file is outside the session's folder";
 
-    // Over the relay.
+    // Over the relay, `read_file` is a type the server doesn't know.
     client
-        .send(&relay::read_file("r1", &session, "readme.md"))
-        .unwrap();
-    let file = next(&client, "file");
-    assert_eq!(file["id"], "r1");
-    assert_eq!(
-        relay::parse_file(&file),
-        Some(relay::FileText {
-            path: project.join("readme.md").to_str().unwrap().into(),
-            size: 5,
-            text: "hello".into(),
-            truncated: false,
-        })
-    );
-    client
-        .send(&relay::read_file("r2", &session, "../outside.txt"))
+        .send(&json!({"type": "read_file", "id": "r1", "session": session, "path": "readme.md"}))
         .unwrap();
     let refused = next(&client, "error");
     assert_eq!(
         (&refused["id"], &refused["message"]),
-        (&json!("r2"), &json!(outside))
-    );
-    client
-        .send(&relay::read_file("r3", "nope", "readme.md"))
-        .unwrap();
-    assert_eq!(
-        next(&client, "error")["message"],
-        "there is no such session"
+        (&json!("r1"), &json!("unknown message type \"read_file\""))
     );
 
     // Through phone access, once the hub reaches this machine.
     let mut events = Events::open(port, "/api/events");
     while events.next_of("machines")[0]["sessions"][0]["id"] != session.as_str() {}
-    let read = |path: &str| {
+    let read = |session: &str, path: &str| {
         http(
             port,
             "GET",
@@ -6015,18 +5995,37 @@ fn a_session_folders_text_file_is_read_and_nothing_outside_it() {
             None,
         )
     };
-    let (status, answer) = read("readme.md");
+    let (status, answer) = read(&session, "readme.md");
     assert_eq!(status, 200);
     assert_eq!(
         (
             &answer["type"],
+            &answer["path"],
             &answer["text"],
             &answer["size"],
             &answer["truncated"]
         ),
-        (&json!("file"), &json!("hello"), &json!(5), &json!(false))
+        (
+            &json!("file"),
+            &json!(project.join("readme.md").to_str().unwrap()),
+            &json!("hello"),
+            &json!(5),
+            &json!(false)
+        )
     );
-    assert_eq!(read("..%2Foutside.txt"), (200, json!({"error": outside})));
+    assert_eq!(
+        read(&session, "..%2Foutside.txt"),
+        (200, json!({"error": outside}))
+    );
+    let elsewhere = scratch.project().join("outside.txt");
+    assert_eq!(
+        read(&session, elsewhere.to_str().unwrap()),
+        (200, json!({"error": outside}))
+    );
+    assert_eq!(
+        read("nope", "readme.md"),
+        (200, json!({"error": "there is no such session"}))
+    );
 }
 
 /// A session repository's branches and latest commits over the relay and

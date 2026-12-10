@@ -28,7 +28,8 @@
 //! and, on Unix, open a terminal here ([`crate::terminal`]), read this
 //! machine's Engram the way the app's Memory does ([`crate::engram`]), and
 //! list and read its files, read-only, the way the app's Files does
-//! ([`crate::files`]), and sign in to model providers here, on this
+//! ([`crate::files`]), read a session repository's branches and latest
+//! commits ([`crate::git`]), and sign in to model providers here, on this
 //! machine's `auth.json`, the way the app's Sign in does ([`crate::login`]);
 //! anyone else is refused all of them
 //! ([`Via::runs_programs`]). Made host
@@ -161,12 +162,10 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 
 const NOT_ATTACHED: &str = "this client is not attached to that session";
 const NO_SESSION: &str = "there is no such session";
-const OUTSIDE: &str = "that file is outside the session's folder";
-const NOT_TEXT: &str = "not a text file";
-const NOT_REGULAR: &str = "that is not a regular file";
 const NOT_OWNER_EXEC: &str = "only this machine's owner may run commands on it";
 const NOT_OWNER_ENGRAM: &str = "only this machine's owner may read its memory";
 const NOT_OWNER_FILES: &str = "only this machine's owner may read its files";
+const NOT_OWNER_GIT: &str = "only this machine's owner may read its repositories";
 const NOT_OWNER_LOGIN: &str = "only this machine's owner may sign in to its providers";
 
 /// How long an agent has to say which conversation file it writes.
@@ -491,8 +490,9 @@ impl Via {
     }
 
     /// Whether it may run a program here (`exec`), open a terminal, read
-    /// this machine's Engram or files, or sign in to providers here: this
-    /// machine's own programs
+    /// this machine's Engram, files or a session's repository (`git_read`),
+    /// or sign in to providers here: this machine's own programs (the hub
+    /// among them)
     /// (SSH comes in as one), a device the owner paired and confirmed, and
     /// the owner over the tailnet; not someone let in only by
     /// `--tailnet-allow-identified`.
@@ -1966,17 +1966,12 @@ impl Server {
                 let (path, entries) = browse(&path)?;
                 Ok(Some(wire::folder(&id, &path, &entries)))
             }
-            // Whoever may browse this machine, within a session's folder.
-            DeviceMessage::ReadFile { id, session, path } => {
-                let cwd = {
-                    let mut state = self.state.lock().unwrap();
-                    state.session(&session).ok_or(NO_SESSION)?.cwd.clone()
-                };
-                let read = read_session_file(&cwd, &path)?;
-                Ok(Some(wire::file(&id, &read)))
-            }
-            // As `read_file`: whoever may browse this machine.
+            // A session repository's history is read as this machine's
+            // files are: for its owner (`Via::runs_programs`).
             DeviceMessage::GitRead { id, session, view } => {
+                if !via().is_some_and(Via::runs_programs) {
+                    return Err(NOT_OWNER_GIT.into());
+                }
                 let cwd = {
                     let mut state = self.state.lock().unwrap();
                     state.session(&session).ok_or(NO_SESSION)?.cwd.clone()
@@ -3206,102 +3201,6 @@ fn browse(path: &str) -> Result<(String, Vec<wire::FolderEntry>), String> {
     wire::read_folder(path, paths::home().as_deref())
 }
 
-/// What `read_file` answers for `path` in a session whose folder is `cwd`:
-/// its first [`wire::FILE_LIMIT`] bytes, when it is a regular file inside
-/// that folder once every link and junction is followed, and they are
-/// UTF-8 text without NUL (cut at a character the limit splits).
-///
-/// An absolute `path` (a drive, a UNC or device path, a root) must name
-/// the folder before anything is looked at, so a network share or a
-/// device elsewhere is never touched; then the canonical path must be
-/// inside the canonical folder. Only a regular file is opened, so a FIFO
-/// or device never holds up the client waiting for it.
-fn read_session_file(cwd: &std::path::Path, path: &str) -> Result<wire::FileText, String> {
-    use std::io::Read as _;
-    use std::path::Component;
-    let root = std::fs::canonicalize(cwd).map_err(|_| "the session's folder is gone")?;
-    let asked = std::path::Path::new(path);
-    let absolute = matches!(
-        asked.components().next(),
-        Some(Component::Prefix(_) | Component::RootDir)
-    );
-    if absolute && !(asked.starts_with(&root) || asked.starts_with(dunce::simplified(&root))) {
-        return Err(OUTSIDE.into());
-    }
-    let real = std::fs::canonicalize(root.join(asked)).map_err(|e| unreadable(&e))?;
-    if !real.starts_with(&root) {
-        return Err(OUTSIDE.into());
-    }
-    let kind = std::fs::metadata(&real).map_err(|e| unreadable(&e))?;
-    if kind.is_dir() {
-        return Err("that is a folder, not a file".into());
-    }
-    if !kind.is_file() {
-        return Err(NOT_REGULAR.into());
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    // Something put in its place since: opened without waiting (O_NONBLOCK,
-    // which a regular file's reads ignore), and refused below.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(if cfg!(target_os = "linux") {
-            0o4000
-        } else {
-            0x0004
-        });
-    }
-    let mut file = options.open(&real).map_err(|e| unreadable(&e))?;
-    let opened = file.metadata().map_err(|e| unreadable(&e))?;
-    if !opened.is_file() {
-        return Err(NOT_REGULAR.into());
-    }
-    let mut bytes = Vec::new();
-    (&mut file)
-        .take(wire::FILE_LIMIT as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| unreadable(&e))?;
-    let size = opened.len().max(bytes.len() as u64);
-    let truncated = bytes.len() > wire::FILE_LIMIT;
-    bytes.truncate(wire::FILE_LIMIT);
-    if bytes.contains(&0) {
-        return Err(NOT_TEXT.into());
-    }
-    let text = match String::from_utf8(bytes) {
-        Ok(text) => text,
-        // Only the last character, split by the limit, is incomplete.
-        Err(error) if truncated && error.utf8_error().error_len().is_none() => {
-            let end = error.utf8_error().valid_up_to();
-            let mut bytes = error.into_bytes();
-            bytes.truncate(end);
-            String::from_utf8(bytes).map_err(|_| NOT_TEXT)?
-        }
-        Err(_) => return Err(NOT_TEXT.into()),
-    };
-    let shown = dunce::simplified(&real).to_string_lossy();
-    let shown = if cfg!(windows) {
-        shown.replace('\\', "/")
-    } else {
-        shown.into_owned()
-    };
-    Ok(wire::FileText {
-        path: shown,
-        size,
-        text,
-        truncated,
-    })
-}
-
-/// Why a file can't be read, short.
-fn unreadable(error: &std::io::Error) -> String {
-    match error.kind() {
-        std::io::ErrorKind::NotFound => "there is no such file".into(),
-        std::io::ErrorKind::PermissionDenied => "this account may not read that file".into(),
-        _ => format!("could not read that file: {error}"),
-    }
-}
-
 /// Why an agent that stopped failed, or `None` when its end is no failure:
 /// a client closed it, the server is stopping, or it exited with 0.
 fn ended_by(exit: Option<Option<i32>>, asked: bool) -> Option<String> {
@@ -3554,16 +3453,6 @@ mod tests {
         fn project(&self) -> PathBuf {
             self.0.join("project")
         }
-
-        /// `path` as `file` shows it: absolute, with `/`.
-        fn shown(&self, path: &str) -> String {
-            let shown = self.project().join(path).to_string_lossy().into_owned();
-            if cfg!(windows) {
-                shown.replace('\\', "/")
-            } else {
-                shown
-            }
-        }
     }
 
     impl Drop for Files {
@@ -3578,207 +3467,6 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
-    }
-
-    #[test]
-    fn a_text_file_inside_the_session_folder_reads_by_relative_or_absolute_path() {
-        let files = Files::new("inside");
-        let project = files.project();
-        let read = wire::FileText {
-            path: files.shown("notes/a.md"),
-            size: 9,
-            text: "hello ñ\n".into(),
-            truncated: false,
-        };
-        assert_eq!(read_session_file(&project, "notes/a.md"), Ok(read.clone()));
-        assert_eq!(
-            read_session_file(&project, "notes/../notes/./a.md"),
-            Ok(read.clone())
-        );
-        // As `folder` shows it, and as this system writes it.
-        assert_eq!(read_session_file(&project, &read.path), Ok(read.clone()));
-        let native = project.join("notes").join("a.md");
-        assert_eq!(
-            read_session_file(&project, native.to_str().unwrap()),
-            Ok(read.clone())
-        );
-        #[cfg(windows)]
-        assert_eq!(read_session_file(&project, r"notes\a.md"), Ok(read.clone()));
-        // An empty file is text too.
-        std::fs::write(project.join("empty.txt"), "").unwrap();
-        assert_eq!(
-            read_session_file(&project, "empty.txt").map(|read| (read.size, read.text)),
-            Ok((0, String::new()))
-        );
-    }
-
-    #[test]
-    fn a_path_that_leaves_the_session_folder_is_refused() {
-        let files = Files::new("outside");
-        let project = files.project();
-        let outside = files.0.join("outside.txt");
-        for path in [
-            "../outside.txt",
-            "notes/../../outside.txt",
-            "../elsewhere/b.txt",
-            outside.to_str().unwrap(),
-            &outside.to_string_lossy().replace('\\', "/"),
-            // An absolute path elsewhere is not looked at, there or not.
-            "/definitely/not/here/gentle.txt",
-        ] {
-            assert_eq!(
-                read_session_file(&project, path),
-                Err(OUTSIDE.to_string()),
-                "{path}"
-            );
-        }
-        // A folder that only starts with the session folder's name.
-        std::fs::create_dir_all(files.0.join("project-2")).unwrap();
-        std::fs::write(files.0.join("project-2/c.txt"), "secret").unwrap();
-        let sibling = files.0.join("project-2").join("c.txt");
-        assert_eq!(
-            read_session_file(&project, sibling.to_str().unwrap()),
-            Err(OUTSIDE.to_string())
-        );
-        assert_eq!(
-            read_session_file(&project, "../project-2/c.txt"),
-            Err(OUTSIDE.to_string())
-        );
-        assert!(read_session_file(&project, "../not-there.txt").is_err());
-        #[cfg(windows)]
-        for path in [
-            r"\\localhost\c$\Windows\win.ini",
-            r"\\.\pipe\x",
-            r"C:Windows\win.ini",
-        ] {
-            assert_eq!(
-                read_session_file(&project, path),
-                Err(OUTSIDE.to_string()),
-                "{path}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_link_is_followed_and_read_only_when_it_stays_inside() {
-        let files = Files::new("links");
-        let project = files.project();
-        #[cfg(unix)]
-        let made = std::os::unix::fs::symlink(files.0.join("outside.txt"), project.join("out"))
-            .and_then(|()| {
-                std::os::unix::fs::symlink(files.0.join("elsewhere"), project.join("dir"))
-            })
-            .and_then(|()| std::os::unix::fs::symlink("notes/a.md", project.join("in")));
-        #[cfg(windows)]
-        let made = {
-            // A junction needs no privilege; a symbolic link may.
-            let junction = std::process::Command::new("cmd")
-                .args(["/C", "mklink", "/J"])
-                .arg(project.join("dir"))
-                .arg(files.0.join("elsewhere"))
-                .output();
-            match junction {
-                Ok(out) if out.status.success() => {}
-                other => panic!("no junction: {other:?}"),
-            }
-            std::os::windows::fs::symlink_file(files.0.join("outside.txt"), project.join("out"))
-                .and_then(|()| {
-                    std::os::windows::fs::symlink_file(r"notes\a.md", project.join("in"))
-                })
-        };
-        assert_eq!(
-            read_session_file(&project, "dir/b.txt"),
-            Err(OUTSIDE.to_string()),
-            "through a link or junction to a folder outside"
-        );
-        if let Err(error) = made {
-            eprintln!("no symbolic links here ({error}): only the junction was checked");
-            return;
-        }
-        assert_eq!(read_session_file(&project, "out"), Err(OUTSIDE.to_string()));
-        // A link to a file inside reads it, under its real path.
-        assert_eq!(
-            read_session_file(&project, "in").map(|read| (read.path, read.text)),
-            Ok((files.shown("notes/a.md"), "hello ñ\n".to_string()))
-        );
-    }
-
-    #[test]
-    fn a_folder_a_missing_file_or_a_special_file_is_no_text_file() {
-        let files = Files::new("kinds");
-        let project = files.project();
-        let folder = Err("that is a folder, not a file".to_string());
-        assert_eq!(read_session_file(&project, "notes"), folder);
-        assert_eq!(read_session_file(&project, "."), folder);
-        assert_eq!(
-            read_session_file(&project, "nope.txt"),
-            Err("there is no such file".to_string())
-        );
-        // The session's folder itself gone.
-        let gone = files.0.join("gone");
-        assert!(read_session_file(&gone, "a.md").is_err());
-        #[cfg(windows)]
-        for device in ["NUL", "CON", "notes/COM1"] {
-            assert!(read_session_file(&project, device).is_err(), "{device}");
-        }
-        #[cfg(unix)]
-        {
-            let fifo = std::process::Command::new("mkfifo")
-                .arg(project.join("pipe"))
-                .status();
-            if fifo.is_ok_and(|status| status.success()) {
-                // Refused without opening it, which would wait for a writer.
-                assert_eq!(
-                    read_session_file(&project, "pipe"),
-                    Err("that is not a regular file".to_string())
-                );
-            } else {
-                eprintln!("no mkfifo here: the FIFO case was not checked");
-            }
-        }
-    }
-
-    #[test]
-    fn only_utf8_text_crosses_and_a_long_file_is_cut_at_a_character() {
-        let files = Files::new("text");
-        let project = files.project();
-        let not_text = Err(NOT_TEXT.to_string());
-        std::fs::write(project.join("nul.bin"), b"text\0more").unwrap();
-        assert_eq!(read_session_file(&project, "nul.bin"), not_text);
-        std::fs::write(project.join("latin1.txt"), b"caf\xe9 ok").unwrap();
-        assert_eq!(read_session_file(&project, "latin1.txt"), not_text);
-        // Cut inside a character only when the limit falls there.
-        std::fs::write(project.join("cut.txt"), b"ok \xc3").unwrap();
-        assert_eq!(read_session_file(&project, "cut.txt"), not_text);
-
-        // Exactly the limit: all of it.
-        let full = "a".repeat(wire::FILE_LIMIT);
-        std::fs::write(project.join("full.txt"), &full).unwrap();
-        let read = read_session_file(&project, "full.txt").unwrap();
-        assert_eq!(
-            (read.size, read.text.len(), read.truncated),
-            (wire::FILE_LIMIT as u64, wire::FILE_LIMIT, false)
-        );
-        // Past it: the first bytes, the ñ the limit splits left out.
-        let long = format!("{}ñ{}", "a".repeat(wire::FILE_LIMIT - 1), "b".repeat(1000));
-        std::fs::write(project.join("long.txt"), &long).unwrap();
-        let read = read_session_file(&project, "long.txt").unwrap();
-        assert_eq!((read.size, read.truncated), (long.len() as u64, true));
-        assert_eq!(read.text, "a".repeat(wire::FILE_LIMIT - 1));
-        // Binary past the limit is not looked at: what was read is text.
-        let mut tail = "a".repeat(wire::FILE_LIMIT).into_bytes();
-        tail.extend_from_slice(b"\0\xff");
-        std::fs::write(project.join("tail.txt"), &tail).unwrap();
-        let read = read_session_file(&project, "tail.txt").unwrap();
-        assert_eq!(
-            (read.size, read.text.len(), read.truncated),
-            (tail.len() as u64, wire::FILE_LIMIT, true)
-        );
-        // A NUL within the limit is binary, even when the file is long.
-        let mut early = b"a\0".to_vec();
-        early.extend(std::iter::repeat_n(b'a', wire::FILE_LIMIT));
-        std::fs::write(project.join("early.bin"), &early).unwrap();
-        assert_eq!(read_session_file(&project, "early.bin"), not_text);
     }
 
     /// The next message `client` gets, waiting a few seconds at most.
@@ -3931,6 +3619,11 @@ mod tests {
 
     /// A client of `server` on this machine: its number, and its end.
     fn connect(server: &Server) -> (u64, Connection) {
+        connect_as(server, Via::Local)
+    }
+
+    /// A client of `server` that came in as `via`: its number, and its end.
+    fn connect_as(server: &Server, via: Via) -> (u64, Connection) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let socket = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let client = Connection::plain(Stream::Tcp(socket), "client".into()).unwrap();
@@ -3941,10 +3634,69 @@ mod tests {
             number,
             connection: Arc::new(served),
             attached: Vec::new(),
-            via: Via::Local,
+            via,
             exec_turn: Arc::default(),
         });
         (number, client)
+    }
+
+    /// One files API: a session's file is read through `fs_read`, the
+    /// owner's, so `read_file` is a type the server doesn't know: an
+    /// `error`, and nothing changes (no agent starts, the list stays).
+    #[test]
+    fn read_file_is_refused_as_an_unknown_message_and_changes_nothing() {
+        let files = Files::new("no-read-file");
+        let project = files.project();
+        let server = restored_server(
+            &files.0.join("state"),
+            no_agent,
+            &[saved_session("a1", "Notes", &project, None)],
+        );
+        let (number, client) = connect(&server);
+        let before = listed(&server, number, &client);
+        let asked = json!({"type": "read_file", "id": "r1", "session": "a1", "path": "notes/a.md"});
+        assert!(server.handle(number, &asked));
+        assert_eq!(
+            received(&client),
+            json!({"type": "error", "id": "r1", "session": "a1",
+                "message": "unknown message type \"read_file\""})
+        );
+        assert_eq!(listed(&server, number, &client), before);
+    }
+
+    /// A session repository's branches and commits are read for whoever
+    /// may run a program here (`Via::runs_programs`), as its files are:
+    /// someone let in only by `--tailnet-allow-identified` is refused before
+    /// git runs; this machine's programs (the hub among them), a paired
+    /// device and the owner over the tailnet get past the gate.
+    #[test]
+    fn git_reads_are_for_whoever_may_run_a_program_here() {
+        let files = Files::new("git-via");
+        let project = files.project();
+        let server = restored_server(
+            &files.0.join("state"),
+            no_agent,
+            &[saved_session("a1", "Notes", &project, None)],
+        );
+        let refusal = "only this machine's owner may read its repositories";
+        let read = wire::git_read("g1", "a1", wire::GitView::Log);
+        let (number, client) = connect_as(&server, Via::Tailnet { owner: false });
+        assert!(server.handle(number, &read));
+        assert_eq!(
+            received(&client),
+            json!({"type": "error", "id": "g1", "session": "a1", "message": refusal})
+        );
+        for via in [Via::Local, Via::Paired, Via::Tailnet { owner: true }] {
+            let (number, client) = connect_as(&server, via);
+            assert!(server.handle(number, &read));
+            // Asked: its folder is no repository, or it is one.
+            let answer = received(&client);
+            assert_ne!(answer["message"], refusal, "{via:?}: {answer}");
+            assert!(
+                answer["type"] == "git" || answer["type"] == "error",
+                "{via:?}: {answer}"
+            );
+        }
     }
 
     /// The next message of type `kind` `client` gets, skipping others.
