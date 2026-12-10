@@ -11,7 +11,9 @@
 //! are copied here; the tests keep them in step: every Gentle Shell theme
 //! must draw `docs/design-tokens.svg` (generated from `Palette::new` and
 //! checked on every pull request) and EGDEV Pulso the phone's own tokens.
-//! A theme's backdrop (`background`) is not read: the phone keeps its own.
+//! A theme's backdrop (`background`) is not read: the phone keeps its own
+//! still scene, EGDEV Pulso's, in the theme's colours
+//! ([`PhoneTheme::scene_vars`]).
 
 use serde_json::Value;
 
@@ -33,6 +35,71 @@ const INK_COVERAGE: f64 = 0.92;
 /// How strong the panels' neutral edge is (`panel_borders::NEUTRAL_ALPHA`).
 const EDGE_ALPHA: f32 = 0.14;
 
+/// EGDEV Pulso's accent and background, the colours the phone's still scene
+/// was drawn from.
+const PULSO_ACCENT: u32 = 0xff0036;
+const PULSO_GROUND: u32 = 0x141518;
+
+/// The colour of a theme a colour of the scene follows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Anchor {
+    Accent,
+    Ground,
+}
+
+/// EGDEV Pulso's still scene as the phone draws it
+/// (`crates/server/web/index.html`; design/system.md, Backdrop): app.css's
+/// token for each colour, the colour, and the anchor its hue and saturation
+/// follow, then the one its lightness follows. Its hairlines and vignette
+/// are white and black (`scene_vars`); its veil is the theme's background.
+const SCENE: [(&str, u32, Anchor, Anchor); 13] = [
+    ("--sky-1", 0x060103, Anchor::Accent, Anchor::Ground),
+    ("--sky-2", 0x0a0204, Anchor::Accent, Anchor::Ground),
+    ("--sky-3", 0x13070a, Anchor::Accent, Anchor::Ground),
+    ("--scene-halo", 0xb40a1e, Anchor::Accent, Anchor::Accent),
+    ("--scene-beam", 0x950e20, Anchor::Accent, Anchor::Accent),
+    ("--scene-neon", 0xff0036, Anchor::Accent, Anchor::Accent),
+    ("--scene-rombo", 0xe6001a, Anchor::Accent, Anchor::Accent),
+    ("--scene-cube-top", 0xe91b35, Anchor::Accent, Anchor::Accent),
+    (
+        "--scene-cube-left",
+        0xb5142a,
+        Anchor::Accent,
+        Anchor::Accent,
+    ),
+    (
+        "--scene-cube-right",
+        0x800c1d,
+        Anchor::Accent,
+        Anchor::Accent,
+    ),
+    (
+        "--scene-block-top",
+        0x2d2e33,
+        Anchor::Ground,
+        Anchor::Ground,
+    ),
+    (
+        "--scene-block-left",
+        0x232428,
+        Anchor::Ground,
+        Anchor::Ground,
+    ),
+    (
+        "--scene-block-right",
+        0x1b1c20,
+        Anchor::Ground,
+        Anchor::Ground,
+    ),
+];
+
+/// The colours of a theme its still scene is recoloured from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Anchors {
+    accent: u32,
+    ground: u32,
+}
+
 /// A theme's roles as the desktop resolves them at the default glass.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PhoneTheme {
@@ -48,6 +115,8 @@ pub struct PhoneTheme {
     pub tokens: Tokens,
     /// Text selection (`Palette::selection`).
     pub selection: Swatch,
+    /// What its still scene is recoloured from; none: the phone's own.
+    scene: Option<Anchors>,
 }
 
 /// The theme's `name`, trimmed; none when the text is not a JSON object with
@@ -106,6 +175,81 @@ impl PhoneTheme {
             ("--selection", css(self.selection)),
         ]
     }
+
+    /// The phone's still scene in this theme's colours, as app.css names
+    /// them (`--sky-*`, `--scene-*`; `#rrggbb`): EGDEV Pulso's, each colour
+    /// moved as far as the theme's accent or background is from Pulso's
+    /// (hue turned, saturation and lightness scaled; the ground never
+    /// lighter than Pulso's, which the phone's text was made to read over).
+    /// A light theme turns it over: lightness is measured from white, the
+    /// top and right faces trade so the light still falls from above, the
+    /// hairlines are dark and the vignette light. Empty for a dark theme
+    /// that names neither its accent nor its background: the phone keeps its
+    /// own scene.
+    pub fn scene_vars(&self) -> Vec<(&'static str, String)> {
+        let Some(anchors) = self.scene else {
+            return Vec::new();
+        };
+        let pair = |anchor| match anchor {
+            Anchor::Accent => (anchors.accent, PULSO_ACCENT),
+            Anchor::Ground => (anchors.ground, PULSO_GROUND),
+        };
+        // How far from the scene's dark end (a light theme's: white) the
+        // theme's anchor is, against Pulso's.
+        let depth = |anchor| {
+            let (theirs, pulso) = pair(anchor);
+            let theirs = hsl(theirs)[2];
+            let theirs = if self.light { 1. - theirs } else { theirs };
+            let scale = theirs / hsl(pulso)[2];
+            if anchor == Anchor::Ground {
+                scale.min(1.)
+            } else {
+                scale
+            }
+        };
+        let mut scene: Vec<(&'static str, u32)> = SCENE
+            .iter()
+            .map(|&(name, art, hue, lightness)| {
+                (name, recolour(art, pair(hue), depth(lightness), self.light))
+            })
+            .collect();
+        if self.light {
+            for (top, right) in [
+                ("--scene-cube-top", "--scene-cube-right"),
+                ("--scene-block-top", "--scene-block-right"),
+            ] {
+                let at = |name: &str| scene.iter().position(|(n, _)| *n == name);
+                if let (Some(top), Some(right)) = (at(top), at(right)) {
+                    let colour = scene[top].1;
+                    scene[top].1 = scene[right].1;
+                    scene[right].1 = colour;
+                }
+            }
+        }
+        let (edge, vignette) = if self.light {
+            (0x000000, 0xffffff)
+        } else {
+            (0xffffff, 0x000000)
+        };
+        scene.extend([("--scene-edge", edge), ("--scene-vignette", vignette)]);
+        scene
+            .into_iter()
+            .map(|(name, rgb)| (name, format!("#{rgb:06x}")))
+            .collect()
+    }
+}
+
+/// `art`, a colour of EGDEV Pulso's scene, in a theme: `hue` pairs a colour
+/// of the theme with Pulso's, and the hue turns and the saturation scales as
+/// they differ; the lightness scales by `depth`, measured from white in a
+/// light theme.
+fn recolour(art: u32, hue: (u32, u32), depth: f32, light: bool) -> u32 {
+    let [h, s, l] = hsl(art);
+    let ([theirs_h, theirs_s, _], [pulso_h, pulso_s, _]) = (hsl(hue.0), hsl(hue.1));
+    let h = (h + (theirs_h - pulso_h)).rem_euclid(1.);
+    let s = (s * (theirs_s / pulso_s)).clamp(0., 1.);
+    let l = (l * depth).clamp(0., 1.);
+    swatch_hsl([h, s, if light { 1. - l } else { l }], 1.).rgb
 }
 
 /// `#rrggbb` when opaque, else `rgb(r g b / alpha)` with the alpha to three
@@ -141,6 +285,7 @@ struct Theme {
     danger: u32,
     warning: u32,
     selection: u32,
+    scene: Option<Anchors>,
 }
 
 /// Linear blend of two `0xRRGGBB` colors: `t = 0` is `a`, `t = 1` is `b`
@@ -240,19 +385,33 @@ impl Theme {
         };
 
         let fg_guess = color("text").or_else(|| top("text"));
-        let bg = export
+        let named_bg = export
             .get("pageBg")
             .and_then(|v| resolve_color(v, &vars, 0))
             .or_else(|| var("bg"))
             .or_else(|| top("bg"));
-        let light = match (bg, fg_guess) {
+        let light = match (named_bg, fg_guess) {
             (Some(bg), _) => luminance(bg) > 0.5,
             (None, Some(fg)) => luminance(fg) < 0.5,
             (None, None) => false,
         };
-        let bg = bg.unwrap_or(if light { 0xffffff } else { 0x0e0e11 });
+        let bg = named_bg.unwrap_or(if light { 0xffffff } else { 0x0e0e11 });
         let fg = fg_guess.unwrap_or(if light { 0x1f2328 } else { 0xe6e6e6 });
-        let accent = color("accent").or_else(|| top("accent")).unwrap_or(fg);
+        let named_accent = color("accent").or_else(|| top("accent"));
+        let accent = named_accent.unwrap_or(fg);
+        // The scene: a light theme's from the colours it resolves to, so it
+        // is light; a dark one's from those it names, Pulso's for the one it
+        // doesn't, and the phone's own when it names neither.
+        let scene = if light {
+            Some(Anchors { accent, ground: bg })
+        } else if named_accent.is_some() || named_bg.is_some() {
+            Some(Anchors {
+                accent: named_accent.unwrap_or(PULSO_ACCENT),
+                ground: named_bg.unwrap_or(PULSO_GROUND),
+            })
+        } else {
+            None
+        };
         let warning = color("warning").unwrap_or(0xe5c07b);
         // `parse_pi_theme`'s `info`: `vars.blue`, else `syntaxFunction`, else
         // the terminal table's blue, which is the Gentle table's for those
@@ -283,6 +442,7 @@ impl Theme {
             danger: color("error").unwrap_or(0xe06c75),
             warning,
             selection: color("selectedBg").unwrap_or_else(|| mix(bg, accent, 0.25)),
+            scene,
         })
     }
 
@@ -388,6 +548,7 @@ impl Theme {
                 input: solid(input),
             },
             selection: swatch(mix(t.selection, accent_deep, 0.5), 0.6),
+            scene: t.scene,
         }
     }
 }
@@ -453,7 +614,10 @@ fn with_hue(hex: u32, degrees: f32) -> Swatch {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
+    use crate::contrast::ratio;
     use crate::design_board::{self, Board, GlassValues, Surfaces, ThemeTokens};
 
     const PULSO: &str = include_str!("../../app/themes/examples/egdev-pulso.json");
@@ -624,6 +788,250 @@ mod tests {
         };
         assert_eq!(named("Clay"), "#9fb3c8");
         assert_eq!(named("Other"), "#ff8800");
+    }
+
+    /// The phone's own scene: EGDEV Pulso's, as app.css's `:root` holds it.
+    const DEFAULT_SCENE: [(&str, &str); 15] = [
+        ("--sky-1", "#060103"),
+        ("--sky-2", "#0a0204"),
+        ("--sky-3", "#13070a"),
+        ("--scene-halo", "#b40a1e"),
+        ("--scene-beam", "#950e20"),
+        ("--scene-neon", "#ff0036"),
+        ("--scene-rombo", "#e6001a"),
+        ("--scene-cube-top", "#e91b35"),
+        ("--scene-cube-left", "#b5142a"),
+        ("--scene-cube-right", "#800c1d"),
+        ("--scene-block-top", "#2d2e33"),
+        ("--scene-block-left", "#232428"),
+        ("--scene-block-right", "#1b1c20"),
+        ("--scene-edge", "#ffffff"),
+        ("--scene-vignette", "#000000"),
+    ];
+
+    /// The scene's tokens, as `(name, value)` to compare.
+    fn scene(theme: &PhoneTheme) -> Vec<(&'static str, String)> {
+        theme.scene_vars()
+    }
+
+    fn scene_var(theme: &PhoneTheme, name: &str) -> String {
+        scene(theme)
+            .into_iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v)
+            .unwrap_or_else(|| panic!("no {name}"))
+    }
+
+    fn owned(pairs: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
+        pairs.iter().map(|(n, v)| (*n, v.to_string())).collect()
+    }
+
+    /// EGDEV Pulso is the theme the phone's scene was drawn in: recoloured
+    /// from its own accent and background it is that scene, colour for
+    /// colour, and app.css's defaults are those colours.
+    #[test]
+    fn egdev_pulso_gives_the_phones_own_scene() {
+        let theme = resolve(PULSO, true).unwrap();
+        assert_eq!(scene(&theme), owned(&DEFAULT_SCENE));
+        let css = include_str!("../../server/web/app.css").replace("\r\n", "\n");
+        for (name, value) in DEFAULT_SCENE {
+            assert!(
+                css.contains(&format!("\n  {name}: {value};")),
+                "app.css has no {name}: {value}"
+            );
+        }
+    }
+
+    /// A light theme turns the scene over: a light sky and blocks, dark
+    /// hairlines and a light vignette; its accent tints the sky and colours
+    /// the lines, pale where the dark scene is deep.
+    #[test]
+    fn a_light_theme_gives_a_light_scene() {
+        let studio = resolve(GENTLE[4], false).unwrap();
+        assert!(studio.light);
+        assert_eq!(
+            scene(&studio),
+            owned(&[
+                ("--sky-1", "#fdfefe"),
+                ("--sky-2", "#fcfcfd"),
+                ("--sky-3", "#f8f9fa"),
+                ("--scene-halo", "#6988bb"),
+                ("--scene-beam", "#819ac2"),
+                ("--scene-neon", "#3f6a9a"),
+                ("--scene-rombo", "#476eae"),
+                ("--scene-cube-top", "#93a9cb"),
+                ("--scene-cube-left", "#6584b2"),
+                ("--scene-cube-right", "#45618e"),
+                ("--scene-block-top", "#f4f3ef"),
+                ("--scene-block-left", "#f0efeb"),
+                ("--scene-block-right", "#ecebe6"),
+                ("--scene-edge", "#000000"),
+                ("--scene-vignette", "#ffffff"),
+            ])
+        );
+        // Lit from above, as in the dark scene: the top face is the lightest.
+        let light = |name: &str| Rgb::hex(hex(&scene_var(&studio, name))).luminance();
+        for prefix in ["--scene-cube", "--scene-block"] {
+            let [top, left, right] =
+                ["top", "left", "right"].map(|face| light(&format!("{prefix}-{face}")));
+            assert!(top > left && left > right, "{prefix}: {top} {left} {right}");
+        }
+        for ground in GROUNDS {
+            assert!(light(ground) > 0.7, "{ground} is not light");
+        }
+    }
+
+    /// The accent the theme names colours the lines, the glows and the small
+    /// cube (the neon is the accent itself) and tints the sky; the blocks
+    /// follow the background, here EGDEV Pulso's own.
+    #[test]
+    fn the_scene_takes_a_custom_accent() {
+        let blue = r##"{"name": "Blue", "bg": "#141518", "text": "#ffffff", "accent": "#2f78bd"}"##;
+        let theme = resolve(blue, true).unwrap();
+        assert_eq!(
+            scene(&theme),
+            owned(&[
+                ("--sky-1", "#020405"),
+                ("--sky-2", "#040608"),
+                ("--sky-3", "#090d11"),
+                ("--scene-halo", "#295087"),
+                ("--scene-beam", "#264771"),
+                ("--scene-neon", "#2f78bd"),
+                ("--scene-rombo", "#2a60aa"),
+                ("--scene-cube-top", "#3d70b4"),
+                ("--scene-cube-left", "#30588a"),
+                ("--scene-cube-right", "#203d61"),
+                ("--scene-block-top", "#2d2e33"),
+                ("--scene-block-left", "#232428"),
+                ("--scene-block-right", "#1b1c20"),
+                ("--scene-edge", "#ffffff"),
+                ("--scene-vignette", "#000000"),
+            ])
+        );
+    }
+
+    /// A dark theme that names neither its accent nor its background keeps
+    /// the phone's own scene (nothing is sent, app.css's defaults stay); one
+    /// that names only one of them takes EGDEV Pulso's for the other. A
+    /// light one gets a light scene all the same, from the white it
+    /// resolves to.
+    #[test]
+    fn a_theme_without_its_colours_keeps_the_default_scene() {
+        for bare in [
+            r#"{"name": "Bare"}"#,
+            r##"{"name": "Bare", "vars": {"accent": "#00ff00"}}"##,
+        ] {
+            assert_eq!(scene(&resolve(bare, true).unwrap()), vec![], "{bare}");
+        }
+        // Pi's format: the app's top-level colours don't count there.
+        let app_shape = r##"{"name": "P", "bg": "#0d1530", "accent": "#d9c98f"}"##;
+        assert_eq!(scene(&resolve(app_shape, false).unwrap()), vec![]);
+        let default = |names: &[&str]| -> Vec<(&'static str, String)> {
+            owned(&DEFAULT_SCENE)
+                .into_iter()
+                .filter(|(n, _)| names.iter().any(|p| n.starts_with(p)))
+                .collect()
+        };
+        let only = |theme: &PhoneTheme, names: &[&str]| -> Vec<(&'static str, String)> {
+            scene(theme)
+                .into_iter()
+                .filter(|(n, _)| names.iter().any(|p| n.starts_with(p)))
+                .collect()
+        };
+        let reds = [
+            "--scene-halo",
+            "--scene-beam",
+            "--scene-neon",
+            "--scene-rombo",
+            "--scene-cube",
+        ];
+        let navy = resolve(r##"{"name": "Navy", "vars": {"bg": "#0d1530"}}"##, false).unwrap();
+        assert_eq!(only(&navy, &reds), default(&reds));
+        assert_ne!(only(&navy, &["--scene-block"]), default(&["--scene-block"]));
+        let teal = r##"{"name": "Teal", "colors": {"accent": "#00a0a0"}}"##;
+        let teal = resolve(teal, false).unwrap();
+        assert_eq!(
+            only(
+                &teal,
+                &["--scene-block", "--scene-edge", "--scene-vignette"]
+            ),
+            default(&["--scene-block", "--scene-edge", "--scene-vignette"])
+        );
+        assert_eq!(scene_var(&teal, "--scene-neon"), "#00a0a0");
+        let ink = resolve(r##"{"name": "Ink", "colors": {"text": "#111111"}}"##, false).unwrap();
+        assert!(ink.light);
+        assert_eq!(scene_var(&ink, "--scene-vignette"), "#ffffff");
+        assert!(Rgb::hex(hex(&scene_var(&ink, "--sky-1"))).luminance() > 0.9);
+    }
+
+    /// The scene's large areas, each under the veil (index.html: the theme's
+    /// background at 0.2975): the sky, the blocks, and the sky under the
+    /// small cube's glow and the halo.
+    const GROUNDS: [&str; 6] = [
+        "--sky-1",
+        "--sky-2",
+        "--sky-3",
+        "--scene-block-top",
+        "--scene-block-left",
+        "--scene-block-right",
+    ];
+    const VEIL: f64 = 0.2975;
+
+    fn hex(css: &str) -> u32 {
+        u32::from_str_radix(css.strip_prefix('#').unwrap(), 16).unwrap()
+    }
+
+    /// The title bar and the bars of every screen lie on the scene itself,
+    /// and the panels are glass over it: the text roles read (AA) on every
+    /// large area of the scene of each theme the app ships, bare and under a
+    /// panel.
+    #[test]
+    fn text_reads_over_the_scene_of_every_shipped_theme() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/themes");
+        let mut themes = Vec::new();
+        for (folder, app) in [(dir.clone(), false), (dir.join("examples"), true)] {
+            for entry in std::fs::read_dir(folder).unwrap().flatten() {
+                let path = entry.path();
+                if path.extension().is_some_and(|e| e == "json") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    themes.push(resolve(&text, app).unwrap());
+                }
+            }
+        }
+        assert!(themes.len() >= 27, "{}", themes.len());
+        for theme in themes {
+            let name = &theme.name;
+            assert!(!scene(&theme).is_empty(), "{name} names its colours");
+            let color = |n: &str| Rgb::hex(hex(&scene_var(&theme, n)));
+            let veil = |c: Rgb| Rgb::hex(theme.bg).over(VEIL, c);
+            let mut grounds: Vec<(String, Rgb)> = GROUNDS
+                .iter()
+                .map(|g| (g.to_string(), veil(color(g))))
+                .collect();
+            grounds.push((
+                "cube glow".into(),
+                veil(color("--scene-neon").over(0.2, color("--sky-1"))),
+            ));
+            grounds.push((
+                "halo".into(),
+                veil(color("--scene-halo").over(0.1, color("--sky-2"))),
+            ));
+            let panel = theme.tokens.panel;
+            let t = &theme.tokens;
+            for (role, ink) in [("fg", t.fg), ("muted", t.muted), ("petal", t.accent)] {
+                let ink = Rgb::hex(ink.rgb);
+                for (ground, under) in &grounds {
+                    let bare = ratio(ink, *under);
+                    assert!(bare >= AA_TEXT, "{name}: {role} on {ground}: {bare:.2}");
+                    let glass = Rgb::hex(panel.rgb).over(f64::from(panel.alpha), *under);
+                    let glass = ratio(ink, glass);
+                    assert!(
+                        glass >= AA_TEXT,
+                        "{name}: {role} on a panel over {ground}: {glass:.2}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
