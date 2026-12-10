@@ -66,6 +66,7 @@ const OUTSIDE: &str = "that file is outside the session's folder";
 const NOT_A_NAME: &str = "that is not the name of a file in the session's folder";
 const NOT_TEXT: &str = "not a text file";
 const NO_SESSION: &str = "there is no such session";
+const NO_FOLDER: &str = "the session's folder is not an absolute path";
 const NO_FILES: &str =
     "that machine's gentle-shell-server is too old to read its files; update it there";
 
@@ -778,7 +779,8 @@ impl Hub {
     pub fn read_file(&self, machine: &str, session: &str, path: &str) -> Result<Value, Failure> {
         let link = self.link(machine)?;
         let cwd = link.folder_of(session)?;
-        let file = session_file(&cwd, path).map_err(|why| Failure::Refused(why.into()))?;
+        let rules = Rules::of(link.seen.lock().unwrap().os.as_deref());
+        let file = session_file(rules, &cwd, path).map_err(|why| Failure::Refused(why.into()))?;
         let id = self.next("file");
         let reply = link.ask(&id, &wire::fs_read(&id, &file, FILE_LIMIT))?;
         let mut read = match wire::parse_fs_read_answer(&reply) {
@@ -792,7 +794,7 @@ impl Hub {
             read.truncated = true;
         }
         let text = file_text(read.data, read.truncated)?;
-        let shown = if windows_folder(&cwd) {
+        let shown = if rules.backslashed(&cwd) {
             file.replace('\\', "/")
         } else {
             file
@@ -1151,23 +1153,74 @@ fn refusal(reply: &Value) -> Failure {
     )
 }
 
-/// Whether the session folder `cwd`, as its machine lists it, is a Windows
-/// path: every other system's starts with `/`.
-fn windows_folder(cwd: &str) -> bool {
-    !cwd.starts_with('/')
+/// How a session's machine reads paths: by the system its `hello` names
+/// ([`Seen::os`]), never by how one of its folders is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rules {
+    /// Windows: `\` and `/` separate, letters compare in any case, and a
+    /// name Windows reads as another file is refused ([`windows_name`]).
+    Windows,
+    /// Any other system: only `/` separates, letters compare as written.
+    Unix,
+    /// A server that doesn't say: the stricter of both, `\` and `/`
+    /// separating, Windows' names refused, letters compared as written.
+    Unknown,
+}
+
+impl Rules {
+    fn of(os: Option<&str>) -> Self {
+        match os {
+            Some("windows") => Self::Windows,
+            Some(_) => Self::Unix,
+            None => Self::Unknown,
+        }
+    }
+
+    /// Whether paths in the folder `cwd` are written with `\` between
+    /// names: on Windows, and on a system not said unless `cwd` starts
+    /// with `/`, the one separator every system reads.
+    fn backslashed(self, cwd: &str) -> bool {
+        match self {
+            Self::Windows => true,
+            Self::Unix => false,
+            Self::Unknown => !cwd.starts_with('/'),
+        }
+    }
+}
+
+/// Whether the folder `cwd` is absolute as `rules` read it, so a name
+/// joined to it stays in it: `/…` on Unix; on Windows `C:\…` or a path
+/// starting with two separators (a UNC, `\\?\` or `\\.\` path), never a
+/// drive-relative one (`C:`, `C:x`) or one rooted without a drive; either
+/// kind on a system not said.
+fn absolute_folder(rules: Rules, cwd: &str) -> bool {
+    let separator = |c: char| c == '/' || c == '\\';
+    let windows = (cwd.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && cwd.as_bytes().get(1) == Some(&b':')
+        && cwd[2..].starts_with(separator))
+        || (cwd.starts_with(separator) && cwd[1..].starts_with(separator));
+    match rules {
+        Rules::Windows => windows,
+        Rules::Unix => cwd.starts_with('/'),
+        Rules::Unknown => windows || cwd.starts_with('/'),
+    }
 }
 
 /// The file `path` names in the session folder `cwd`, written as `cwd`'s
 /// machine writes paths, or why it is refused: `path` relative to the
 /// folder, or absolute inside it, judged by its text alone before any
-/// machine is asked. `.` and `..` are resolved, and nothing may leave the
-/// folder. On Windows ([`windows_folder`]) both `\` and `/` separate and
-/// letters compare in any case; an absolute path must start with a drive
-/// (`C:\`), so another drive, a UNC, `\\?\` or `\\.\` path, a path rooted
-/// without a drive and a drive-relative one (`C:x`) are refused, and so is
-/// a name Windows reads as another file ([`windows_name`]).
-fn session_file(cwd: &str, path: &str) -> Result<String, &'static str> {
-    let windows = windows_folder(cwd);
+/// machine is asked, by the machine's [`Rules`]; a folder that isn't
+/// absolute there ([`absolute_folder`]) has no file. `.` and `..` are
+/// resolved, and nothing may leave the folder. On Windows, and on a system
+/// not said, both `\` and `/` separate; an absolute path must start with a
+/// drive (`C:\`), so another drive, a UNC, `\\?\` or `\\.\` path, a path
+/// rooted without a drive and a drive-relative one (`C:x`) are refused, and
+/// so is a name Windows reads as another file ([`windows_name`]).
+fn session_file(rules: Rules, cwd: &str, path: &str) -> Result<String, &'static str> {
+    if !absolute_folder(rules, cwd) {
+        return Err(NO_FOLDER);
+    }
+    let windows = rules != Rules::Unix;
     let separator = move |c: char| c == '/' || (windows && c == '\\');
     let folder = resolved(cwd.split(separator));
     let (start, asked) = if windows && path.starts_with(separator) {
@@ -1195,7 +1248,7 @@ fn session_file(cwd: &str, path: &str) -> Result<String, &'static str> {
     }
     let whole = resolved(start.into_iter().chain(parts));
     let same = |a: &&str, b: &&str| {
-        if windows {
+        if rules == Rules::Windows {
             a.to_lowercase() == b.to_lowercase()
         } else {
             a == b
@@ -1208,7 +1261,7 @@ fn session_file(cwd: &str, path: &str) -> Result<String, &'static str> {
     if rest.is_empty() {
         return Ok(cwd.to_string());
     }
-    let joint = if windows { "\\" } else { "/" };
+    let joint = if rules.backslashed(cwd) { "\\" } else { "/" };
     Ok(format!(
         "{}{joint}{}",
         cwd.trim_end_matches(separator),
@@ -1621,25 +1674,37 @@ mod tests {
         )
     }
 
+    /// The machine of `hub` says, in its `hello`, it runs `os`.
+    fn runs(hub: &Hub, os: Option<&str>) {
+        hub.links.lock().unwrap()[0]
+            .seen
+            .lock()
+            .unwrap()
+            .connected(2, os.map(String::from));
+    }
+
     /// A session's file reaches the phone as a `file`, read through the
     /// machine's own `fs_read` (its first 256 KiB) at the path in the
     /// session's folder, written as that machine writes paths and shown
     /// with `/`; the fields are the ones the phone always got.
     #[test]
     fn a_session_file_is_read_through_fs_read_inside_its_folder() {
-        for (cwd, asked, shown) in [
+        for (os, cwd, asked, shown) in [
             (
+                "linux",
                 "/home/me/web",
                 "/home/me/web/notes/a.md",
                 "/home/me/web/notes/a.md",
             ),
             (
+                "windows",
                 r"C:\Users\me\web",
                 r"C:\Users\me\web\notes\a.md",
                 "C:/Users/me/web/notes/a.md",
             ),
         ] {
             let (hub, questions) = file_server(cwd, "hello ñ\n".as_bytes(), 9, false);
+            runs(&hub, Some(os));
             assert_eq!(
                 hub.read_file("m", "s1", "notes/a.md"),
                 Ok(json!({"type": "file", "id": "web-file-1", "path": shown,
@@ -1667,6 +1732,7 @@ mod tests {
             "/",
         ];
         let (hub, questions) = file_server("/home/me/web", b"x", 1, false);
+        runs(&hub, Some("linux"));
         for path in unix {
             assert_eq!(
                 hub.read_file("m", "s1", path),
@@ -1678,6 +1744,7 @@ mod tests {
         assert_eq!(questions.recv().unwrap()["path"], "/home/me/web/a.md");
 
         let (hub, questions) = file_server(r"C:\Users\me\web", b"x", 1, false);
+        runs(&hub, Some("windows"));
         for path in [
             r"..\outside.txt",
             r"D:\Users\me\web\a.md",
@@ -1703,10 +1770,167 @@ mod tests {
         assert_eq!(questions.recv().unwrap()["path"], r"C:\Users\me\web\a.md");
     }
 
+    /// B1 (fails now): a Windows machine's folder written with `/` first keeps
+    /// Windows rules, which its `hello` says it runs: `..\` can't climb out.
+    #[test]
+    fn a_windows_machines_folder_written_with_slashes_keeps_windows_rules() {
+        for cwd in [
+            "//server/share/web",
+            "//?/C:/Users/me/web",
+            "//./C:/Users/me/web",
+        ] {
+            let (hub, questions) = file_server(cwd, b"x", 1, false);
+            hub.links.lock().unwrap()[0]
+                .seen
+                .lock()
+                .unwrap()
+                .connected(2, Some("windows".into()));
+            for path in [
+                r"..\outside.txt",
+                r"notes\..\..\outside.txt",
+                r"..\web-2\c.txt",
+            ] {
+                assert_eq!(
+                    hub.read_file("m", "s1", path),
+                    Err(Failure::Refused(OUTSIDE.into())),
+                    "{cwd} {path}"
+                );
+            }
+            assert!(hub.read_file("m", "s1", "a.md").is_ok(), "{cwd}");
+            let asked = questions.recv().unwrap();
+            assert!(asked["path"].as_str().unwrap().ends_with("a.md"), "{asked}");
+        }
+    }
+
+    /// A machine that doesn't say its system gets the stricter reading:
+    /// `\` separates as `/` does and `..` climbs under either, whatever its
+    /// folder looks like; one that says it isn't Windows keeps `\` in names.
+    #[test]
+    fn a_machine_that_does_not_say_its_system_gets_the_stricter_reading() {
+        for cwd in ["/home/me/web", "//server/share/web", "//?/C:/Users/me/web"] {
+            let (hub, questions) = file_server(cwd, b"x", 1, false);
+            for path in [
+                r"..\outside.txt",
+                r"notes\..\..\outside.txt",
+                r"..\web-2\c.txt",
+            ] {
+                assert_eq!(
+                    hub.read_file("m", "s1", path),
+                    Err(Failure::Refused(OUTSIDE.into())),
+                    "{cwd} {path}"
+                );
+            }
+            assert_eq!(
+                hub.read_file("m", "s1", r".. \outside.txt"),
+                Err(Failure::Refused(NOT_A_NAME.into())),
+                "{cwd}"
+            );
+            assert!(hub.read_file("m", "s1", r"notes\a.md").is_ok(), "{cwd}");
+            assert_eq!(
+                questions.recv().unwrap()["path"],
+                format!("{cwd}/notes/a.md"),
+                "{cwd}"
+            );
+        }
+        let (hub, questions) = file_server("/home/me/web", b"x", 1, false);
+        runs(&hub, Some("linux"));
+        assert!(hub.read_file("m", "s1", r"..\x").is_ok());
+        assert_eq!(questions.recv().unwrap()["path"], r"/home/me/web/..\x");
+    }
+
+    /// A folder its machine lists that isn't absolute there (`C:`, which is
+    /// that drive's current folder, or a relative one) is no folder to read
+    /// in: refused, and the machine is not asked.
+    #[test]
+    fn a_folder_that_is_not_absolute_is_no_folder_to_read_in() {
+        for (os, cwd) in [
+            (Some("windows"), "C:"),
+            (Some("windows"), "C:web"),
+            (Some("windows"), r"\Users\me\web"),
+            (Some("windows"), "web"),
+            (Some("linux"), "web"),
+            (Some("linux"), r"C:\Users\me\web"),
+            (None, "C:"),
+            (None, r"\Users\me\web"),
+            (None, "web"),
+        ] {
+            let (hub, questions) = file_server(cwd, b"x", 1, false);
+            runs(&hub, os);
+            for path in ["a.md", r"C:\a.md", "/a.md"] {
+                assert_eq!(
+                    hub.read_file("m", "s1", path),
+                    Err(Failure::Refused(NO_FOLDER.into())),
+                    "{os:?} {cwd} {path}"
+                );
+            }
+            hub.links.lock().unwrap().clear();
+            assert!(questions.recv().is_err(), "{os:?} {cwd}: it was asked");
+        }
+    }
+
+    /// Item 1 on every OS: whatever the hub lets through, this system's
+    /// `fs_read` reads inside the folder: never the file beside it nor a sibling's.
+    #[test]
+    fn what_the_hub_lets_through_is_read_inside_the_folder_here() {
+        let base = std::env::temp_dir().join(format!("gs-hub-inside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("web").join("notes")).unwrap();
+        std::fs::create_dir_all(base.join("web-secrets")).unwrap();
+        std::fs::write(base.join("web").join("a.md"), "inside").unwrap();
+        std::fs::write(base.join("outside.txt"), "ESCAPED").unwrap();
+        std::fs::write(base.join("web-secrets").join("secret.txt"), "ESCAPED").unwrap();
+        let cwd = dunce::canonicalize(base.join("web")).unwrap();
+        let cwd = cwd.to_str().unwrap();
+        let mut asked: Vec<String> = [
+            "..",
+            "../outside.txt",
+            r"..\outside.txt",
+            "notes/../../outside.txt",
+            r"notes\..\..\outside.txt",
+            "../web-secrets/secret.txt",
+            r"..\web-secrets\secret.txt",
+            ".. /outside.txt",
+            r".. \outside.txt",
+            r"...\outside.txt",
+            "..\t/outside.txt",
+            "\u{FF0E}\u{FF0E}/outside.txt",
+            "..\u{FF0F}outside.txt",
+            "..\u{FF3C}outside.txt",
+            "a.md:x",
+            "a.md::$DATA",
+            "NUL",
+            "CON.txt",
+            "",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        for root in [cwd.to_string(), cwd.replace('\\', "/"), cwd.to_uppercase()] {
+            for tail in [
+                "/../outside.txt",
+                r"\..\outside.txt",
+                "-secrets/secret.txt",
+                r"-secrets\secret.txt",
+            ] {
+                asked.push(format!("{root}{tail}"));
+            }
+            asked.push(format!(r"\\?\{root}\..\outside.txt"));
+            asked.push(format!("//?/{root}/../outside.txt"));
+        }
+        for path in &asked {
+            if let Ok(file) = session_file(Rules::of(Some(std::env::consts::OS)), cwd, path)
+                && let Ok(read) = crate::files::read(&file, 64)
+            {
+                assert_ne!(read.data, b"ESCAPED", "{path:?} read {file:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// Where a path names a file, by its text alone and as the session's
     /// machine writes paths: relative to the folder or absolute inside it,
-    /// `.` and `..` resolved; on Windows (a folder not starting with `/`)
-    /// either separator, any letter case, and never a drive change, a UNC,
+    /// `.` and `..` resolved; on Windows (as its machine says) either
+    /// separator, any letter case, and never a drive change, a UNC,
     /// `\\?\` or `\\.\` path, a path rooted without a drive, a drive-relative
     /// one, a stream (`name:stream`), a name ending in a dot or a space, or
     /// a device name.
@@ -1726,7 +1950,11 @@ mod tests {
             (".", unix),
             ("/home/me/web/", unix),
         ] {
-            assert_eq!(session_file(unix, path), Ok(named.to_string()), "{path}");
+            assert_eq!(
+                session_file(Rules::Unix, unix, path),
+                Ok(named.to_string()),
+                "{path}"
+            );
         }
         for path in [
             "..",
@@ -1741,11 +1969,21 @@ mod tests {
             // Letters compare as written.
             "/home/me/Web/a.md",
         ] {
-            assert_eq!(session_file(unix, path), Err(OUTSIDE), "{path}");
+            assert_eq!(
+                session_file(Rules::Unix, unix, path),
+                Err(OUTSIDE),
+                "{path}"
+            );
         }
         // A session at the root covers everything.
-        assert_eq!(session_file("/", "../etc/hosts"), Ok("/etc/hosts".into()));
-        assert_eq!(session_file("/", "/etc/hosts"), Ok("/etc/hosts".into()));
+        assert_eq!(
+            session_file(Rules::Unix, "/", "../etc/hosts"),
+            Ok("/etc/hosts".into())
+        );
+        assert_eq!(
+            session_file(Rules::Unix, "/", "/etc/hosts"),
+            Ok("/etc/hosts".into())
+        );
 
         let windows = r"C:\Users\me\web";
         let a = r"C:\Users\me\web\notes\a.md";
@@ -1758,7 +1996,11 @@ mod tests {
             (r"C:\Users\me\web\..\web\notes\a.md", a),
             (".", windows),
         ] {
-            assert_eq!(session_file(windows, path), Ok(named.to_string()), "{path}");
+            assert_eq!(
+                session_file(Rules::Windows, windows, path),
+                Ok(named.to_string()),
+                "{path}"
+            );
         }
         for path in [
             "..",
@@ -1788,7 +2030,11 @@ mod tests {
             r"\\.\pipe\x",
             r"\\.\C:\Users\me\web\a.md",
         ] {
-            assert_eq!(session_file(windows, path), Err(OUTSIDE), "{path}");
+            assert_eq!(
+                session_file(Rules::Windows, windows, path),
+                Err(OUTSIDE),
+                "{path}"
+            );
         }
         for path in [
             // Alternate data streams.
@@ -1817,26 +2063,40 @@ mod tests {
             "COM¹",
             "lpt³.txt",
         ] {
-            assert_eq!(session_file(windows, path), Err(NOT_A_NAME), "{path}");
+            assert_eq!(
+                session_file(Rules::Windows, windows, path),
+                Err(NOT_A_NAME),
+                "{path}"
+            );
         }
         // Names that only look like those are names.
         for path in ["CONSOLE.md", "com10", "nul_.txt", "a.b.md", ".gitignore"] {
-            assert!(session_file(windows, path).is_ok(), "{path}");
+            assert!(
+                session_file(Rules::Windows, windows, path).is_ok(),
+                "{path}"
+            );
         }
 
         // A UNC or verbatim folder: what is inside it, relative to it.
         for cwd in [r"\\server\share\web", r"\\?\C:\Users\me\web"] {
             assert_eq!(
-                session_file(cwd, "notes/a.md"),
+                session_file(Rules::Windows, cwd, "notes/a.md"),
                 Ok(format!(r"{cwd}\notes\a.md")),
                 "{cwd}"
             );
-            assert_eq!(session_file(cwd, r"..\x"), Err(OUTSIDE), "{cwd}");
-            assert_eq!(session_file(cwd, &format!(r"{cwd}\a.md")), Err(OUTSIDE));
+            assert_eq!(
+                session_file(Rules::Windows, cwd, r"..\x"),
+                Err(OUTSIDE),
+                "{cwd}"
+            );
+            assert_eq!(
+                session_file(Rules::Windows, cwd, &format!(r"{cwd}\a.md")),
+                Err(OUTSIDE)
+            );
         }
         // A session at a drive's root covers that drive.
         assert_eq!(
-            session_file(r"C:\", r"Windows\win.ini"),
+            session_file(Rules::Windows, r"C:\", r"Windows\win.ini"),
             Ok(r"C:\Windows\win.ini".into())
         );
     }
