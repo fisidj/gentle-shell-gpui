@@ -773,10 +773,44 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .plan li.blocked .ck { border-color: var(--warning); color: var(--warning) }
 
 /* The composer's images and bar */
-.round.attach, .round.slash, .round.mention { color: var(--muted) }
-@media (hover: hover) { .round.attach:hover:not(:disabled), .round.slash:hover:not(:disabled), .round.mention:hover:not(:disabled) { color: var(--fg); background: var(--hover) } }
-/* `/` (the session's commands) and `@` (a file to mention), as typed. */
-.round.slash, .round.mention { font: 600 var(--title-size)/1 var(--mono) }
+/* The +, at the row's left: a 34 px face in its 44 px target, as Send's
+   disc, which turns to × (a + an eighth of a turn round) while its menu is
+   open. */
+.round.more { color: var(--muted); -webkit-tap-highlight-color: transparent; touch-action: manipulation }
+.round.more .face { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 999px; background: var(--well); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border-strong) 80%, transparent); transition: background-color .18s ease-out, color .18s ease-out, box-shadow .24s ease-out, transform .24s var(--ease-quint) }
+.round.more svg { width: 1.25rem; height: 1.25rem; transition: transform .28s var(--ease-quint) }
+.round.more:active:not(:disabled) .face { transform: scale(.92) }
+@media (hover: hover) { .round.more:hover:not(:disabled) { color: var(--fg) } }
+@media (hover: hover) { .round.more:hover:not(:disabled) .face { background: var(--hover) } }
+.round.more[aria-expanded=true] { color: var(--petal) }
+.round.more[aria-expanded=true] .face { background: var(--raised); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--petal) 45%, transparent) }
+.round.more[aria-expanded=true] svg { transform: rotate(45deg) }
+.round.more:disabled { color: var(--faint) }
+/* Its menu, rising from the composer's top edge over the conversation's
+   foot, in the material of the / menu (.cmdmenu): a row for each thing to
+   add (its icon in its role's colour, its name, a line of help), then how
+   typing does the same. app.js puts it where the + is and caps its height
+   to the panel's room over the composer; the rows scroll then. */
+.morewrap { flex: none; position: relative; height: 0; z-index: 4 }
+.moremenu { position: absolute; left: var(--gutter); bottom: var(--gap); width: min(17.5rem, calc(100% - 2 * var(--gutter))); overflow-y: auto; overscroll-behavior: contain; padding: 4px; background: var(--popover); border: 1px solid var(--border); border-radius: var(--card-radius); box-shadow: var(--island-shadow); transform-origin: 1.75rem 100%; animation: more-in .24s var(--ease-quint) }
+@keyframes more-in { from { opacity: 0; transform: translateY(6px) scale(.96) } }
+.mi { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0 var(--inset); width: 100%; min-height: 52px; padding: var(--gutter) var(--gap); border-radius: var(--row-radius); animation: more-row .2s var(--ease-quint) calc(var(--i, 0) * 35ms + 40ms) backwards }
+@keyframes more-row { from { opacity: 0; transform: translateY(4px) } }
+.mi:active:not(:disabled) { background: var(--hover) }
+@media (hover: hover) { .mi:hover:not(:disabled) { background: var(--hover) } }
+.mi:focus-visible { outline-offset: -2px }
+.mi:disabled { opacity: .45 }
+.mi .tile { grid-row: 1 / 3; width: 2.25rem; height: 2.25rem; display: grid; place-items: center; border-radius: var(--row-radius); background: color-mix(in srgb, var(--tint) 14%, transparent); color: var(--tint) }
+.mi .tile svg { width: 1.125rem; height: 1.125rem }
+/* `/` and `@`, as they are typed. */
+.mi .glyph { font: 600 var(--title-size)/1 var(--mono) }
+.mi b { font-weight: 600; line-height: 1.3 }
+.mi small { font-size: var(--text-xs); line-height: 1.35; color: var(--muted) }
+.mi.photo { --tint: var(--petal) }
+.mi.commands { --tint: var(--champagne) }
+.mi.mention { --tint: var(--teal) }
+.morefoot { margin: 2px var(--gap) 0; padding: var(--gap) 0 6px; border-top: 1px solid var(--edge); font-size: var(--meta-size); color: var(--muted) }
+.morefoot kbd { font: 600 var(--meta-size)/1.4 var(--mono); color: var(--fg); background: var(--well); border-radius: 4px; padding: 0 5px }
 /* What typing `/` first offers, over the composer. It gives up its height
    before the composer does, so the field stays in sight. */
 .cmdmenu { flex: 0 1 auto; min-height: 0; max-height: 10rem; overflow-y: auto; overscroll-behavior: contain; margin: 0 var(--gutter) var(--gap); padding: 4px; background: var(--popover); border: 1px solid var(--border); border-radius: var(--card-radius); box-shadow: var(--island-shadow) }
@@ -795,11 +829,11 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .thumbs .x svg { width: .7rem; height: .7rem }
 /* A 44 px target round the small mark; the list's padding leaves it room. */
 .thumbs .x::before { content: ''; position: absolute; inset: -10px }
-/* The session's chips between attach and Send: model, effort, context,
+/* The session's chips between the + and Send: model, effort, context,
    output tokens, then profile, subagents, processes and changes. A short row
    scrolls them sideways and ends where Send starts; one shorter than 10rem
-   (a 320-375 px phone, where the model's name kept a letter or two) goes to
-   the next line, beside Send, under attach, / and @. */
+   (where the model's name kept a letter or two) goes to the next line,
+   beside Send, under the +. A 320 px phone leaves them 12rem: one line. */
 .cbar { flex: 1; min-width: 10rem; display: flex; align-items: center; gap: 2px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; container-type: inline-size }
 /* The model, the effort and the context, in sight together: the group is
    the row's width at most, and on a short row the model's name yields
@@ -833,8 +867,8 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
   .cbar .usage { display: none }
 }
 /* Where a row holds them all on a tablet or a PC, and wherever a mouse
-   can't scroll it, every chip shows: they wrap to another line, attach, /,
-   @ and Send on the last one. A phone on its side keeps its one row. */
+   can't scroll it, every chip shows: they wrap to another line, the + and
+   Send on the last one. A phone on its side keeps its one row. */
 @media (min-width: 48rem) and (min-height: 501px), (hover: hover) and (pointer: fine) {
   .ctrls { align-items: flex-end }
   .cbar { flex-wrap: wrap }

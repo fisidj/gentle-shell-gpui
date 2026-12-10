@@ -1,7 +1,8 @@
-// The composer's / command menu (the session's commands, Pi's `get_commands`)
-// and its @ file mention (the session's folder through `GET api/browse`),
-// driven through the same fake page and host as the other screens
-// (harness.mjs): `node --test crates/server/web/tests/*.mjs`.
+// The composer's + button and its menu (attach a photo, the session's
+// commands, a file to mention), the / command menu (the session's commands,
+// Pi's `get_commands`) and the @ file mention (the session's folder through
+// `GET api/browse`), driven through the same fake page and host as the other
+// screens (harness.mjs): `node --test crates/server/web/tests/*.mjs`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { page, MODELS } from './harness.mjs';
@@ -30,8 +31,15 @@ async function conversation(host = {}) {
   return p;
 }
 
-const slashButton = (p) => p.screen.find((e) => e.tag === 'button' && e.className === 'round slash');
-const atButton = (p) => p.screen.find((e) => e.tag === 'button' && e.className === 'round mention');
+// The composer's + button, its menu and the menu's row for `key` (photo,
+// commands, mention); a tap on the + and then on that row.
+const plus = (p) => p.screen.find((e) => e.tag === 'button' && e.className === 'round more');
+const plusMenu = (p) => p.screen.find((e) => e.attrs.role === 'menu');
+const plusRow = (p, key) => p.screen.find((e) => e.attrs['data-key'] === `more-${key}`);
+const choose = async (p, key) => {
+  await p.tap(plus(p));
+  await p.tap(plusRow(p, key));
+};
 // Typing `text` into the composer, as the field's input event says it.
 const typeIn = async (p, text) => {
   p.type(text);
@@ -53,13 +61,170 @@ const mentionSheet = (p) => p.sheet('Mention a file');
 const entry = (el, name) => el.find((e) => e.tag === 'button' && e.className.startsWith('opt') && e.find((b) => b.tag === 'b')?.textContent === name);
 const LISTED = ['fix-tests — Fix failing tests', 'skill:gentle-ai-sdd — Spec-driven development', 'gentle:review'];
 
-test('the / button beside attach lists the session’s commands with their descriptions; a tap puts `/name ` in the composer and sends nothing', async () => {
-  const p = await conversation({ commands: COMMANDS });
+// P33: one + in place of attach, / and @. What the menu shows: each row's
+// name and help line, and its closing line.
+const menuRows = (p) => plusMenu(p).children.filter((e) => e.attrs.role === 'menuitem').map((b) => [b.find((e) => e.tag === 'b').textContent, b.find((e) => e.tag === 'small').textContent]);
+const menuFoot = (p) => plusMenu(p).children.find((e) => e.tag === 'p');
+// The + button's state: open or not, as its aria says it, and its label.
+const plusState = (p) => [plusMenu(p).hidden ? 'closed' : 'open', plus(p).attrs['aria-expanded'], plus(p).attrs['aria-label']];
+const CLOSED = ['closed', 'false', 'Add: photo, command or file'];
+const OPEN = ['open', 'true', 'Close the options'];
+// A key pressed in the open menu.
+const keyIn = async (p, key) => {
+  for (const fn of plusMenu(p).listeners.keydown) fn({ key, target: p.document.activeElement, preventDefault() {} });
+  await p.settle();
+};
+
+test('the composer has one + at the left of its row in place of attach, / and @: it says what it opens and that it opens a menu', async () => {
+  const p = await conversation();
   const ctrls = p.screen.find((e) => e.className === 'ctrls');
-  assert.deepEqual(ctrls.children.slice(0, 3).map((e) => e.className), ['round attach', 'round slash', 'round mention']);
-  assert.equal(slashButton(p).attrs['aria-label'], 'Commands');
+  assert.deepEqual(ctrls.children.map((e) => e.className), ['round more', 'cbar', 'round send']);
+  for (const gone of ['round attach', 'round slash', 'round mention']) assert.equal(p.app.find((e) => e.className === gone), null, gone);
+  const button = plus(p);
+  assert.deepEqual([button.attrs.type, button.attrs['aria-haspopup'], button.attrs['aria-controls']], ['button', 'menu', 'more-menu']);
+  assert.ok(button.find((e) => e.attrs['data-icon'] === 'plus'), 'a + that turns to × open');
+  assert.deepEqual(plusState(p), CLOSED);
+  const menu = plusMenu(p);
+  assert.deepEqual([menu.attrs.id, menu.attrs['aria-label']], ['more-menu', 'Add to the message']);
+});
+
+test('a tap opens the menu with a row for a photo, the commands and a file, then a line on typing / or @; a second tap closes it; the focus stays where it was', async () => {
+  const p = await conversation();
+  await p.tap(plus(p));
+  assert.deepEqual(plusState(p), OPEN);
+  assert.deepEqual(menuRows(p), [
+    ['Attach photo', 'Photos and screenshots'],
+    ['Commands', 'The session’s commands and skills'],
+    ['Mention a file', 'A file in the session’s folder'],
+  ]);
+  assert.deepEqual(plusMenu(p).children.filter((e) => e.attrs.role === 'menuitem').map((e) => [e.tag, e.attrs.type]), [['button', 'button'], ['button', 'button'], ['button', 'button']]);
+  const foot = menuFoot(p);
+  assert.equal(foot.textContent, 'You can also type / or @ in the text.');
+  assert.deepEqual(foot.children.filter((e) => e.tag === 'kbd').map((e) => e.textContent), ['/', '@']);
+  assert.equal(p.document.activeElement, null, 'a tap leaves the focus (and a phone’s keyboard) as it was');
+  await p.tap(plus(p));
+  assert.deepEqual(plusState(p), CLOSED);
+  // In Spanish.
+  const q = await conversation({ language: 'es' });
+  assert.equal(plus(q).attrs['aria-label'], 'Añadir: foto, comando o archivo');
+  await q.tap(plus(q));
+  assert.equal(plus(q).attrs['aria-label'], 'Cerrar las opciones');
+  assert.equal(plusMenu(q).attrs['aria-label'], 'Añadir al mensaje');
+  assert.deepEqual(menuRows(q).map(([name]) => name), ['Adjuntar foto', 'Comandos', 'Mencionar archivo']);
+  assert.equal(menuFoot(q).textContent, 'También puedes escribir / o @ en el texto.');
+});
+
+test('a tap outside, Escape or a row chosen closes the menu, a tap inside it doesn’t; Escape gives the focus back to the +', async () => {
+  const p = await conversation({ commands: COMMANDS });
+  await p.tap(plus(p));
+  await p.pointer(menuFoot(p));
+  assert.deepEqual(plusState(p), OPEN, 'inside the menu');
+  await p.pointer(p.screen.find((e) => e.className === 'tx'));
+  assert.deepEqual(plusState(p), CLOSED, 'a tap on the conversation');
+  await p.tap(plus(p));
+  await p.pointer(p.field());
+  assert.deepEqual(plusState(p), CLOSED, 'a tap in the field');
+  await p.tap(plus(p));
+  await p.key('Escape');
+  assert.deepEqual(plusState(p), CLOSED);
+  assert.equal(p.document.activeElement, plus(p));
+  await choose(p, 'commands');
+  assert.deepEqual(plusState(p), CLOSED);
+  assert.ok(commandsSheet(p));
+  // Closed, the page's keys and taps are no longer the menu's.
+  commandsSheet(p).find((e) => e.tag === 'button' && e.attrs['aria-label'] === 'Close').click();
+  p.document.activeElement = p.field();
+  await p.key('Escape');
+  assert.equal(p.document.activeElement, p.field());
+});
+
+test('opened from the keyboard the focus goes to the first row; the arrows, Home and End move it round the rows; Escape or Tab out of the menu closes it', async () => {
+  const p = await conversation();
+  const rows = () => plusMenu(p).children.filter((e) => e.attrs.role === 'menuitem');
+  plus(p).click({ detail: 0 });
+  await p.settle();
+  assert.deepEqual(plusState(p), OPEN);
+  assert.equal(p.document.activeElement, rows()[0]);
+  const at = () => rows().indexOf(p.document.activeElement);
+  const walk = [];
+  for (const key of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowUp', 'End', 'Home', 'ArrowUp']) {
+    await keyIn(p, key);
+    walk.push(at());
+  }
+  assert.deepEqual(walk, [1, 2, 0, 2, 2, 0, 2]);
+  // Tab from row to row keeps it open; out of the menu closes it.
+  for (const fn of rows()[2].listeners.focusout || []) fn({ relatedTarget: rows()[1] });
+  for (const fn of plusMenu(p).listeners.focusout || []) fn({ relatedTarget: rows()[1] });
+  assert.deepEqual(plusState(p), OPEN);
+  for (const fn of plusMenu(p).listeners.focusout || []) fn({ relatedTarget: p.field() });
+  await p.settle();
+  assert.deepEqual(plusState(p), CLOSED);
+  plus(p).click({ detail: 0 });
+  await p.settle();
+  await p.key('Escape');
+  assert.deepEqual(plusState(p), CLOSED);
+  assert.equal(p.document.activeElement, plus(p));
+  // A row chosen from the keyboard gives the focus back to the + first, so
+  // a sheet it opens returns there.
+  plus(p).click({ detail: 0 });
+  await p.settle();
+  rows()[1].click({ detail: 0 });
+  await p.settle();
+  assert.ok(commandsSheet(p));
+  commandsSheet(p).find((e) => e.tag === 'button' && e.attrs['aria-label'] === 'Close').click();
+  await p.settle();
+  assert.equal(p.document.activeElement, plus(p));
+});
+
+test('Attach photo opens the same image picker as before (the same types, several at once) and the picked images wait as thumbnails', async () => {
+  const p = await conversation();
+  const picker = p.screen.find((e) => e.tag === 'input' && e.attrs.type === 'file');
+  assert.deepEqual([picker.attrs.accept, 'multiple' in picker.attrs, picker.hidden], ['image/png,image/jpeg,image/webp,image/gif', true, true]);
+  let opened = 0;
+  picker.addEventListener('click', () => { opened += 1; });
+  await choose(p, 'photo');
+  assert.equal(opened, 1);
+  assert.deepEqual(plusState(p), CLOSED);
+  await p.pick('one.png', 'two.png');
+  assert.equal(p.seen().images, 2);
+  assert.deepEqual(p.commands, [], 'nothing is sent');
+});
+
+test('while the session can take no message (it ended, or its machine is off) the + and every row are disabled, as attach, / and @ were, and an open menu closes', async () => {
+  const p = await conversation();
+  const rows = () => plusMenu(p).children.filter((e) => e.attrs.role === 'menuitem');
+  assert.deepEqual([Boolean(plus(p).disabled), ...rows().map((e) => Boolean(e.disabled))], [false, false, false, false]);
+  await p.tap(plus(p));
+  p.ended({ reason: 'the agent exited' });
+  await p.settle();
+  assert.deepEqual([plus(p).disabled, ...rows().map((e) => e.disabled)], [true, true, true, true]);
+  assert.deepEqual(plusState(p), CLOSED);
+  const q = await conversation();
+  q.state.machines = [{ id: 'm', name: 'pc', status: 'unreachable', sessions: [{ id: 's', title: 'T', cwd: '/w', state: 'idle' }] }];
+  q.view.machines();
+  await q.settle();
+  assert.equal(plus(q).disabled, true);
+  assert.equal(q.field().disabled, true);
+});
+
+test('typing / still opens the command list over the composer and typing @ still just writes it, with the menu closed', async () => {
+  const p = await conversation({ commands: COMMANDS });
+  await typeIn(p, '/');
+  assert.equal(menu(p).hidden, false);
+  assert.deepEqual(rowsOf(menu(p)), LISTED);
+  assert.deepEqual(plusState(p), CLOSED);
+  await typeIn(p, 'look at @src/main.rs');
+  assert.equal(menu(p).hidden, true);
+  assert.equal(p.sheet('Mention a file'), null);
+  assert.deepEqual(plusState(p), CLOSED);
+  assert.equal(p.field().value, 'look at @src/main.rs');
+  assert.deepEqual(p.gets.filter((url) => url.startsWith('api/browse')), [], 'no folder is read');
+});
+
+test('Commands in the + menu lists the session’s commands with their descriptions; a tap puts `/name ` in the composer and sends nothing', async () => {
+  const p = await conversation({ commands: COMMANDS });
   assert.equal(p.ran.filter((type) => type === 'get_commands').length, 0, 'nothing is read until asked');
-  await p.tap(slashButton(p));
+  await choose(p, 'commands');
   assert.equal(p.ran.filter((type) => type === 'get_commands').length, 1);
   assert.deepEqual(rowsOf(commandsSheet(p)), LISTED);
   await p.tap(entry(commandsSheet(p), 'fix-tests'));
@@ -68,14 +233,14 @@ test('the / button beside attach lists the session’s commands with their descr
   assert.deepEqual(p.commands, [], 'nothing is sent');
   assert.ok(!p.ran.includes('prompt'));
   // The list is read once for the screen's life.
-  await p.tap(slashButton(p));
+  await choose(p, 'commands');
   assert.deepEqual(rowsOf(commandsSheet(p)), LISTED);
   assert.equal(p.ran.filter((type) => type === 'get_commands').length, 1);
 });
 
 test('the sheet’s search narrows the list by name, and says when nothing matches; a pick replaces a command being typed and keeps the rest', async () => {
   const p = await conversation({ commands: COMMANDS });
-  await p.tap(slashButton(p));
+  await choose(p, 'commands');
   const search = commandsSheet(p).find((e) => e.tag === 'input' && e.attrs.type === 'search');
   assert.equal(search.attrs['aria-label'], 'Search commands');
   search.value = 'GENTLE';
@@ -91,7 +256,7 @@ test('the sheet’s search narrows the list by name, and says when nothing match
   await p.settle();
   // Text already in the field follows the command.
   p.type('please, on the parser');
-  await p.tap(slashButton(p));
+  await choose(p, 'commands');
   await p.tap(entry(commandsSheet(p), 'gentle:review'));
   assert.equal(p.field().value, '/gentle:review please, on the parser');
 });
@@ -124,7 +289,7 @@ test('typing / first opens the same list over the composer, narrowed as you type
 test('a command list that can’t be read says why, in the sheet and over the composer, and the composer stays usable; the next look asks again', async () => {
   let answer = new Error('could not reach pc: timed out');
   const p = await conversation({ commands: () => answer });
-  await p.tap(slashButton(p));
+  await choose(p, 'commands');
   assert.deepEqual(errorsIn(commandsSheet(p)), ['Couldn’t read the commands: could not reach pc: timed out']);
   commandsSheet(p).find((e) => e.tag === 'button' && e.attrs['aria-label'] === 'Close').click();
   answer = 'Unknown command: get_commands';
@@ -140,17 +305,16 @@ test('a command list that can’t be read says why, in the sheet and over the co
   p.commands[0].accept();
   await p.settle();
   answer = COMMANDS;
-  await p.tap(slashButton(p));
+  await choose(p, 'commands');
   assert.deepEqual(rowsOf(commandsSheet(p)), LISTED);
   assert.equal(p.ran.filter((type) => type === 'get_commands').length, 3);
 });
 
-test('the @ button browses the session’s folder; into a folder and Up again; a file tapped puts `@path` from the session’s folder at the cursor', async () => {
+test('Mention a file in the + menu browses the session’s folder; into a folder and Up again; a file tapped puts `@path` from the session’s folder at the cursor', async () => {
   const p = await conversation({ browse: folders });
-  assert.equal(atButton(p).attrs['aria-label'], 'Mention a file');
   p.type('fix  now');
   Object.assign(p.field(), { selectionStart: 4, selectionEnd: 4 });
-  await p.tap(atButton(p));
+  await choose(p, 'mention');
   assert.deepEqual(p.gets, ['api/browse?machine=m&path=%2Fw']);
   const sheet = mentionSheet(p);
   assert.equal(sheet.find((e) => e.className === 'where-row').find((e) => e.className === 'path').textContent, 'w');
@@ -169,12 +333,12 @@ test('the @ button browses the session’s folder; into a folder and Up again; a
 
 test('a mention opens a word and leaves a space after it at the end of the text; a name with spaces goes as it is', async () => {
   const p = await conversation({ browse: folders });
-  await p.tap(atButton(p));
+  await choose(p, 'mention');
   await p.tap(entry(mentionSheet(p), 'README.md'));
   assert.equal(p.field().value, '@README.md ', 'into an empty field');
   p.type('look at');
   Object.assign(p.field(), { selectionStart: 7, selectionEnd: 7 });
-  await p.tap(atButton(p));
+  await choose(p, 'mention');
   await p.tap(entry(mentionSheet(p), 'src'));
   await p.tap(entry(mentionSheet(p), 'ui'));
   await p.tap(entry(mentionSheet(p), 'button tile.rs'));
@@ -183,7 +347,7 @@ test('a mention opens a word and leaves a space after it at the end of the text;
 
 test('a folder the @ browser can’t read says why and keeps what was shown', async () => {
   const p = await conversation({ browse: (path) => (path === '/w/src' ? new Error('could not reach pc: timed out') : folders(path)) });
-  await p.tap(atButton(p));
+  await choose(p, 'mention');
   await p.tap(entry(mentionSheet(p), 'src'));
   assert.deepEqual(errorsIn(mentionSheet(p)), ['could not reach pc: timed out']);
   assert.deepEqual(mentionSheet(p).find((e) => e.tag === 'ul').children.map((li) => li.find((e) => e.tag === 'b').textContent), ['src', 'README.md']);
@@ -200,22 +364,23 @@ test('on a 390 px portrait phone the composer row keeps the model, effort and co
   assert.deepEqual(prim.children.map((e) => String(e.attrs['aria-label']).split(':')[0]), ['Model', 'Effort', 'Context used']);
   // The row's room at 390 px wide, from the stylesheet's own sizes (rem 16):
   // the panel's and the composer's margins and borders, the composer's
-  // padding less the row's own outset, and attach, /, @ and Send side by side
+  // padding less the row's own outset, and the + and Send side by side
   // (no gap between them).
   const { readFileSync } = await import('node:fs');
   const css = readFileSync(new URL('../app.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   const rem = (name) => Number(new RegExp(`${name}: ([\\d.]+)rem`).exec(css)[1]) * 16;
   const [gutter, inset] = [rem('--gutter'), rem('--inset')];
   assert.match(css, /\.ctrls \{ display: flex; align-items: center; gap: 0;/);
-  const chips = 390 - 2 * gutter - 2 - 2 * gutter - 2 - 2 * inset + 2 * gutter - 4 * 44;
-  assert.equal(chips, 174);
+  const chips = 390 - 2 * gutter - 2 - 2 * gutter - 2 - 2 * inset + 2 * gutter - 2 * 44;
+  assert.equal(chips, 262);
   // Under 25rem the output tokens are hidden whole, under 15rem the model's
   // chevron goes; the group is the row's width at most and only the model
-  // shrinks in it, to no less than a 44 px target.
+  // shrinks in it, to no less than a 44 px target. With one + in place of
+  // attach, / and @ the chevron shows again at 390 px.
   assert.match(css, /\.cbar \{[^}]*container-type: inline-size/);
   assert.match(css, /@container \(max-width: 25rem\) \{\s*\.cbar \.usage \{ display: none \}\s*\}/);
   assert.match(css, /@container \(max-width: 15rem\) \{\s*\.chip-btn\.model > svg \{ display: none \}\s*\}/);
-  assert.ok(chips < 15 * 16);
+  assert.ok(chips >= 15 * 16 && chips < 25 * 16);
   assert.match(css, /\.cprim \{ flex: none; max-width: 100%;/);
   assert.match(css, /\.chip-btn\.model \{ flex: 0 1 auto; min-width: 44px; overflow: hidden;/);
   assert.match(css, /\.chip-btn \{ flex: none;/);

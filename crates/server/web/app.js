@@ -2565,11 +2565,33 @@ function conversation(machineId, sessionId) {
     addImages([...e.target.files]);
     e.target.value = '';
   } });
-  const attachButton = h('button', { class: 'round attach', type: 'button', 'aria-label': t('conv.attach'), onclick: () => picker.click() }, icon('clip'));
-  // Beside it, the session's commands and a file of its folder, put in the
-  // text; and what typing `/` first offers, over the composer.
-  const slashButton = h('button', { class: 'round slash', type: 'button', 'aria-label': t('commands.title'), onclick: showCommands }, '/');
-  const mentionButton = h('button', { class: 'round mention', type: 'button', 'aria-label': t('mention.title'), onclick: showMention }, '@');
+  // One round + at the left of the composer's row: it opens a short menu
+  // right above the composer to attach images, put one of the session's
+  // commands or a file of its folder in the text (`showMore`), and turns
+  // to × while the menu is open. A row is a button of its own, so more fit.
+  let moreOpen = false;
+  const moreButton = h('button', { class: 'round more', type: 'button', 'aria-label': t('more.open'), 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-controls': 'more-menu',
+    onclick: (e) => showMore(!moreOpen, { focus: e.detail === 0 }) }, h('span', { class: 'face' }, icon('plus')));
+  const moreRow = (key, tile, name, help, act, i) => h('button', { class: `mi ${key}`, type: 'button', role: 'menuitem', 'data-key': `more-${key}`, style: `--i: ${i}`, onclick: () => {
+    // Chosen from the keyboard (or a finger that focused it), the focus
+    // goes back to the +, so a sheet the row opens gives it back there.
+    showMore(false, { restore: moreMenu.contains(document.activeElement) });
+    act();
+  } }, h('span', { class: 'tile', 'aria-hidden': 'true' }, tile), h('b', {}, name), h('small', {}, help));
+  const moreRows = [
+    moreRow('photo', icon('image'), t('more.photo'), t('more.photo_help'), () => picker.click(), 0),
+    moreRow('commands', h('span', { class: 'glyph' }, '/'), t('commands.title'), t('more.commands_help'), showCommands, 1),
+    moreRow('mention', h('span', { class: 'glyph' }, '@'), t('more.mention'), t('more.mention_help'), showMention, 2),
+  ];
+  // Its last line: typing `/` or `@` does it too, each mark as a key.
+  const moreHint = h('p', { class: 'morefoot', role: 'none' }, t('more.typing').split(/([/@])/).map((part, i) => (i % 2 ? h('kbd', {}, part) : part)));
+  const moreMenu = h('div', { class: 'moremenu', id: 'more-menu', role: 'menu', 'aria-label': t('more.title'), hidden: true, onkeydown: moreKeys }, moreRows, moreHint);
+  // At the composer's top edge, taking no room: the menu rises from it.
+  const moreWrap = h('div', { class: 'morewrap' }, moreMenu);
+  for (const el of [moreButton, moreMenu]) el.addEventListener('focusout', (e) => {
+    if (moreOpen && e.relatedTarget && !moreButton.contains(e.relatedTarget) && !moreMenu.contains(e.relatedTarget)) showMore(false);
+  });
+  // What typing `/` first offers, over the composer.
   const cmdMenu = h('div', { class: 'cmdmenu', hidden: true });
   const thumbs = h('ul', { class: 'thumbs', 'aria-label': t('conv.images') });
   const chips = h('div', { class: 'cbar', role: 'toolbar', 'aria-label': t('conv.session') });
@@ -2578,13 +2600,13 @@ function conversation(machineId, sessionId) {
   const todoBar = h('button', { class: 'todo-pill', type: 'button', hidden: true, onclick: openTool('plan') });
   const sendButton = h('button', { class: 'round send', type: 'submit', 'aria-label': t('conv.send') }, icon('up'));
   const sendError = h('p', { class: 'err', role: 'alert' });
-  // The composer card: the text on top; under it attach, the session's chips
+  // The composer card: the text on top; under it the +, the session's chips
   // (they scroll sideways when the row is short) and Send, always in reach.
   const form = h('form', { class: 'composer', onsubmit: (e) => {
     e.preventDefault();
     send();
   } }, thumbs, h('label', { class: 'sr', for: 'composer' }, t('conv.message_label')), input,
-  h('div', { class: 'ctrls' }, attachButton, slashButton, mentionButton, chips, sendButton), sendError, picker);
+  h('div', { class: 'ctrls' }, moreButton, chips, sendButton), sendError, picker);
   // A swipe up on the composer recalls an earlier prompt, down a later one,
   // while the field is empty or holds one of them and has nothing of its own
   // to scroll.
@@ -2614,7 +2636,7 @@ function conversation(machineId, sessionId) {
   // away from it, and what a copy says.
   const jumpButton = h('button', { class: 'round jump', type: 'button', hidden: true, 'aria-label': t('conv.jump_latest'), onclick: jumpToLatest }, icon('down'));
   const toast = h('p', { class: 'toast', role: 'status', hidden: true });
-  const panel = h('main', { class: 'panel' }, tx, h('div', { class: 'jumpwrap' }, toast, jumpButton), ended, asks, h('div', { class: 'thinkwrap' }, thinking, workLine, stopError), queued, cmdMenu, form);
+  const panel = h('main', { class: 'panel' }, tx, h('div', { class: 'jumpwrap' }, toast, jumpButton), ended, asks, h('div', { class: 'thinkwrap' }, thinking, workLine, stopError), queued, cmdMenu, moreWrap, form);
   const head = h('header', { class: 'convhead' },
     leftButton,
     h('a', { class: 'wschip', href: '#/', 'aria-label': t('nav.back_inbox') }, avatar, h('span', { class: 'tw' }, title, where), icon('chevd', 'cd')),
@@ -2710,9 +2732,67 @@ function conversation(machineId, sessionId) {
     clearTimeout(toastWait);
     toastWait = setTimeout(() => { toast.hidden = true; }, COPIED_MS);
   }
-  // A question card, the keyboard or a new line resizing the transcript.
-  const resized = new ResizeObserver(follow);
+  // A question card, the keyboard or a new line resizing the transcript;
+  // the + menu's room over the composer changes with it.
+  const resized = new ResizeObserver(() => {
+    follow();
+    if (moreOpen) placeMore();
+  });
   resized.observe(tx);
+
+  // -- the + menu
+
+  // Open or close the + menu. Opened from the keyboard (`focus`) the focus
+  // goes to its first row it can use; a tap leaves the focus where it was,
+  // so a phone's keyboard stays as it was. Closed with `restore`, the focus
+  // goes back to the +. While it is open a tap outside it or Escape closes
+  // it, and so does the focus leaving it.
+  function showMore(open, { focus = false, restore = false } = {}) {
+    if (open === moreOpen) return;
+    moreOpen = open;
+    moreMenu.hidden = !open;
+    moreButton.setAttribute('aria-expanded', String(open));
+    moreButton.setAttribute('aria-label', open ? t('more.close') : t('more.open'));
+    if (open) {
+      placeMore();
+      document.addEventListener('keydown', moreEscape);
+      document.addEventListener('pointerdown', moreOutside, true);
+      if (focus) moreRows.find((row) => !row.disabled)?.focus({ preventScroll: true });
+    } else {
+      document.removeEventListener('keydown', moreEscape);
+      document.removeEventListener('pointerdown', moreOutside, true);
+      if (restore) moreButton.focus({ preventScroll: true });
+    }
+  }
+  function moreEscape(e) {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    showMore(false, { restore: true });
+  }
+  function moreOutside(e) {
+    if (!moreButton.contains(e.target) && !moreMenu.contains(e.target)) showMore(false);
+  }
+  // The arrows walk the rows round, Home and End go to the first and last.
+  function moreKeys(e) {
+    const rows = moreRows.filter((row) => !row.disabled);
+    const at = rows.indexOf(document.activeElement);
+    if (at < 0) return;
+    const to = { ArrowDown: (at + 1) % rows.length, ArrowUp: (at - 1 + rows.length) % rows.length, Home: 0, End: rows.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    rows[to].focus();
+  }
+  // Over the composer, its rows starting where the + does (the menu's
+  // border and padding, 5 px, to its left), inside the panel; no taller
+  // than the panel's room over the composer, which a phone's keyboard
+  // shrinks: the rows scroll in it then.
+  function placeMore() {
+    const at = moreWrap.getBoundingClientRect();
+    const room = at.top - panel.getBoundingClientRect().top;
+    const most = at.width - moreMenu.getBoundingClientRect().width;
+    moreMenu.style.left = `${Math.max(0, Math.min(moreButton.getBoundingClientRect().left - at.left - 5, most))}px`;
+    moreMenu.style.maxHeight = `calc(${Math.max(0, room)}px - 2 * var(--gap))`;
+  }
 
   // The field as tall as its text (`fitField`); text taken out measures it
   // anew, and the transcript keeps the place it had meanwhile.
@@ -2884,9 +2964,10 @@ function conversation(machineId, sessionId) {
     input.disabled = blocked;
     closeButton.hidden = Boolean(c.ended) || c.gone;
     sendButton.disabled = blocked || blockedSend();
-    attachButton.disabled = blocked;
-    slashButton.disabled = blocked;
-    mentionButton.disabled = blocked;
+    // Each row as its button was before; the + while any row can act.
+    for (const row of moreRows) row.disabled = blocked;
+    moreButton.disabled = moreRows.every((row) => row.disabled);
+    if (moreButton.disabled) showMore(false);
     input.placeholder = working ? t('conv.placeholder_steer') : t('conv.placeholder');
     sendButton.setAttribute('aria-label', working ? t('conv.send_steer') : t('conv.send'));
     follow();
@@ -4457,6 +4538,7 @@ function conversation(machineId, sessionId) {
         command(cmd).catch(() => {});
       }
       sheetOpen?.();
+      showMore(false);
       resized.disconnect();
       cancelAnimationFrame(frame);
       document.title = 'Gentle Shell';

@@ -44,30 +44,30 @@ const MOUSE = '@media (hover: hover) and (pointer: fine)';
 const PC = '@media (min-width: 64rem)';
 const rem = (name) => Number(new RegExp(`${name}: ([\\d.]+)rem`).exec(css)[1]) * 16;
 
-test('on a phone the chips keep a row that ends at Send: too short for the model to read, they take a line of their own beside Send', () => {
+test('on a phone the chips keep a row that ends at Send, beside the + from 320 px up; too short for the model to read, they would take a line of their own beside Send', () => {
   const [gutter, inset] = [rem('--gutter'), rem('--inset')];
   // The controls' row at a phone's width: the panel's and the composer's
   // margins and borders, the composer's padding less the row's own outset;
-  // attach, /, @ and Send take 44 px each.
+  // the + and Send take 44 px each.
   const row = (width) => width - 2 * gutter - 2 - 2 * gutter - 2 - 2 * inset + 2 * gutter;
   assert.match(rule(top, '.ctrls'), /flex-wrap: wrap/);
   assert.match(rule(top, '.round'), /width: 44px; height: 44px/);
-  // The chips' row is a clipping scroller between @ and Send, never narrower
-  // than 10rem: below that the model's name had a letter or two ("C…").
+  // The chips' row is a clipping scroller between the + and Send, never
+  // narrower than 10rem: below that the model's name had a letter or two
+  // ("C…"), and it took a line of its own (P30, with attach, / and @).
   const cbar = rule(top, '.cbar');
   assert.match(cbar, /flex: 1;/);
   assert.match(cbar, /min-width: 10rem;/);
   assert.match(cbar, /overflow-x: auto/);
   const floor = 10 * 16;
-  for (const [width, wraps] of [[320, true], [375, true], [390, false], [430, false]]) {
-    const beside = row(width) - 4 * 44;
-    assert.equal(beside < floor, wraps, `${width} px: ${beside} px beside attach, / and @`);
-    // Wrapped, attach, / and @ keep the first line; the chips and Send the next.
-    const chips = wraps ? row(width) - 44 : beside;
-    assert.ok(chips >= floor, `${width} px: chips row ${chips} px`);
-    assert.ok(chips + 44 <= row(width), `${width} px: the chips row ends where Send starts`);
+  for (const width of [320, 375, 390, 430]) {
+    const beside = row(width) - 2 * 44;
+    assert.ok(beside >= floor, `${width} px: ${beside} px beside the +, one line`);
+    assert.ok(beside + 2 * 44 <= row(width), `${width} px: the chips row ends where Send starts`);
   }
-  assert.equal(row(320) - 44, 236);
+  // One line at 320 and 375 px: the + leaves the chips 192 and 247 px,
+  // where attach, / and @ left them 104 and 159.
+  assert.deepEqual([320, 375].map((width) => row(width) - 2 * 44), [192, 247]);
   // Rotated, the composer stays one row (P17): the chips shrink as before.
   assert.match(rule(block(css, LANDSCAPE), '.cbar'), /min-width: 0/);
   assert.match(rule(block(css, LANDSCAPE), '.ctrls'), /flex: 0 1 55%; min-width: 0; margin: 0/);
@@ -76,13 +76,38 @@ test('on a phone the chips keep a row that ends at Send: too short for the model
 test('on a tablet or a PC, or with a mouse, every chip shows: the chips wrap to another line instead of scrolling out of reach', () => {
   const wide = block(css, WIDE_ROW);
   assert.match(rule(wide, '.cbar'), /flex-wrap: wrap/);
-  // attach, /, @ and Send stay on the composer's last line.
+  // The + and Send stay on the composer's last line.
   assert.match(rule(wide, '.ctrls'), /align-items: flex-end/);
   // A phone on its side (500 px high at most) keeps its one-row composer.
   assert.match(LANDSCAPE, /max-height: 500px/);
   assert.match(WIDE_ROW, /min-height: 501px/);
   // On a phone the row still scrolls by touch, its scrollbar hidden.
   assert.match(rule(top, '.cbar'), /scrollbar-width: none/);
+});
+
+// P33: the composer's one + and its menu.
+test('the composer’s + is a 44 px target with a 34 px face that turns to × open; its menu sits right above the composer over the conversation, in the / menu’s look, with rows of 52 px that scroll when capped', () => {
+  assert.match(rule(top, '.round'), /width: 44px; height: 44px/);
+  assert.match(rule(top, '.round.more .face'), /width: 34px; height: 34px;/);
+  assert.match(rule(top, '.round.more[aria-expanded=true] svg'), /transform: rotate\(45deg\)/);
+  // A zero-height place at the composer's top edge, over the jump button.
+  assert.match(rule(top, '.morewrap'), /position: relative; height: 0; z-index: 4/);
+  assert.match(rule(top, '.jumpwrap'), /z-index: 3/);
+  const menu = rule(top, '.moremenu');
+  assert.match(menu, /position: absolute; left: var\(--gutter\); bottom: var\(--gap\);/);
+  assert.match(menu, /width: min\(17\.5rem, calc\(100% - 2 \* var\(--gutter\)\)\);/);
+  assert.match(menu, /overflow-y: auto; overscroll-behavior: contain;/);
+  const material = /background: var\(--popover\); border: 1px solid var\(--border\); border-radius: var\(--card-radius\); box-shadow: var\(--island-shadow\)/;
+  assert.match(rule(top, '.cmdmenu'), material);
+  assert.match(menu, material);
+  assert.match(rule(top, '.mi'), /min-height: 52px;/);
+  // It grows in from the + and its rows follow; with reduced motion nothing
+  // moves (the page-wide rule).
+  assert.match(menu, /animation: more-in /);
+  assert.match(rule(top, '.mi'), /animation: more-row /);
+  assert.match(rule(block(css, '@media (prefers-reduced-motion: reduce)'), '*'), /animation: none !important; transition: none !important/);
+  // attach, / and @'s own looks are gone.
+  assert.doesNotMatch(css, /\.round\.(attach|slash|mention)/);
 });
 
 test('every control is a 44 px target both ways, the composer’s chips and the small buttons too', () => {

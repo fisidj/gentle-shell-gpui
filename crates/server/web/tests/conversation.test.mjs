@@ -452,12 +452,12 @@ test('the conversation has the desktop’s layout: the header back to the Inbox,
   const status = find(p.screen, (e) => e.className === 'thinking');
   assert.equal(status.hidden, false);
   assert.ok(labelled(status, 'Stop the agent'));
-  // The composer card: the text, then attach, / and @, the chips (model,
-  // effort and context as one group) and Send in one row.
+  // The composer card: the text, then the + (attach, / and @), the chips
+  // (model, effort and context as one group) and Send in one row.
   const card = find(p.screen, (e) => e.tag === 'form' && e.className === 'composer');
   assert.ok(find(card, (e) => e.tag === 'textarea'));
   const row = find(card, (e) => e.className === 'ctrls');
-  assert.equal(row.children[0].attrs['aria-label'], 'Attach images');
+  assert.equal(row.children[0].attrs['aria-label'], 'Add: photo, command or file');
   assert.equal(row.children.at(-1).attrs['aria-label'], 'Send to the running agent');
   const chips = labelled(row, 'Session').children.flatMap((e) => (e.className === 'cprim' ? e.children : [e])).filter((e) => e.tag === 'button').map((e) => e.attrs['aria-label'].split(':')[0]);
   assert.deepEqual(chips, ['Model', 'Effort', 'Context used', 'Profiles', 'Subagents', 'Background processes', 'Changes']);
@@ -832,7 +832,7 @@ test('in Spanish the conversation’s own texts are Spanish, and what the reader
   assert.deepEqual(['name', 'arg', 'res bad'].map(text), ['Bash', 'cargo test', 'Código de salida 2']);
   assert.equal(p.field().placeholder, 'Escribe al agente…');
   assert.equal(p.screen.find((e) => e.className === 'round send').attrs['aria-label'], 'Enviar');
-  assert.equal(p.screen.find((e) => e.className === 'round attach').attrs['aria-label'], 'Adjuntar imágenes');
+  assert.equal(p.screen.find((e) => e.className === 'round more').attrs['aria-label'], 'Añadir: foto, comando o archivo');
   assert.equal(p.chip('Modelo: '), 'Claude Mythos 5.2');
   assert.equal(p.chip('Contexto usado'), '15%');
   assert.equal(p.chip('Perfiles'), 'Clau-Normal');
@@ -2107,8 +2107,8 @@ test('the composer steps through the reader’s earlier prompts here, newest fir
     { role: 'user', content: 'second' }, { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
   ] });
   await p.settle();
-  // The composer's row: attach, / and @, the chips and Send; no chevrons.
-  assert.deepEqual(p.screen.find((e) => e.className === 'ctrls').children.map((e) => e.className), ['round attach', 'round slash', 'round mention', 'cbar', 'round send']);
+  // The composer's row: the +, the chips and Send; no chevrons.
+  assert.deepEqual(p.screen.find((e) => e.className === 'ctrls').children.map((e) => e.className), ['round more', 'cbar', 'round send']);
   const typing = async (text) => { p.type(text); fire(p.field(), 'input', { target: p.field() }); await p.settle(); };
   const key = async (name, at) => { p.field().selectionStart = p.field().selectionEnd = at ?? p.field().value.length; fire(p.field(), 'keydown', { key: name }); await p.settle(); };
   const form = p.screen.find((e) => e.tag === 'form' && e.className === 'composer');
