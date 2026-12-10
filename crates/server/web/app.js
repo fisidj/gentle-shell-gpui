@@ -2055,7 +2055,9 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     c.reset = true;
     c.dirty.clear();
     c.surfaces = new Map();
-    c.todo = null;
+    // The plan the server carried from the messages it left out, if any; a
+    // `todo` call among the messages below takes its place.
+    c.todo = todoTasks({ name: 'todo', details: { gentleTodo: snap?.gentleTodo } });
     c.feedPhase = null;
     c.feedSaid++;
     c.phase = null;

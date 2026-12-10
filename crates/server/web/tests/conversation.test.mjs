@@ -1360,6 +1360,59 @@ test('in Spanish the earlier-messages and full-messages buttons read in Spanish'
   assert.equal(earlierButton(p).textContent, 'Mostrar mensajes completos');
 });
 
+// The plan a trimmed snapshot carries from the messages it left out, a
+// `todo` call's plan in the messages, what the task pill says (null while
+// hidden), and the tools the drawer lists.
+const CARRIED = { tasks: [{ title: 'Ship it', status: 'in_progress' }, { title: 'Test it', status: 'pending' }] };
+const planned = (title) => [
+  { role: 'assistant', content: [{ type: 'toolCall', id: 'p1', name: 'todo', arguments: { action: 'write' } }] },
+  { role: 'toolResult', toolCallId: 'p1', toolName: 'todo', content: [], isError: false, details: { gentleTodo: { tasks: [{ title, status: 'in_progress' }] } } },
+];
+const pillSays = (p) => {
+  const pill = p.screen.find((e) => e.className === 'todo-pill');
+  return pill.hidden ? null : pill.textContent;
+};
+async function toolsListed(p) {
+  await p.tap(p.screen.find((e) => e.tag === 'button' && e.attrs['aria-controls'] === 'drawer-right'));
+  const tools = p.screen.find((e) => e.attrs.id === 'drawer-right').find((e) => e.tag === 'nav').children.map((e) => e.textContent);
+  await p.key('Escape');
+  return tools;
+}
+
+test('the plan a trimmed snapshot carries shows in the task pill and the tools at load, and the whole conversation then shows its own', async () => {
+  const p = page({ model: MODELS.mythos, binding: INHERITED });
+  await p.settle();
+  p.snapshot({ state: { model: MODELS.opus }, messages: HISTORY, earlier: EARLIER(120, 30), gentleTodo: CARRIED });
+  await p.settle();
+  assert.equal(pillSays(p), '0/2Ship it');
+  assert.ok((await toolsListed(p)).includes('Plan'));
+  await p.tap(p.screen.find((e) => e.className === 'todo-pill'));
+  assert.match(p.screen.find((e) => e.attrs.id === 'drawer-right').textContent, /Ship it.*Test it/);
+  await p.key('Escape');
+  // Show earlier messages: the whole conversation, its plan in its messages.
+  await p.tap(earlierButton(p));
+  assert.deepEqual(p.reopens, ['api/session?machine=m&session=s&full=1']);
+  p.snapshot({ state: { model: MODELS.opus }, messages: [...HISTORY, ...planned('Ship it all'), ...HISTORY] });
+  await p.settle();
+  assert.equal(pillSays(p), '0/1Ship it all');
+  assert.deepEqual(p.seen().transcript.filter((row) => row.startsWith('you:')), ['you: Hello', 'you: Hello']);
+  assert.deepEqual(p.errors(), []);
+});
+
+test('a plan in the messages loaded goes before the one carried; with none carried and none loaded there is no pill and no Plan tool, as before', async () => {
+  const p = page({ model: MODELS.mythos, binding: INHERITED });
+  await p.settle();
+  p.snapshot({ state: { model: MODELS.opus }, messages: [...HISTORY, ...planned('Newer')], earlier: EARLIER(120, 30), gentleTodo: CARRIED });
+  await p.settle();
+  assert.equal(pillSays(p), '0/1Newer');
+  const q = page({ model: MODELS.mythos, binding: INHERITED });
+  await q.settle();
+  q.snapshot({ state: { model: MODELS.opus }, messages: HISTORY, earlier: EARLIER(120, 30) });
+  await q.settle();
+  assert.equal(pillSays(q), null);
+  assert.ok(!(await toolsListed(q)).includes('Plan'));
+});
+
 test('a prompt repeating the last message is shown once when the next trimmed snapshot starts later in the conversation', async () => {
   const p = page({ model: MODELS.mythos, binding: INHERITED });
   p.clock.now = 1_000_000;
