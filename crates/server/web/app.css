@@ -104,6 +104,18 @@ ul, ol { padding: 0; list-style: none }
 svg.i { width: 1rem; height: 1rem; flex: none; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round }
 svg.i.fill { fill: currentColor; stroke: none }
 code, pre, .mono { font-family: var(--mono) }
+/* With a mouse, every list's scrollbar in the theme's colours: thin, on no
+   track, without arrows (a Windows browser drew its own, light ones, in the
+   dark panels). Touch keeps its overlay scrollbars. */
+@media (hover: hover) and (pointer: fine) {
+  ::-webkit-scrollbar { width: 10px; height: 10px }
+  ::-webkit-scrollbar-thumb { background: var(--border-strong) padding-box; border: 2px solid transparent; border-radius: 999px }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent }
+  ::-webkit-scrollbar-button { display: none }
+  @supports not selector(::-webkit-scrollbar) {
+    * { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent }
+  }
+}
 .muted { color: var(--muted) }
 .eyebrow { font-size: var(--group-size); font-weight: 650; letter-spacing: .09em; text-transform: uppercase; color: var(--muted) }
 
@@ -190,7 +202,7 @@ h1:focus { outline: none }
 .btn.sec { background: var(--well); color: var(--fg) }
 .btn.sec:hover:not(:disabled) { background: var(--hover) }
 .btn:disabled { opacity: .55 }
-.btn.small { min-height: 40px; width: auto; font-size: var(--tab-size) }
+.btn.small { min-height: 44px; width: auto; font-size: var(--tab-size) }
 .err { color: var(--error); font-size: var(--tab-size); overflow-wrap: anywhere }
 .err:empty { display: none }
 .foot { flex: none; padding: var(--gap) var(--section) var(--gap); display: grid; gap: var(--gutter) }
@@ -311,7 +323,9 @@ button.shead:hover .eyebrow { color: var(--fg) }
    would scroll it to the caret and leave it so once the keyboard went. */
 .panel { position: relative; margin: 0 var(--gutter) var(--gutter); background: var(--panel); border: 1px solid var(--edge); border-radius: var(--panel-radius); overflow: hidden; overflow: clip }
 .tx { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: var(--inset) 10px; display: flex; flex-direction: column; gap: var(--inset); font-size: var(--body-size) }
-.has-todo .tx { padding-top: calc(44px + 2 * var(--gap)) }
+/* Under the task pill (44 px and a gap from the panel's top): the transcript
+   starts at its foot, so no row scrolls under it. */
+.has-todo .tx { margin-top: calc(44px + var(--gap)) }
 .tx > :first-child { margin-top: auto }
 /* The reader's message: a bubble at the right, as on the desktop. */
 .prompt { position: relative; align-self: flex-end; max-width: min(88%, 35rem); background: var(--raised); border-radius: var(--card-radius); padding: 10px var(--section); line-height: 1.45 }
@@ -432,7 +446,7 @@ button.think[aria-expanded=true] .tw { transform: rotate(90deg) }
 .ask textarea { min-height: 7rem; resize: vertical }
 .ask .outcome { font-size: var(--tab-size); color: var(--muted) }
 .ask .outcome:empty { display: none }
-.ask .dismiss { justify-self: start; min-height: 40px; padding: 0 var(--gap); color: var(--muted); font-size: var(--tab-size); border-radius: var(--row-radius) }
+.ask .dismiss { justify-self: start; min-height: 44px; padding: 0 var(--gap); color: var(--muted); font-size: var(--tab-size); border-radius: var(--row-radius) }
 .ask .dismiss:hover { background: var(--hover); color: var(--fg) }
 
 /* The status line, as the desktop's activity line: the turn's clock, a
@@ -455,20 +469,21 @@ button.think[aria-expanded=true] .tw { transform: rotate(90deg) }
 .work svg { flex: none; width: .9rem; height: .9rem }
 .workline { flex: none; display: flex; align-items: center; min-height: 44px; padding: 0 var(--gutter) 0 calc(var(--inset) - 6px) }
 .workline .work { flex: 0 1 auto; min-width: 0; overflow: hidden }
-.flower { display: inline-block; color: var(--petal); animation: breathe 1.8s ease-in-out infinite }
+.flower { display: inline-block; margin-inline-end: var(--gutter); color: var(--petal); animation: breathe 1.8s ease-in-out infinite }
 .thinking.waits .flower { color: var(--warning); animation: none }
 @keyframes breathe { 50% { opacity: .45 } }
 .queued { flex: none; padding: 0 var(--section) var(--gutter); display: grid; gap: 2px }
 .queued li { font-size: var(--tab-size); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 /* The composer as the desktop's card: the text on top, its controls in one
-   row under it. It stays in the shell's flow, so the keyboard lifts it. */
+   row under it (two where the chips need it, see .cbar). It stays in the
+   shell's flow, so the keyboard lifts it. */
 .composer { flex: none; margin: 0 var(--gutter) var(--gutter); padding: var(--inset) var(--inset) 2px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--card-radius); box-shadow: var(--island-shadow) }
 .composer:focus-within { border-color: color-mix(in srgb, var(--petal) 45%, transparent) }
 .composer:has(textarea:focus-visible) { outline: 2px solid var(--petal); outline-offset: -1px }
 .composer textarea { display: block; width: 100%; min-height: 1.5em; max-height: 9.5rem; margin: 0; padding: 2px; resize: none; border: 0; outline: 0; background: none; color: var(--fg); font-size: var(--title-size); line-height: 1.5; caret-color: var(--petal) }
 .composer textarea::placeholder { color: var(--muted) }
 .composer textarea:disabled { cursor: not-allowed }
-.ctrls { display: flex; align-items: center; gap: 0; margin: 2px calc(var(--gutter) * -1) 0 }
+.ctrls { display: flex; align-items: center; gap: 0; flex-wrap: wrap; margin: 2px calc(var(--gutter) * -1) 0 }
 .round { width: 44px; height: 44px; border-radius: 999px; display: grid; place-items: center; flex: none }
 /* A 34 px disc in a 44 px target. */
 .round.send { background: var(--petal); background-clip: padding-box; border: 5px solid transparent; color: var(--on-accent) }
@@ -530,7 +545,7 @@ ol.md-list { list-style: decimal }
 .surface figcaption { display: flex; align-items: center; gap: var(--gap); min-width: 0 }
 .surface figcaption .kind { flex: none; font-size: var(--group-size); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--petal) }
 .surface figcaption .title { min-width: 0; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.surface figcaption .expand { margin-left: auto; flex: none; width: 36px; height: 36px; border-radius: var(--row-radius); display: grid; place-items: center; color: var(--muted); font-size: 1.1rem }
+.surface figcaption .expand { margin-left: auto; flex: none; width: 44px; height: 44px; border-radius: var(--row-radius); display: grid; place-items: center; color: var(--muted); font-size: 1.1rem }
 .surface figcaption .expand:hover { background: var(--hover); color: var(--fg) }
 .surf-body { min-width: 0 }
 .graph-wrap { max-width: 100%; overflow: auto; overscroll-behavior: contain; max-height: 60dvh; border-radius: var(--row-radius); background: var(--well) }
@@ -590,8 +605,10 @@ svg.chart .donut-hole { fill: var(--surface) }
 .checklist { display: grid; gap: 2px }
 .checklist.sub { margin: 2px 0 0 1.7em }
 .ck-count { font-size: var(--meta-size); color: var(--muted); margin-bottom: 4px }
-.ck-row { display: flex; align-items: flex-start; gap: var(--gap); min-height: 32px; padding: 3px 0 }
-button.ck { width: 1.5em; height: 1.5em; margin: 0 }
+.ck-row { display: flex; align-items: flex-start; gap: var(--gap); min-height: 44px; padding: 3px 0 }
+button.ck { position: relative; width: 1.5em; height: 1.5em; margin: 0 }
+/* The box keeps its size; its target is 44 px round it. */
+button.ck::before { content: ''; position: absolute; inset: calc((1.5em - 44px) / 2) }
 .ck.done { background: var(--success); border-color: var(--success) }
 .ck.running { border-color: var(--warning); color: var(--warning) }
 .ck.failed { border-color: var(--error); color: var(--error) }
@@ -609,16 +626,16 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .kb-desc { font-size: var(--tab-size); color: var(--muted); overflow-wrap: anywhere }
 .kb-meta { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: var(--meta-size) }
 .kb-meta .who { color: var(--muted); margin-left: auto }
-.kb-move select, .gform select, .gform input, .gform textarea { width: 100%; min-height: 40px; padding: 6px var(--gap); border-radius: var(--row-radius); border: 1px solid var(--edge); background: var(--well); color: var(--fg); font: inherit; font-size: var(--title-size) }
+.kb-move select, .gform select, .gform input, .gform textarea { width: 100%; min-height: 44px; padding: 6px var(--gap); border-radius: var(--row-radius); border: 1px solid var(--edge); background: var(--well); color: var(--fg); font: inherit; font-size: var(--title-size) }
 .gform { display: grid; gap: var(--inset) }
 .gform .field { display: grid; gap: 4px }
 .gform .flabel { font-weight: 600; font-size: var(--tab-size) }
 .gform .help { font-size: var(--meta-size); color: var(--muted) }
-.gform .opt { display: flex; align-items: center; gap: var(--gap); min-height: 36px; padding: 0; background: none; width: auto; grid-template-columns: none }
+.gform .opt { display: flex; align-items: center; gap: var(--gap); min-height: 44px; padding: 0; background: none; width: auto; grid-template-columns: none }
 .gform .opt input { width: auto; min-height: 0 }
 .gform input[type=range] { padding: 0 }
 .review { display: grid; gap: var(--gap) }
-.rv-file summary { display: flex; gap: var(--gap); align-items: center; cursor: pointer; font-size: var(--tab-size); min-height: 32px }
+.rv-file summary { display: flex; gap: var(--gap); align-items: center; cursor: pointer; font-size: var(--tab-size); min-height: 44px }
 .rv-path { font-family: var(--mono); overflow-wrap: anywhere }
 .rv-status, .cst { flex: none; font-size: var(--group-size); font-weight: 700; text-transform: uppercase; color: var(--warning) }
 .rv-status.added, .cst.added, .cst.untracked { color: var(--success) }
@@ -679,21 +696,25 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .round.jump { position: absolute; right: var(--inset); bottom: var(--gap); background: var(--popover); border: 1px solid color-mix(in srgb, var(--border-strong) 80%, transparent); box-shadow: var(--island-shadow); color: var(--fg) }
 .round.jump:hover { background: color-mix(in srgb, var(--popover) 92%, var(--fg)) }
 .toast { position: absolute; left: 50%; bottom: calc(var(--gap) + 7px); transform: translateX(-50%); max-width: calc(100% - 2 * 44px - 4 * var(--inset)); padding: 6px var(--inset); border-radius: 999px; background: var(--popover); border: 1px solid var(--border); box-shadow: var(--island-shadow); font-size: var(--text-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none }
-.thumbs { display: flex; gap: var(--gap); overflow-x: auto; padding: 0 0 var(--gap) }
+.thumbs { display: flex; gap: var(--gap); overflow-x: auto; padding: 16px 16px var(--gap) 0 }
 .thumbs li { position: relative; flex: none }
 .thumbs img { width: 64px; height: 64px; object-fit: cover; border-radius: var(--row-radius); display: block; border: 1px solid var(--edge) }
 .thumbs .x { position: absolute; top: -6px; right: -6px; width: 24px; height: 24px; border-radius: 999px; background: var(--raised); display: grid; place-items: center; border: 1px solid var(--edge) }
 .thumbs .x svg { width: .7rem; height: .7rem }
+/* A 44 px target round the small mark; the list's padding leaves it room. */
+.thumbs .x::before { content: ''; position: absolute; inset: -10px }
 /* The session's chips between attach and Send: model, effort, context,
    output tokens, then profile, subagents, processes and changes. A short row
-   scrolls them sideways; attach and Send stay put. */
-.cbar { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; container-type: inline-size }
+   scrolls them sideways and ends where Send starts; one shorter than 10rem
+   (a 320-375 px phone, where the model's name kept a letter or two) goes to
+   the next line, beside Send, under attach, / and @. */
+.cbar { flex: 1; min-width: 10rem; display: flex; align-items: center; gap: 2px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; container-type: inline-size }
 /* The model, the effort and the context, in sight together: the group is
    the row's width at most, and on a short row the model's name yields
    (its chevron first); what follows scrolls. */
 .cprim { flex: none; max-width: 100%; display: flex; align-items: center; gap: 2px }
 .cbar::-webkit-scrollbar { display: none }
-.chip-btn { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 44px; max-width: 14rem; padding: 0 var(--gap); border-radius: var(--row-radius); color: var(--muted); font-size: var(--text-xs) }
+.chip-btn { flex: none; display: inline-flex; align-items: center; gap: 6px; min-width: 44px; min-height: 44px; max-width: 14rem; padding: 0 var(--gap); border-radius: var(--row-radius); color: var(--muted); font-size: var(--text-xs) }
 .chip-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .chip-btn:hover { background: var(--hover); color: var(--fg) }
 .chip-btn.warn { color: var(--warning) }
@@ -718,6 +739,13 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
    keep them). */
 @container (max-width: 25rem) {
   .cbar .usage { display: none }
+}
+/* Where a row holds them all on a tablet or a PC, and wherever a mouse
+   can't scroll it, every chip shows: they wrap to another line, attach, /,
+   @ and Send on the last one. A phone on its side keeps its one row. */
+@media (min-width: 48rem) and (min-height: 501px), (hover: hover) and (pointer: fine) {
+  .ctrls { align-items: flex-end }
+  .cbar { flex-wrap: wrap }
 }
 
 /* Sheets */
@@ -865,6 +893,18 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .models li { display: flex; justify-content: space-between; gap: var(--gap) }
 .models li span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 
+/* A PC-wide window (wider than any phone): the conversation's column grows
+   to 72rem, its text kept to a reading measure, and the drawers open beside
+   the column where there is room for them, else from the window's edge; an
+   open tool keeps the phone column's width. Other screens keep theirs. */
+@media (min-width: 64rem) {
+  .app:has(> .screen > .convhead) { --col: min(72rem, 100vw - 2 * var(--section)) }
+  .say, .tool-detail.thought { max-width: 46rem }
+  .drawer.left { left: max(calc(env(safe-area-inset-left) + var(--gutter) - var(--pad-l)), -20rem) }
+  .drawer.right { right: max(calc(env(safe-area-inset-right) + var(--gutter) - var(--pad-r)), -20rem) }
+  .drawer.wide { width: min(calc(100vw - 2 * var(--gutter)), calc(40rem - 2 * var(--gutter))) }
+}
+
 /* A phone on its side: little height, room to the sides. The column takes
    the width; the conversation's bars shrink to their 44 px targets so the
    transcript keeps the height: the task pill inline in the title bar, the
@@ -876,12 +916,13 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
   .app { --col: 100vw }
   .convhead { --head: 44px }
   .todo-pill { position: static; transform: none; flex: 0 1 auto; width: auto; min-width: 0; max-width: 40%; box-shadow: none }
-  .has-todo .tx { padding-top: var(--inset) }
+  .has-todo .tx { margin-top: 0 }
   html.keyboard .convhead { display: none }
   .composer { display: flex; flex-wrap: wrap; align-items: flex-end; column-gap: var(--gap); padding: 2px var(--gutter) 2px var(--inset) }
   .composer > .thumbs, .composer > .err { flex: 1 0 100% }
   .composer textarea { flex: 1 1 0; width: auto; min-width: 8rem; max-height: 4.5em; align-self: center }
   .ctrls { flex: 0 1 55%; min-width: 0; margin: 0 }
+  .cbar { min-width: 0 }
   .dhead { min-height: 44px }
   .drawer.left { overflow-y: auto; overscroll-behavior: contain }
   .drawer.left .dhead { position: sticky; top: 0; z-index: 1; background: var(--window) }

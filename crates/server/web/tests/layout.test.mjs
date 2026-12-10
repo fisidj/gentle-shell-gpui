@@ -1,0 +1,160 @@
+// The conversation's layout at each width, read from the stylesheet (the
+// fake DOM lays nothing out): the composer's chips, touch targets, themed
+// scrollbars, the phase line, the task pill and the PC column:
+// `node --test crates/server/web/tests/*.mjs`.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const css = readFileSync(new URL('../app.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+
+// The text between the braces of the block that `head` opens in `text`.
+function block(text, head) {
+  const at = text.indexOf(`${head} {`);
+  if (at < 0) return '';
+  let depth = 0;
+  for (let i = text.indexOf('{', at); i < text.length; i += 1) {
+    if (text[i] === '{') depth += 1;
+    if (text[i] === '}' && (depth -= 1) === 0) return text.slice(text.indexOf('{', at) + 1, i);
+  }
+  return '';
+}
+// The stylesheet's top level: every @-block taken out.
+function topLevel(text) {
+  let out = '';
+  let depth = 0;
+  let skip = false;
+  for (let i = 0; i < text.length; i += 1) {
+    if (depth === 0 && text[i] === '@') skip = true;
+    if (text[i] === '{') depth += 1;
+    if (!skip) out += text[i];
+    if (text[i] === '}' && (depth -= 1) === 0) skip = false;
+  }
+  return out;
+}
+// The declarations of the rule for exactly `selector` in `text` (one level).
+function rule(text, selector) {
+  const found = [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(([, sel]) => sel.split(',').map((s) => s.trim()).includes(selector));
+  return found ? found[2].replace(/\s+/g, ' ') : '';
+}
+const top = topLevel(css);
+const LANDSCAPE = '@media (orientation: landscape) and (min-width: 560px) and (max-height: 500px)';
+const WIDE_ROW = '@media (min-width: 48rem) and (min-height: 501px), (hover: hover) and (pointer: fine)';
+const MOUSE = '@media (hover: hover) and (pointer: fine)';
+const PC = '@media (min-width: 64rem)';
+const rem = (name) => Number(new RegExp(`${name}: ([\\d.]+)rem`).exec(css)[1]) * 16;
+
+test('on a phone the chips keep a row that ends at Send: too short for the model to read, they take a line of their own beside Send', () => {
+  const [gutter, inset] = [rem('--gutter'), rem('--inset')];
+  // The controls' row at a phone's width: the panel's and the composer's
+  // margins and borders, the composer's padding less the row's own outset;
+  // attach, /, @ and Send take 44 px each.
+  const row = (width) => width - 2 * gutter - 2 - 2 * gutter - 2 - 2 * inset + 2 * gutter;
+  assert.match(rule(top, '.ctrls'), /flex-wrap: wrap/);
+  assert.match(rule(top, '.round'), /width: 44px; height: 44px/);
+  // The chips' row is a clipping scroller between @ and Send, never narrower
+  // than 10rem: below that the model's name had a letter or two ("C…").
+  const cbar = rule(top, '.cbar');
+  assert.match(cbar, /flex: 1;/);
+  assert.match(cbar, /min-width: 10rem;/);
+  assert.match(cbar, /overflow-x: auto/);
+  const floor = 10 * 16;
+  for (const [width, wraps] of [[320, true], [375, true], [390, false], [430, false]]) {
+    const beside = row(width) - 4 * 44;
+    assert.equal(beside < floor, wraps, `${width} px: ${beside} px beside attach, / and @`);
+    // Wrapped, attach, / and @ keep the first line; the chips and Send the next.
+    const chips = wraps ? row(width) - 44 : beside;
+    assert.ok(chips >= floor, `${width} px: chips row ${chips} px`);
+    assert.ok(chips + 44 <= row(width), `${width} px: the chips row ends where Send starts`);
+  }
+  assert.equal(row(320) - 44, 236);
+  // Rotated, the composer stays one row (P17): the chips shrink as before.
+  assert.match(rule(block(css, LANDSCAPE), '.cbar'), /min-width: 0/);
+  assert.match(rule(block(css, LANDSCAPE), '.ctrls'), /flex: 0 1 55%; min-width: 0; margin: 0/);
+});
+
+test('on a tablet or a PC, or with a mouse, every chip shows: the chips wrap to another line instead of scrolling out of reach', () => {
+  const wide = block(css, WIDE_ROW);
+  assert.match(rule(wide, '.cbar'), /flex-wrap: wrap/);
+  // attach, /, @ and Send stay on the composer's last line.
+  assert.match(rule(wide, '.ctrls'), /align-items: flex-end/);
+  // A phone on its side (500 px high at most) keeps its one-row composer.
+  assert.match(LANDSCAPE, /max-height: 500px/);
+  assert.match(WIDE_ROW, /min-height: 501px/);
+  // On a phone the row still scrolls by touch, its scrollbar hidden.
+  assert.match(rule(top, '.cbar'), /scrollbar-width: none/);
+});
+
+test('every control is a 44 px target both ways, the composer’s chips and the small buttons too', () => {
+  for (const target of ['.btn.small', '.ask .dismiss', '.gform .opt', '.rv-file summary', '.ck-row', '.kb-move select']) {
+    assert.match(rule(top, target), /min-height: 44px/, target);
+  }
+  assert.doesNotMatch(css, /min-height: (3\d|40|4[0-3])px/);
+  // A chip as short as the effort's "high" is still 44 px wide.
+  assert.match(rule(top, '.chip-btn'), /min-height: 44px/);
+  assert.match(rule(top, '.chip-btn'), /min-width: 44px/);
+  assert.match(rule(top, '.surface figcaption .expand'), /width: 44px; height: 44px/);
+  // A small mark keeps its look and reaches 44 px with its hit area.
+  assert.match(rule(top, 'button.ck::before'), /inset: calc\(\(1\.5em - 44px\) \/ 2\)/);
+  assert.match(rule(top, '.thumbs .x::before'), /inset: -10px/);
+  assert.match(rule(top, '.thumbs .x'), /width: 24px; height: 24px/);
+  // The scroller the remove button sits in leaves its hit area room.
+  assert.match(rule(top, '.thumbs'), /padding: 16px 16px var\(--gap\) 0/);
+});
+
+test('with a mouse the scrollbars take the theme: thin, in its colours, with no arrows; touch keeps its overlay scrollbars', () => {
+  const mouse = block(css, MOUSE);
+  assert.match(rule(mouse, '::-webkit-scrollbar'), /width: 10px; height: 10px/);
+  assert.match(rule(mouse, '::-webkit-scrollbar-thumb'), /background: var\(--border-strong\)/);
+  assert.match(rule(mouse, '::-webkit-scrollbar-track'), /background: transparent/);
+  assert.match(rule(mouse, '::-webkit-scrollbar-button'), /display: none/);
+  // Where the WebKit parts are not drawn, the standard properties.
+  const standard = block(mouse, '@supports not selector(::-webkit-scrollbar)');
+  assert.match(rule(standard, '*'), /scrollbar-width: thin; scrollbar-color: var\(--border-strong\) transparent/);
+  // Nothing outside a mouse's block styles a scrollbar but the chips' row's.
+  const outside = css.replace(`${MOUSE} {${mouse}}`, '');
+  assert.doesNotMatch(outside, /scrollbar-color|(^|[\s}])::-webkit-scrollbar/);
+});
+
+test('the phase’s icon and its label have a gap between them', () => {
+  assert.match(rule(top, '.flower'), /margin-inline-end: var\(--gutter\)/);
+});
+
+test('the task pill never covers the transcript: the transcript’s box starts under it', () => {
+  // The pill: in the title bar's last pixel row plus a gap, 44 px high.
+  const pill = rule(top, '.todo-pill');
+  assert.match(pill, /position: absolute;/);
+  assert.match(pill, /top: calc\(var\(--head\) \+ 1px \+ var\(--gap\)\);/);
+  assert.match(pill, /min-height: 44px;/);
+  // The panel starts at the bar's foot, its 1 px edge inside.
+  assert.match(rule(top, '.panel'), /margin: 0 var\(--gutter\) var\(--gutter\);/);
+  assert.match(rule(top, '.panel'), /border: 1px solid/);
+  // So the transcript, the panel's first child, starts at the pill's foot:
+  // head + 1 + 44 + gap, and no row can scroll under the pill.
+  const shift = rule(top, '.has-todo .tx');
+  assert.match(shift, /margin-top: calc\(44px \+ var\(--gap\)\)/);
+  assert.doesNotMatch(shift, /padding/);
+  // Rotated, the pill sits in the bar and the transcript takes the room back.
+  const land = block(css, LANDSCAPE);
+  assert.match(rule(land, '.todo-pill'), /position: static/);
+  assert.match(rule(land, '.has-todo .tx'), /margin-top: 0/);
+});
+
+test('on a PC-wide window the conversation’s column grows, its text keeps a reading measure, and the drawers open beside the column', () => {
+  const pc = block(css, PC);
+  assert.match(rule(pc, '.app:has(> .screen > .convhead)'), /--col: min\(72rem, 100vw - 2 \* var\(--section\)\)/);
+  assert.match(rule(pc, '.say'), /max-width: 46rem/);
+  assert.match(rule(pc, '.tool-detail.thought'), /max-width: 46rem/);
+  // Beside the column's edge where there is room, else from the window's edge.
+  assert.match(rule(pc, '.drawer.left'), /left: max\(calc\(env\(safe-area-inset-left\) \+ var\(--gutter\) - var\(--pad-l\)\), -20rem\)/);
+  assert.match(rule(pc, '.drawer.right'), /right: max\(calc\(env\(safe-area-inset-right\) \+ var\(--gutter\) - var\(--pad-r\)\), -20rem\)/);
+  assert.match(rule(top, '.drawer'), /width: min\(20rem,/);
+  // An open tool keeps the phone column's width.
+  assert.match(rule(pc, '.drawer.wide'), /width: min\(calc\(100vw - 2 \* var\(--gutter\)\), calc\(40rem - 2 \* var\(--gutter\)\)\)/);
+  // Phone widths keep their column: --col is set only on the shell, rotated
+  // phones and PC-wide windows, and 64rem is wider than any phone.
+  assert.match(rule(top, '.app'), /--col: 40rem;/);
+  const sets = [...css.matchAll(/--col:/g)].length;
+  assert.equal(sets, 3);
+  assert.match(rule(block(css, LANDSCAPE), '.app'), /--col: 100vw/);
+});
