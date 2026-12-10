@@ -4003,6 +4003,39 @@ mod tests {
         assert_eq!(saved::read(&path).unwrap(), saved[..1]);
     }
 
+    /// A bot's saved session that can't come back (its conversation file is
+    /// unknown) stays saved, with why, beside the ordinary sessions listed
+    /// without starting: their saves never drop it.
+    #[test]
+    fn a_bot_session_that_cannot_come_back_stays_saved_beside_restored_ones() {
+        let files = Files::new("lazy-bot");
+        let project = files.project();
+        let bot = Saved {
+            bot_id: Some("1234567890abcdef".into()),
+            ..saved_session("b1", "Notes", &project, None)
+        };
+        let ordinary = saved_session("a1", "project", &project, None);
+        let state = files.0.join("state");
+        let server = restored_server(&state, no_agent, &[bot.clone(), ordinary.clone()]);
+        let (number, client) = connect(&server);
+        let cwd = project.display().to_string();
+        assert_eq!(
+            listed(&server, number, &client),
+            json!([{"id": "a1", "title": "project", "cwd": cwd, "state": "idle", "restored": true}])
+        );
+        assert_eq!(
+            server.state.lock().unwrap().parked_bots,
+            [(
+                bot.clone(),
+                Some("could not restore the bot session; its saved conversation was retained")
+            )]
+        );
+        let path = state.join("sessions.json");
+        assert_eq!(saved::read(&path).unwrap(), [ordinary, bot.clone()]);
+        assert!(server.handle(number, &json!({"type": "close", "session": "a1"})));
+        assert_eq!(saved::read(&path).unwrap(), [bot]);
+    }
+
     #[test]
     fn a_never_started_session_closes_at_once_or_when_its_undo_ends() {
         let files = Files::new("lazy-close");
