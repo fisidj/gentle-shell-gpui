@@ -441,7 +441,7 @@ h1:focus { outline: none }
 .say { line-height: 1.55; padding: 0 var(--inset) }
 .say > div { display: grid; gap: var(--gap); min-width: 0 }
 .say p { white-space: pre-wrap; overflow-wrap: anywhere }
-.say code { background: var(--popover); color: var(--teal); border-radius: 4px; padding: 0 4px; font-size: .875em; overflow-wrap: anywhere }
+.say code, .md code { background: var(--popover); color: var(--teal); border-radius: 4px; padding: 0 4px; font-size: .875em; overflow-wrap: anywhere }
 .say pre { margin: 0; padding: var(--gap); border-radius: var(--small-radius); background: var(--well); font: var(--meta-size)/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere }
 .say .fail { color: var(--error); font-size: var(--tab-size) }
 /* A message's actions (Copy, Edit and resend): a quiet button beside the
@@ -488,8 +488,10 @@ h1:focus { outline: none }
    the screen at most, that hands a drag on to the list it sits in once it
    reaches its end (no `contain`: the transcript or the drawer scrolls on). */
 .tool-detail { display: grid; gap: var(--gutter); margin: var(--gutter) 0 0 var(--inset); max-height: 50dvh; overflow-y: auto; border-radius: var(--small-radius) }
-/* A file read in the Files panel: the panel's own scroll, not a second one. */
-.tbody > .tool-detail { max-height: none; overflow: visible }
+/* A file read in the Files panel: the panel's own scroll, not a second one,
+   and no wider than the panel (a wide table or a long code line scrolls in
+   its own box). */
+.tbody > .tool-detail { max-height: none; overflow: visible; min-width: 0 }
 .tool-detail pre { margin: 0; padding: var(--gap); border-radius: var(--small-radius); background: var(--well); font: var(--meta-size)/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere }
 .tool-detail pre.in { color: var(--muted) }
 .diff { margin: 4px 0 0; padding: 4px 0; border-radius: var(--small-radius); background: var(--well); font: var(--meta-size)/1.6 var(--mono) }
@@ -581,11 +583,11 @@ button.think[aria-expanded=true] .tw { transform: rotate(90deg) }
 
 /* Markdown as the desktop shows it */
 .md { display: grid; gap: var(--gap); min-width: 0 }
-.md .md-h { font-weight: 700; line-height: 1.3; margin-top: var(--gutter) }
+.md .md-h { font-weight: 700; line-height: 1.3; margin-top: var(--gutter); overflow-wrap: anywhere }
 .md h3.md-h { font-size: 1.08rem }
 .md h4.md-h { font-size: 1rem }
 .md h5.md-h, .md h6.md-h { font-size: var(--body-size); color: var(--muted) }
-.md p { white-space: normal }
+.md p { white-space: normal; overflow-wrap: anywhere }
 .md hr { border: 0; border-top: 1px solid var(--edge); margin: var(--gutter) 0; width: 100% }
 .md a, .surface a { color: var(--petal); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere }
 /* A link: a box with its text cut to the line (its whole address in its

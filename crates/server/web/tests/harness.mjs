@@ -10,6 +10,10 @@ const js = readFileSync(new URL('../app.js', import.meta.url), 'utf8')
   .replace(/^import .*$/gm, '')
   .replace(/^export /gm, '')
   .replace(/^if \(globalThis\.document\) boot\(\);\s*$/m, '');
+// rich.js's own markdown, run on the fake page when a test asks for it.
+const richJs = readFileSync(new URL('../rich.js', import.meta.url), 'utf8')
+  .replace(/^import .*$/gm, '')
+  .replace(/^export /gm, '');
 
 // Just enough of a DOM for the conversation screen: a tree, text, attributes,
 // classes, taps, focus, hiding, removal, and whether a node is still on the
@@ -34,6 +38,7 @@ export class FakeElement {
     };
   }
   get tagName() { return this.tag.toUpperCase(); }
+  get childNodes() { return this.children; }
   get lastElementChild() { return this.children.findLast((c) => c instanceof FakeElement) || null; }
   get isConnected() { let n = this; while (n.parent) n = n.parent; return n.tag === 'html'; }
   append(...nodes) { for (const c of nodes) { const n = typeof c === 'string' ? new FakeText(c) : c; n.parent?._rm(n); n.parent = this; this.children.push(n); } }
@@ -134,7 +139,9 @@ export class ServerRefusal {
 // never answers (502), a string Pi's refusal (`success: false`); while not
 // set the answer has no list. The page carries the bots' texts the host
 // writes into it (index.html's `bot-text`) when `host.botText` is set: the
-// catalogs by language, or the element's text as is when a string.
+// catalogs by language, or the element's text as is when a string. Markdown
+// is drawn by rich.js's own `markdown` while `host.rich` is set (a mermaid
+// fence as plain code), else by a stand-in that shows the text as it came.
 export function page(host) {
   i18n.setLanguage(host.language ?? 'en');
   const root = new FakeElement('html');
@@ -199,7 +206,7 @@ export function page(host) {
     history.at = host.history.at;
     location.hash = history.entries[history.at].url;
   }
-  const append = (el, children) => { for (const c of [children].flat(Infinity)) if (c != null && c !== false) el.append(c instanceof FakeElement ? c : String(c)); };
+  const append = (el, children) => { for (const c of [children].flat(Infinity)) if (c != null && c !== false) el.append(c instanceof FakeElement || c instanceof FakeText ? c : String(c)); };
   const h = (tag, attrs, ...children) => {
     const el = new FakeElement(tag);
     el.doc = document;
@@ -244,7 +251,12 @@ export function page(host) {
   };
   context.globalThis = context;
   context.window = context;
-  vm.runInContext(`${js}\n;globalThis.__t = { conversation, state, openEvents, setStream: (f) => { stream = f; }, setView: (v) => { view = v; } };`, vm.createContext(context));
+  vm.createContext(context);
+  if (host.rich) {
+    Object.assign(context, { mermaidDiagram: () => null, diagramView: () => null });
+    context.markdown = vm.runInContext(`(() => {\n${richJs}\nreturn markdown;\n})()`, context);
+  }
+  vm.runInContext(`${js}\n;globalThis.__t = { conversation, state, openEvents, setStream: (f) => { stream = f; }, setView: (v) => { view = v; } };`, context);
   const t = context.__t;
   // A picked image, as the page reads it (named by its file).
   context.readImage = async (file) => ({ type: 'image', mimeType: 'image/png', data: file.name, url: `data:image/png;base64,${file.name}` });

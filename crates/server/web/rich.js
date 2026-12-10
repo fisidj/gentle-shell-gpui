@@ -2,7 +2,8 @@
 // lists), tables, quotes, rules, fenced code (a mermaid flowchart drawn as a
 // diagram), and inline code, bold, italics, strikethrough and links. It builds
 // nodes, never HTML, so agent text can't become markup; links open only
-// http(s) and mailto, each a box with a copy button.
+// http(s) and mailto, each a box with a copy button, and an image is never
+// fetched: its alt text shows instead (a link box for one on the web).
 
 import { h, icon } from './dom.js';
 import { mermaidDiagram, diagramView } from './surfaces.js';
@@ -49,9 +50,13 @@ function startsBlock(lines, i) {
   return FENCE.test(line) || HEADING.test(line) || RULE.test(line) || QUOTE.test(line) || ITEM.test(line) || isTableStart(lines, i);
 }
 
-// The markdown `text` as block nodes.
-export function markdown(text) {
-  return blocks(String(text ?? '').replace(/\r\n?/g, '\n').split('\n'));
+// The markdown `text` as block nodes; with `frontMatter` (a file's text),
+// a leading `---` YAML block as code.
+export function markdown(text, { frontMatter = false } = {}) {
+  const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
+  const end = frontMatter && /^\uFEFF?---\s*$/.test(lines[0]) ? lines.findIndex((line, i) => i && /^(---|\.\.\.)\s*$/.test(line)) : -1;
+  if (end < 0) return blocks(lines);
+  return [codeBlock(lines.slice(1, end).join('\n'), 'yaml'), ...blocks(lines.slice(end + 1))];
 }
 
 function blocks(lines) {
@@ -252,17 +257,27 @@ export function safeUrl(url) {
   return SAFE_URL.test(trimmed) ? trimmed : null;
 }
 
+// An image: its alt text and its address.
+const IMAGE = /!\[([^\]\n]*)\]\(([^)\s]+)(?:\s+"[^"\n]*")?\)/;
+
 const INLINE = new RegExp([
   /`([^`\n]+)`/.source, // 1 code
-  /!?\[([^\]\n]+)\]\(([^)\s]+)(?:\s+"[^"\n]*")?\)/.source, // 2 text, 3 url
-  /<(https?:\/\/[^>\s]+)>/.source, // 4 autolink
-  BARE_URL.source, // 5 bare url
-  /\*\*(?=\S)([^\n]*?\S)\*\*/.source, // 6 bold
-  /__(?=\S)([^\n]*?\S)__/.source, // 7 bold
-  /~~(?=\S)([^\n]*?\S)~~/.source, // 8 strike
-  /\*(?=[^\s*])([^*\n]*?[^\s*])\*/.source, // 9 italic
-  /(?<![\w])_(?=[^\s_])([^_\n]*?[^\s_])_(?![\w])/.source, // 10 italic
+  IMAGE.source, // 2 alt, 3 url
+  /\[((?:!\[[^\]\n]*\]\([^)\s]+(?:\s+"[^"\n]*")?\)|[^\]\n])+)\]\(([^)\s]+)(?:\s+"[^"\n]*")?\)/.source, // 4 text (an image in it too, as a badge is), 5 url
+  /<(https?:\/\/[^>\s]+)>/.source, // 6 autolink
+  BARE_URL.source, // 7 bare url
+  /\*\*(?=\S)([^\n]*?\S)\*\*/.source, // 8 bold
+  /__(?=\S)([^\n]*?\S)__/.source, // 9 bold
+  /~~(?=\S)([^\n]*?\S)~~/.source, // 10 strike
+  /\*(?=[^\s*])([^*\n]*?[^\s*])\*/.source, // 11 italic
+  /(?<![\w])_(?=[^\s_])([^_\n]*?[^\s_])_(?![\w])/.source, // 12 italic
 ].join('|'), 'g');
+
+// What an image at `url` shows in its place, as it is never fetched: its
+// `alt` text, else a placeholder naming its file.
+function imageText(alt, url) {
+  return alt.trim() || t('rich.image', { name: url.split(/[?#]/)[0].split('/').pop() || url });
+}
 
 // Inline markdown of one line, as nodes and strings.
 export function inline(text) {
@@ -274,12 +289,13 @@ export function inline(text) {
   while ((m = re.exec(src))) {
     if (m.index > last) out.push(src.slice(last, m.index));
     if (m[1] != null) out.push(CODE_URL.test(m[1]) ? link(m[1], h('code', {}, m[1])) : h('code', {}, m[1]));
-    else if (m[2] != null) out.push(link(m[3], inline(m[2])));
-    else if (m[4] != null) out.push(link(m[4], m[4]));
-    else if (m[5] != null) out.push(link(m[5], m[5]));
-    else if (m[6] != null || m[7] != null) out.push(h('strong', {}, inline(m[6] ?? m[7])));
-    else if (m[8] != null) out.push(h('del', {}, inline(m[8])));
-    else out.push(h('em', {}, inline(m[9] ?? m[10])));
+    else if (m[2] != null) out.push(link(m[3], inline(imageText(m[2], m[3]))));
+    else if (m[4] != null) out.push(link(m[5], inline(m[4].replace(new RegExp(IMAGE.source, 'g'), (_, alt, url) => imageText(alt, url)))));
+    else if (m[6] != null) out.push(link(m[6], m[6]));
+    else if (m[7] != null) out.push(link(m[7], m[7]));
+    else if (m[8] != null || m[9] != null) out.push(h('strong', {}, inline(m[8] ?? m[9])));
+    else if (m[10] != null) out.push(h('del', {}, inline(m[10])));
+    else out.push(h('em', {}, inline(m[11] ?? m[12])));
     last = re.lastIndex;
   }
   if (last < src.length) out.push(src.slice(last));
