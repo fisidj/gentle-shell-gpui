@@ -88,3 +88,21 @@ test('a Desktop answer that is ok gives its data', async () => {
   answer(200, line({ ok: true, data: { mode: 'yolo', default_mode: 'normal' } }));
   assert.deepEqual(await desktop('m', 's', 'get_permission_mode'), { mode: 'yolo', default_mode: 'normal' });
 });
+
+test('a refusal an owning server sends as text with HTTP 200 is marked refused, with its status; an HTTP error is not', async () => {
+  const caught = async (call) => {
+    try {
+      await call();
+    } catch (error) {
+      return { message: error.message, status: error.status, refused: error.refused };
+    }
+    assert.fail('the call did not throw');
+  };
+  const work = { machine: 'm', botId: '0000000000000001', submissionId: 'w1', text: 'Review notes.' };
+  answer(200, { error: 'could not save private bot assignment' });
+  assert.deepEqual(await caught(() => request('api/bot-assignments', work)), { message: 'could not save private bot assignment', status: 200, refused: true });
+  answer(501, { error: 'private bots are not available on this connection' });
+  assert.deepEqual(await caught(() => request('api/bot-assignments', work)), { message: 'private bots are not available on this connection', status: 501, refused: false });
+  answer(500, undefined);
+  assert.deepEqual(await caught(() => request('api/bots?machine=m')), { message: 'the host answered 500 Internal Server Error', status: 500, refused: false });
+});

@@ -1692,14 +1692,15 @@ const overviewRows = (root) => byTag(root, 'A').filter((a) => a.className.split(
   ofClass(a, 'ct')[0].textContent, ofClass(a, 'ca')[0].textContent, ofClass(a, 'chip')[0].textContent,
 ]]);
 
-// P20 2b
-test.skip('a Bots tab right after Inbox lists every connected machine’s bots as Inbox cards with their latest state, only reading', async (t) => {
+// P20 2b (adapted: Bots is an icon button of our Inbox bar)
+test('a Bots button right after Inbox lists every connected machine’s bots as Inbox cards with their latest state, only reading', async (t) => {
   fakeDom();
   t.after(() => { delete globalThis.document; delete globalThis.Node; });
   const tabs = app.sectionLinks(botCatalog);
   assert.deepEqual(tabs.map((a) => a.getAttribute('href')), ['#/all-bots', '#/machines', '#/stats', '#/settings']);
-  assert.equal(tabs[0].textContent, 'Bots', 'a text tab, not an icon');
-  assert.equal(tabs[0].className, 'tab');
+  assert.equal(tabs[0].getAttribute('aria-label'), 'Bots', 'an icon button named Bots, as the bar’s others are');
+  assert.equal(tabs[0].className, 'iconbtn');
+  assert.deepEqual(app.sectionLinks(null).map((a) => a.getAttribute('href')), ['#/machines', '#/stats', '#/settings'], 'none without the bots’ texts');
 
   const { root, view, calls } = openOverview(t, async (path) => {
     const url = new URL(path, 'https://phone.invalid/');
@@ -1748,7 +1749,7 @@ test.skip('a Bots tab row opens that bot’s screen', async (t) => {
 });
 
 // P20 2b
-test.skip('the Bots tab skips machines without private bots or out of reach, and says so when none has bots', async (t) => {
+test('the Bots tab skips machines without private bots or out of reach, and says so when none has bots', async (t) => {
   const { root, view, calls } = openOverview(t, async (path) => {
     const url = new URL(path, 'https://phone.invalid/');
     const machine = url.searchParams.get('machine');
@@ -1765,7 +1766,7 @@ test.skip('the Bots tab skips machines without private bots or out of reach, and
 });
 
 // P20 2b
-test.skip('leaving the Bots tab ignores late replies and asks nothing more', async (t) => {
+test('leaving the Bots tab ignores late replies and asks nothing more', async (t) => {
   let late;
   const { root, view, calls } = openOverview(t, (path) => {
     assert.match(path, /^api\/bots\?/);
@@ -1779,6 +1780,63 @@ test.skip('leaving the Bots tab ignores late replies and asks nothing more', asy
   assert.equal(calls.length, 1, 'no history is read after leaving');
   assert.doesNotMatch(root.textContent, /Notes/);
   assert.match(root.textContent, /Loading bots…/);
+});
+
+// The bots' texts as the host writes them into the page (web.rs `localized_index`).
+const inPage = (key) => key.startsWith('phone.bots.') || key.startsWith('phone.ui.') || key.startsWith('bots.status.')
+  || ['bots.title', 'bots.reload', 'bots.unavailable', 'bots.loading', 'bots.list_failed', 'bots.empty'].includes(key);
+const pageCatalogs = Object.fromEntries(['en', 'es'].map((lang) => [lang, Object.fromEntries(
+  Object.entries(JSON.parse(readFileSync(new URL(`../../../core/locales/${lang}.json`, import.meta.url), 'utf8'))).filter(([key]) => inPage(key)))]));
+// Open `hash` on page `p`; the screen's title.
+const go = async (p, hash) => {
+  p.location.hash = hash;
+  p.context.route();
+  await p.settle();
+  return p.screen.find((e) => e.tag === 'h1').textContent;
+};
+
+test('Bots comes right after Inbox in the Inbox’s bar and the drawer’s sections, and opens from #/all-bots, #/bots and a bot’s address, only in a page with the bots’ texts', async () => {
+  const p = fakePage({ botText: pageCatalogs });
+  await p.settle();
+  assert.deepEqual(p.screen.find((e) => e.className === 'dfoot').children.map((a) => [a.attrs.href, a.textContent]),
+    [['#/', 'Inbox'], ['#/all-bots', 'Bots'], ['#/machines', 'New session'], ['#/stats', 'Stats'], ['#/settings', 'Settings']]);
+  assert.equal(await go(p, '#/'), 'Inbox');
+  assert.deepEqual(p.screen.find((e) => e.tag === 'nav').children.map((a) => [a.attrs.href, a.attrs['aria-label']]),
+    [['#/', 'Inbox'], ['#/all-bots', 'Bots'], ['#/machines', 'Machines and new session'], ['#/stats', 'Stats and usage'], ['#/settings', 'Settings']]);
+  assert.equal(await go(p, '#/all-bots'), 'Bots');
+  assert.equal(await go(p, '#/bots'), 'Bots');
+  // An older page the app kept has no texts for them: no Bots, and their
+  // addresses lead to the Inbox.
+  for (const botText of [undefined, '<!--BOT_TEXT-->']) {
+    const old = fakePage({ botText });
+    await old.settle();
+    assert.deepEqual(old.screen.find((e) => e.className === 'dfoot').children.map((a) => a.attrs.href), ['#/', '#/machines', '#/stats', '#/settings']);
+    assert.equal(await go(old, '#/all-bots'), 'Inbox');
+    assert.deepEqual(old.screen.find((e) => e.tag === 'nav').children.map((a) => a.attrs.href), ['#/', '#/machines', '#/stats', '#/settings']);
+  }
+});
+
+test('the bot screens speak the language the client shows (the Settings choice) and follow a change of it; the machines stream reaches them', async () => {
+  try {
+    const p = fakePage({ botText: pageCatalogs, language: 'es' });
+    await p.settle();
+    // The fake host has no private bots (it knows no api/bots: 404).
+    assert.equal(await go(p, '#/all-bots'), 'Bots');
+    assert.match(p.screen.textContent, /Aún no hay bots privados/);
+    assert.equal(p.screen.find((e) => e.className === 'back').attrs['aria-label'], 'Volver a la bandeja');
+    // English chosen in Settings: the screens are drawn again in it.
+    setLanguage('en');
+    assert.equal(await go(p, '#/all-bots'), 'Bots');
+    assert.match(p.screen.textContent, /No private bots yet/);
+    // A machine the stream lists later is read once it is connected.
+    p.context.openEvents();
+    p.machinesEvent([...p.state.machines, { id: 'm2', name: 'lab', os: 'linux', status: 'connected', sessions: [] }]);
+    await p.settle();
+    assert.ok(p.gets.includes('api/bots?machine=m2'), 'the list reached the screen');
+    assert.doesNotMatch(p.screen.textContent, /Loading bots/);
+  } finally {
+    setLanguage('en');
+  }
 });
 
 const dailyPath = 'api/bot-daily';

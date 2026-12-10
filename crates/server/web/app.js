@@ -207,7 +207,7 @@ function openEvents() {
         state.linked = true;
         state.tried = true;
         showBanner();
-        view?.machines?.();
+        view?.machines?.(list);
       },
       // The desktop theme changed on the host computer.
       theme(answer) {
@@ -303,7 +303,10 @@ async function request(url, body) {
     if (refusal) throw Object.assign(new Error(refusal.message || refusal.code || answered()), { code: refusal.code });
     // `reason`: why, for the code (`api/favourites`), when the host says it.
     const reason = typeof data?.reason === 'string' ? data.reason : undefined;
-    throw Object.assign(new Error(data?.error || data?.message || answered()), { status: response.status, reason });
+    // `refused`: the request reached the machine, whose server said no, as
+    // text with HTTP 200 (the bots' routes pass it on so).
+    const refused = response.ok && typeof data?.error === 'string';
+    throw Object.assign(new Error(data?.error || data?.message || answered()), { status: response.status, reason, refused });
   }
   return data;
 }
@@ -434,11 +437,15 @@ function route() {
   view?.leave?.();
   view = null;
   const parts = routeParts(location.hash);
+  // The bots' screens, in a page that has their texts.
+  const bots = (parts[0] === 'all-bots' || parts[0] === 'bots') && botTexts();
   if (parts[0] === 's' && parts.length === 3) view = conversation(parts[1], parts[2]);
   else if (parts[0] === 'machines') view = machinesScreen();
+  else if (bots) view = botsOverview(screen, bots);
   else if (parts[0] === 'settings') view = settingsScreen();
   else if (parts[0] === 'stats') view = statsScreen();
   else view = inbox();
+  if (bots) view.machines(state.machines);
   showBanner();
   // A screen that put the focus somewhere of its own (the composer on a
   // computer) keeps it.
@@ -515,11 +522,7 @@ function inbox() {
   screen.replaceChildren(
     h('header', { class: 'topbar' },
       h('h1', { tabindex: '-1' }, t('nav.inbox')),
-      h('nav', { 'aria-label': t('nav.sections') },
-        inboxLink,
-        h('a', { class: 'iconbtn', href: '#/machines', 'aria-label': t('nav.machines') }, icon('server')),
-        h('a', { class: 'iconbtn', href: '#/stats', 'aria-label': t('nav.stats') }, icon('chart')),
-        h('a', { class: 'iconbtn', href: '#/settings', 'aria-label': t('screen.settings') }, icon('gear')))),
+      h('nav', { 'aria-label': t('nav.sections') }, inboxLink, sectionLinks(botTexts()))),
     h('main', { 'aria-label': t('inbox.by_state') }, notices, list),
   );
 
@@ -580,6 +583,17 @@ function inbox() {
   draw();
   const stopTick = every(30000, draw);
   return { machines: draw, leave: stopTick };
+}
+
+// The sections after Inbox in the Inbox's bar; Bots only in a page with the
+// bots' texts (`botTexts`).
+export function sectionLinks(texts) {
+  return [
+    texts ? h('a', { class: 'iconbtn', href: '#/all-bots', 'aria-label': botText(texts, 'bots.title') }, icon('bot')) : null,
+    h('a', { class: 'iconbtn', href: '#/machines', 'aria-label': t('nav.machines') }, icon('server')),
+    h('a', { class: 'iconbtn', href: '#/stats', 'aria-label': t('nav.stats') }, icon('chart')),
+    h('a', { class: 'iconbtn', href: '#/settings', 'aria-label': t('screen.settings') }, icon('gear')),
+  ].filter(Boolean);
 }
 
 function card({ machine, session }) {
@@ -2591,12 +2605,15 @@ function conversation(machineId, sessionId) {
   const scrim = h('div', { class: 'scrim', hidden: true, 'aria-hidden': 'true', onclick: () => drawers.close() });
   const leftHeading = h('h2', { tabindex: '-1' }, t('drawer.workspaces'));
   const leftBody = h('div', { class: 'dbody' });
+  const bots = botTexts();
   const leftDrawer = h('section', { class: 'drawer left', id: 'drawer-left', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('drawer.workspaces'), inert: true },
     h('header', { class: 'dhead' }, leftHeading, closeDrawer()),
     leftBody,
-    // The Inbox's sections; the Machines screen starts a new session.
-    h('nav', { class: 'dfoot', 'aria-label': t('nav.sections') }, [['#/', 'inbox', t('nav.inbox')], ['#/machines', 'plus', t('nav.new_session')], ['#/stats', 'chart', t('screen.stats')], ['#/settings', 'gear', t('screen.settings')]]
-      .map(([href, name, text]) => h('a', { class: 'fbtn', href, onclick: (e) => { e.preventDefault(); navigate(href); } }, icon(name), text))));
+    // The Inbox's sections, Bots in a page with their texts; the Machines
+    // screen starts a new session.
+    h('nav', { class: 'dfoot', 'aria-label': t('nav.sections') }, [['#/', 'inbox', t('nav.inbox')], bots ? ['#/all-bots', 'bot', botText(bots, 'bots.title')] : null,
+      ['#/machines', 'plus', t('nav.new_session')], ['#/stats', 'chart', t('screen.stats')], ['#/settings', 'gear', t('screen.settings')]]
+      .filter(Boolean).map(([href, name, text]) => h('a', { class: 'fbtn', href, onclick: (e) => { e.preventDefault(); navigate(href); } }, icon(name), text))));
   const rightDrawer = h('section', { class: 'drawer right', id: 'drawer-right', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('drawer.tools'), inert: true });
   screen.replaceChildren(head, panel, scrim, leftDrawer, rightDrawer);
   tx.append(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('conv.loading')));
@@ -4892,6 +4909,163 @@ function machinesScreen() {
     leave() {
       left = true;
       pick.seq++;
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 5 · Private bots: each machine's bots, and one bot's assignments as Inbox cards
+
+// The bots' texts: the catalog the host writes into the page (index.html's
+// `bot-text`; web.rs `localized_index`: crates/core/locales' `phone.bots.*`,
+// `bots.*` and `bots.status.*`, by language), in the language the rest of the
+// client shows (`language()`, the Settings choice), English where the
+// catalog lacks it. Null in a page without them: an installed app may still
+// run an older page, which has no Bots.
+let botCatalogs; // read from the page once
+function botTexts() {
+  if (botCatalogs === undefined) {
+    try {
+      botCatalogs = JSON.parse(globalThis.document?.getElementById('bot-text')?.textContent ?? 'null');
+    } catch {
+      botCatalogs = null;
+    }
+  }
+  if (!botCatalogs?.en) return null;
+  return { ...botCatalogs.en, ...botCatalogs[language()] };
+}
+
+// The text of `texts` (`botTexts`) under `key`; one the catalog lacks (a page
+// older than the script) is none.
+const botText = (texts, key) => texts?.[key];
+
+const queuedFor = (item, bot) => item?.botId === bot && item.state === 'queued' &&
+  typeof item.id === 'string' && typeof item.submissionId === 'string' && typeof item.text === 'string';
+const RUN_STATES = new Set(['queued', 'notDelivered', 'unconfirmed', 'delivered']);
+// A run as the server reports it: a start's answer, or a list row's summary.
+const validRun = (run) => RUN_STATES.has(run?.state) && typeof run.sessionAvailable === 'boolean' &&
+  (run.sessionId === null ? !run.sessionAvailable : typeof run.sessionId === 'string' && /^[0-9a-f]{16}$/.test(run.sessionId));
+// A row's one short label: a delivered run says what its live session does
+// now; idle only says it rests, never that the work succeeded.
+const runLabel = (run) => run.state !== 'delivered'
+  ? { queued: 'queued', notDelivered: 'not_delivered', unconfirmed: 'unconfirmed' }[run.state]
+  : !run.sessionAvailable ? 'session_unavailable'
+    : ['working', 'waiting', 'idle'].includes(run.activity) ? run.activity : 'delivered';
+// That label as a row shows it; the catalog can be older than the script.
+const assignmentLabel = (texts, run) => (validRun(run) && botText(texts, `bots.status.${runLabel(run)}`)) ||
+  botText(texts, 'phone.bots.assignment_recorded') || botText(texts, 'phone.bots.queued');
+
+// An assignment as a card shows it: its group on the bot screen, the Inbox
+// mark (`need`, `working`, `error`, `open`, or `off`) and one status line.
+// Its session in the machines stream wins over the list's activity, so the
+// card follows the session without reading the list again.
+function assignmentState(texts, run, live) {
+  if (!validRun(run)) return { group: 'rest', mark: 'open', line: assignmentLabel(texts, run) };
+  const activity = ['working', 'waiting', 'idle'].includes(live?.state) ? live.state : run.activity;
+  const label = runLabel({ ...run, activity });
+  const line = [botText(texts, `bots.status.${label}`) || assignmentLabel(texts, run), run.reason, !run.sessionAvailable && run.unavailableReason]
+    .filter((text) => typeof text === 'string' && text).join(' · ');
+  if (label === 'waiting') return { group: 'need', mark: 'need', line };
+  if (label === 'working') return { group: 'working', mark: 'working', line };
+  if (run.state === 'queued') return { group: 'waiting', mark: 'open', line };
+  if (run.state === 'notDelivered') return { group: 'waiting', mark: 'error', line };
+  return { group: 'rest', mark: label === 'session_unavailable' ? 'off' : 'open', line };
+}
+
+// A state as one tag, always a word as well as its mark; a mark with no word
+// of its own (a bot's resting assignment) draws none.
+const TAGS = {
+  need: () => t('group.need'),
+  error: () => t('group.error'),
+  working: () => t('group.working'),
+  offline: () => t('tag.offline'),
+};
+function stateTag(mark) {
+  if (!Object.hasOwn(TAGS, mark)) return null;
+  return h('span', { class: `stag ${mark}` }, h('span', { 'aria-hidden': 'true', class: 'mk' }, stateMark(mark, mark === 'offline')), TAGS[mark]());
+}
+
+// Bots, a section of the Inbox: each connected machine's bots and what
+// their latest assignment is doing, as Inbox cards. It only reads; a card
+// opens that bot's screen.
+export function botsOverview(root, texts) {
+  const bt = (name) => botText(texts, `phone.bots.${name}`);
+  const asked = new Map(); // connected machine id -> {bots: null while reading, failed}
+  let machines = null;
+  let left = false;
+  const body = h('div', { class: 'scroll' });
+  root.replaceChildren(navbar(botText(texts, 'bots.title')), h('main', {}, body));
+
+  async function read(machine) {
+    const entry = { bots: null, failed: false };
+    asked.set(machine.id, entry);
+    const id = encodeURIComponent(machine.id);
+    const current = () => !left && asked.get(machine.id) === entry;
+    try {
+      const data = await request(`api/bots?machine=${id}`);
+      if (!current()) return;
+      if (data?.machine !== machine.id || !Array.isArray(data.bots) ||
+          !data.bots.every((bot) => typeof bot?.id === 'string' && typeof bot.name === 'string')) throw new Error();
+      entry.bots = await Promise.all(data.bots.map(async (bot) => {
+        try {
+          const list = await request(`api/bot-assignments?machine=${id}&botId=${encodeURIComponent(bot.id)}`);
+          if (list?.machine !== machine.id || list.botId !== bot.id || !Array.isArray(list.assignments) ||
+              !list.assignments.every((item) => queuedFor(item, bot.id))) throw new Error();
+          const last = list.assignments.at(-1);
+          return { ...bot, last, run: last && list.runs?.[last.id] };
+        } catch {
+          return { ...bot, failed: true };
+        }
+      }));
+    } catch (error) {
+      // Without private bots (501) or gone (404), a machine is left out.
+      entry.bots = [];
+      entry.failed = error.status !== 501 && error.status !== 404;
+    }
+    if (current()) draw();
+  }
+
+  function botCard(machine, bot) {
+    const live = machine.sessions?.find((s) => s.id === bot.run?.sessionId);
+    const { mark, line } = bot.failed ? { mark: 'off', line: bt('history_failed') }
+      : !bot.last ? { mark: 'open', line: bt('history_empty') } : assignmentState(texts, bot.run, live);
+    return h('a', {
+      class: `card ${mark}`, href: `#/bots/${encodeURIComponent(machine.id)}/${encodeURIComponent(bot.id)}`, 'data-key': key(machine.id, bot.id),
+    }, h('span', { class: 'ct' }, bot.name), h('span', { class: 'ca' }, line),
+    h('span', { class: 'chips' }, h('span', { class: 'chip' }, icon(osIcon(machine.os)), machine.name), mark === 'open' ? null : stateTag(mark === 'off' ? 'offline' : mark)));
+  }
+
+  function draw() {
+    if (!machines) {
+      refill(body, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), botText(texts, 'bots.loading')));
+      return;
+    }
+    const groups = machines.flatMap((machine) => {
+      const entry = asked.get(machine.id);
+      if (!entry?.failed && !entry?.bots?.length) return [];
+      return [h('h2', { class: 'shead' }, h('span', { class: 'eyebrow' }, machine.name),
+        entry.failed ? null : h('span', { class: 'count' }, String(entry.bots.length))), entry.failed
+        ? h('p', { class: 'hint' }, botText(texts, 'bots.list_failed'))
+        : h('ul', { class: 'cards' }, entry.bots.map((bot) => h('li', {}, botCard(machine, bot))))];
+    });
+    if ([...asked.values()].some((entry) => !entry.bots)) {
+      groups.push(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), botText(texts, 'bots.loading')));
+    } else if (!groups.length) {
+      groups.push(h('div', { class: 'empty' }, h('span', { class: 'tile' }, icon('bot')), h('h2', {}, bt('overview_empty')), h('p', {}, bt('overview_create'))));
+    }
+    refill(body, groups);
+  }
+
+  return {
+    machines(list) {
+      machines = list;
+      const connected = (list || []).filter((machine) => machine.status === 'connected');
+      for (const id of asked.keys()) if (!connected.some((machine) => machine.id === id)) asked.delete(id);
+      for (const machine of connected) if (!asked.has(machine.id)) read(machine);
+      draw();
+    },
+    leave() {
+      left = true;
     },
   };
 }

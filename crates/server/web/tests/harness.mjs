@@ -132,7 +132,9 @@ export class ServerRefusal {
 // session's commands (`get_commands`) answer `host.commands`, a list of them
 // or a function that gives one, as Pi does; an `Error` is a read the session
 // never answers (502), a string Pi's refusal (`success: false`); while not
-// set the answer has no list.
+// set the answer has no list. The page carries the bots' texts the host
+// writes into it (index.html's `bot-text`) when `host.botText` is set: the
+// catalogs by language, or the element's text as is when a string.
 export function page(host) {
   i18n.setLanguage(host.language ?? 'en');
   const root = new FakeElement('html');
@@ -149,7 +151,8 @@ export function page(host) {
   const dispatch = (on, type, event) => { for (const fn of [...(listeners[on][type] || [])]) fn(event); };
   const document = {
     title: 'Gentle Shell', activeElement: null, documentElement: root, visibilityState: 'visible',
-    getElementById: (id) => (id === 'screen' ? screen : id === 'banner' ? app.children[1] : null),
+    getElementById: (id) => (id === 'screen' ? screen : id === 'banner' ? app.children[1]
+      : id === 'bot-text' && host.botText !== undefined ? { textContent: typeof host.botText === 'string' ? host.botText : JSON.stringify(host.botText) } : null),
     querySelector: (selector) => (selector === '.app' ? app : null),
     get layout() { return host.layout; },
     ...listen('document'),
@@ -430,6 +433,8 @@ export function page(host) {
     snapshot: (snap) => handlers.snapshot(snap),
     record: (r) => handlers.record(r),
     ended: (data) => handlers.ended(data),
+    // The host's machines stream's list, once `openEvents` opened it.
+    machinesEvent: (list) => handlers.machines(list),
     link: (up, refusals) => linkStatus(up, refusals),
     where: () => screen.find((e) => e.className === 'where').textContent,
     app, state: t.state, history, location,
