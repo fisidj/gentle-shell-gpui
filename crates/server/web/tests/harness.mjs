@@ -335,7 +335,7 @@ export function page(host) {
     const of = (answer) => (typeof answer === 'function' ? answer(body.params) : answer);
     const answers = {
       list_subagents: { agents: host.agents || [] }, list_jobs: { jobs: host.jobs || [] }, get_changes: { files: [], roots: [] },
-      get_config: { value: { active: 'Clau-Normal', profiles: { 'Clau-Normal': {}, 'Clau-Experto': {} } } },
+      get_config: { value: { active: 'Regular', profiles: { 'Regular': {}, 'Expert': {} } } },
       get_profile_binding: host.binding,
       get_permission_mode: host.permission,
       get_review_mode: host.review,

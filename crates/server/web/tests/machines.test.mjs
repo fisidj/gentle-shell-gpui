@@ -327,19 +327,19 @@ const shownName = (row) => {
 };
 
 test('a folder name with spaces reads as the folder is named, in its text and as the browser shows it, wherever the name is cut', async () => {
-  const names = ['AUTOMATIZAR VIDEO', 'Configuración local', 'abc defghi', 'Mis  proyectos  2024', ' lead', 'trail ', 'a b', 'one space here'];
-  const tree = { 'E:/': ['DEV'], 'E:/DEV': names };
-  for (const name of names) tree[`E:/DEV/${name}`] = [];
+  const names = ['ANIMATRONIC VIDEO', 'Configuración local', 'abc defghi', 'Mis  proyectos  2024', ' lead', 'trail ', 'a b', 'one space here'];
+  const tree = { 'E:/': ['Work'], 'E:/Work': names };
+  for (const name of names) tree[`E:/Work/${name}`] = [];
   const p = await machines({
-    tree, home: 'E:/DEV', roots: ['E:/'],
-    sessions: [{ id: 'a', title: 'A', cwd: 'E:/DEV/AUTOMATIZAR VIDEO', state: 'idle', since: 1 }],
+    tree, home: 'E:/Work', roots: ['E:/'],
+    sessions: [{ id: 'a', title: 'A', cwd: 'E:/Work/ANIMATRONIC VIDEO', state: 'idle', since: 1 }],
   });
   const browseRows = folderArea(p).find((e) => e.attrs['data-list'] === 'browse').children;
   const seen = browseRows.map((li) => [li.children[0].find((e) => e.tag === 'b').textContent, shownName(li)]);
   const sorted = [...names].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
   assert.deepEqual(seen, sorted.map((name) => [name, name]));
-  const project = rowOf(p, 'Projects', 'E:/DEV/AUTOMATIZAR VIDEO');
-  assert.deepEqual([project.children[0].find((e) => e.tag === 'b').textContent, shownName(project)], ['AUTOMATIZAR VIDEO', 'AUTOMATIZAR VIDEO']);
+  const project = rowOf(p, 'Projects', 'E:/Work/ANIMATRONIC VIDEO');
+  assert.deepEqual([project.children[0].find((e) => e.tag === 'b').textContent, shownName(project)], ['ANIMATRONIC VIDEO', 'ANIMATRONIC VIDEO']);
 });
 
 // S15: one Favourites list for the computer and the phone, kept on the

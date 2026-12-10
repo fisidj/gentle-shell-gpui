@@ -517,9 +517,9 @@ test('backgroundPolicy reads the background-subagents policy with what decided i
 });
 
 test('explicitProfile names the profile chosen for this session alone, the one a clear undoes', () => {
-  assert.equal(explicitProfile({ kind: 'explicit', profile: 'Clau-Experto', origin: 'session' }), 'Clau-Experto');
-  assert.equal(explicitProfile({ kind: 'inherited', profile: 'Clau-Normal', origin: 'global' }), null);
-  assert.equal(explicitProfile({ kind: 'follow', profile: 'Clau-Normal', origin: 'repo' }), null);
+  assert.equal(explicitProfile({ kind: 'explicit', profile: 'Expert', origin: 'session' }), 'Expert');
+  assert.equal(explicitProfile({ kind: 'inherited', profile: 'Regular', origin: 'global' }), null);
+  assert.equal(explicitProfile({ kind: 'follow', profile: 'Regular', origin: 'repo' }), null);
   assert.equal(explicitProfile({ kind: 'explicit', profile: null, origin: null }), null);
   assert.equal(explicitProfile(undefined), null);
 });
@@ -937,7 +937,7 @@ test('the backdrop is drawn in the page, still, and reaches nothing outside it',
 
 test('badgeInitials writes a workspace badge as the desktop does: the first letters of two words, else a word’s first two', () => {
   assert.equal(badgeInitials('gentle-shell-gpui'), 'GS');
-  assert.equal(badgeInitials('egdev-dashboard'), 'ED');
+  assert.equal(badgeInitials('event-dashboard'), 'ED');
   assert.equal(badgeInitials('my app'), 'MA');
   assert.equal(badgeInitials('élan vital'), 'ÉV');
   assert.equal(badgeInitials('2024_notes'), '2N');
@@ -950,9 +950,9 @@ test('badgeInitials writes a workspace badge as the desktop does: the first lett
 test('projectGroups groups each machine’s sessions by their folder, counts them and marks the current one', () => {
   const machines = [
     { id: 'pc', name: 'pc', status: 'connected', sessions: [
-      { id: 'a', title: 'Landing', cwd: 'E:\\DEV\\egdev-dashboard', state: 'idle' },
-      { id: 'b', title: 'Phone parity', cwd: 'E:\\DEV\\gentle-shell-gpui', state: 'working' },
-      { id: 'c', title: '', cwd: 'E:\\DEV\\gentle-shell-gpui\\', state: 'waiting' },
+      { id: 'a', title: 'Landing', cwd: 'E:\\Work\\event-dashboard', state: 'idle' },
+      { id: 'b', title: 'Phone parity', cwd: 'E:\\Work\\gentle-shell-gpui', state: 'working' },
+      { id: 'c', title: '', cwd: 'E:\\Work\\gentle-shell-gpui\\', state: 'waiting' },
       { id: 'd', title: 'Scratch', state: 'idle' },
     ] },
     { id: 'mac', name: 'mac', status: 'unreachable', sessions: [{ id: 'e', title: 'Labels', cwd: '/Users/me/gentle-shell-gpui', state: 'error' }] },
@@ -960,8 +960,8 @@ test('projectGroups groups each machine’s sessions by their folder, counts the
   ];
   const shape = (groups) => groups.map((g) => ({ machine: g.machine.id, name: g.name, path: g.path, initials: g.initials, sessions: g.sessions.map((x) => x.session.id), current: g.current }));
   assert.deepEqual(shape(projectGroups(machines, { machine: 'pc', session: 'b' })), [
-    { machine: 'pc', name: 'egdev-dashboard', path: 'E:\\DEV\\egdev-dashboard', initials: 'ED', sessions: ['a'], current: false },
-    { machine: 'pc', name: 'gentle-shell-gpui', path: 'E:\\DEV\\gentle-shell-gpui', initials: 'GS', sessions: ['b', 'c'], current: true },
+    { machine: 'pc', name: 'event-dashboard', path: 'E:\\Work\\event-dashboard', initials: 'ED', sessions: ['a'], current: false },
+    { machine: 'pc', name: 'gentle-shell-gpui', path: 'E:\\Work\\gentle-shell-gpui', initials: 'GS', sessions: ['b', 'c'], current: true },
     { machine: 'pc', name: '', path: '', initials: '·', sessions: ['d'], current: false },
     { machine: 'mac', name: 'gentle-shell-gpui', path: '/Users/me/gentle-shell-gpui', initials: 'GS', sessions: ['e'], current: false },
   ]);
@@ -982,11 +982,11 @@ test('placeSession puts a session under the workspace whose folder holds its own
   // Two workspaces on the same folder: the first.
   assert.equal(placeSession('/code', ['/code', '/code/'], false), 0);
   // However Windows spells it: separators, a trailing one, drive case, `\\?\`.
-  const desk = ['E:\\DEV\\gentle-shell-gpui'];
-  for (const cwd of ['E:\\DEV\\gentle-shell-gpui', 'e:/dev/gentle-shell-gpui/crates', 'E:\\DEV\\gentle-shell-gpui\\', '\\\\?\\E:\\DEV\\gentle-shell-gpui\\web']) {
+  const desk = ['E:\\Work\\gentle-shell-gpui'];
+  for (const cwd of ['E:\\Work\\gentle-shell-gpui', 'e:/work/gentle-shell-gpui/crates', 'E:\\Work\\gentle-shell-gpui\\', '\\\\?\\E:\\Work\\gentle-shell-gpui\\web']) {
     assert.equal(placeSession(cwd, desk, true), 0, cwd);
   }
-  assert.equal(placeSession('E:\\DEV\\gentle-shell-gpui-old', desk, true), -1);
+  assert.equal(placeSession('E:\\Work\\gentle-shell-gpui-old', desk, true), -1);
   assert.equal(placeSession('\\\\?\\UNC\\server\\share\\app', ['\\\\server\\share'], true), 0);
   // On Unix a backslash is part of a name.
   assert.equal(placeSession('/code\\app', ['/code'], false), -1);
@@ -996,7 +996,7 @@ test('placeSession puts a session under the workspace whose folder holds its own
 
 test('desktopWorkspaces keeps each workspace’s name, folder, an icon the phone draws and a badge color, and nothing that is not one', () => {
   assert.deepEqual(desktopWorkspaces({ machine: 'this', workspaces: [
-    { name: 'gentle-shell-gpui', root: 'E:\\DEV\\gentle-shell-gpui', color: 'info' },
+    { name: 'gentle-shell-gpui', root: 'E:\\Work\\gentle-shell-gpui', color: 'info' },
     { name: 'Site', root: '/srv/site', icon: 'code', color: 'teal' },
     { name: 'Bot', root: '/srv/bot', icon: 'rocket', color: 'purple' },
     { name: 'Odd', root: '/srv/odd', icon: 'constructor', color: 'toString' },
@@ -1004,7 +1004,7 @@ test('desktopWorkspaces keeps each workspace’s name, folder, an icon the phone
     { root: '/no/name' },
     null,
   ] }), { machine: 'this', workspaces: [
-    { name: 'gentle-shell-gpui', root: 'E:\\DEV\\gentle-shell-gpui', icon: null, color: 'info' },
+    { name: 'gentle-shell-gpui', root: 'E:\\Work\\gentle-shell-gpui', icon: null, color: 'info' },
     { name: 'Site', root: '/srv/site', icon: 'code', color: 'teal' },
     // An icon the phone has no drawing of: the initials stand in.
     { name: 'Bot', root: '/srv/bot', icon: null, color: 'purple' },
@@ -1041,19 +1041,19 @@ test('projectGroups with the desktop’s workspaces groups that machine’s sess
   const machines = [
     { id: 'mac', name: 'mac', os: 'macos', status: 'connected', sessions: [{ id: 'e', title: 'Labels', cwd: '/Users/me/site', state: 'idle' }] },
     { id: 'this', name: 'pc', os: 'windows', status: 'connected', sessions: [
-      { id: 'a', title: 'Landing', cwd: 'E:\\DEV\\egdev-dashboard', state: 'idle' },
-      { id: 'b', title: 'Phone parity', cwd: 'e:\\dev\\gentle-shell-gpui\\crates', state: 'working' },
+      { id: 'a', title: 'Landing', cwd: 'E:\\Work\\event-dashboard', state: 'idle' },
+      { id: 'b', title: 'Phone parity', cwd: 'e:\\work\\gentle-shell-gpui\\crates', state: 'working' },
       { id: 'c', title: 'Scratch', cwd: 'D:\\tmp', state: 'idle' },
       { id: 'd', title: 'Nowhere', state: 'idle' },
-      { id: 'f', title: 'Repo', cwd: 'E:\\DEV\\gentle-shell-gpui', state: 'waiting' },
-      { id: 'g', title: 'Short', cwd: 'E:\\DEV\\AUTOMATIZAR VIDEO', state: 'idle' },
-      { id: 'h', title: 'Thumbnails', cwd: 'E:\\DEV\\AUTOMATIZAR VIDEO\\', state: 'idle' },
+      { id: 'f', title: 'Repo', cwd: 'E:\\Work\\gentle-shell-gpui', state: 'waiting' },
+      { id: 'g', title: 'Short', cwd: 'E:\\Work\\ANIMATRONIC VIDEO', state: 'idle' },
+      { id: 'h', title: 'Thumbnails', cwd: 'E:\\Work\\ANIMATRONIC VIDEO\\', state: 'idle' },
     ] },
   ];
   const desktop = { machine: 'this', workspaces: [
-    { name: 'gentle-shell-gpui', root: 'E:\\DEV\\gentle-shell-gpui', icon: null, color: 'info' },
+    { name: 'gentle-shell-gpui', root: 'E:\\Work\\gentle-shell-gpui', icon: null, color: 'info' },
     { name: 'Empty', root: 'F:\\empty', icon: 'code', color: 'teal' },
-    { name: 'egdev', root: 'E:\\DEV\\egdev-dashboard', icon: null, color: null },
+    { name: 'events', root: 'E:\\Work\\event-dashboard', icon: null, color: null },
   ] };
   const shape = (groups) => groups.map((g) => ({ machine: g.machine.id, path: g.path, name: g.name, initials: g.initials, icon: g.icon, color: g.color, sessions: g.sessions.map((x) => x.session.id), current: g.current }));
   assert.deepEqual(shape(projectGroups(machines, { machine: 'this', session: 'b' }, desktop)), [
@@ -1062,12 +1062,12 @@ test('projectGroups with the desktop’s workspaces groups that machine’s sess
     // The workspaces in the desktop's order, an empty one too, then the
     // sessions no workspace's folder holds, each under its own folder as
     // with no workspaces (one written with a trailing `\` shares it).
-    { machine: 'this', path: 'E:\\DEV\\gentle-shell-gpui', name: 'gentle-shell-gpui', initials: 'GS', icon: null, color: 'info', sessions: ['b', 'f'], current: true },
+    { machine: 'this', path: 'E:\\Work\\gentle-shell-gpui', name: 'gentle-shell-gpui', initials: 'GS', icon: null, color: 'info', sessions: ['b', 'f'], current: true },
     { machine: 'this', path: 'F:\\empty', name: 'Empty', initials: 'Em', icon: 'code', color: 'teal', sessions: [], current: false },
-    { machine: 'this', path: 'E:\\DEV\\egdev-dashboard', name: 'egdev', initials: 'Eg', icon: null, color: null, sessions: ['a'], current: false },
+    { machine: 'this', path: 'E:\\Work\\event-dashboard', name: 'events', initials: 'Ev', icon: null, color: null, sessions: ['a'], current: false },
     { machine: 'this', path: 'D:\\tmp', name: 'tmp', initials: 'Tm', icon: null, color: null, sessions: ['c'], current: false },
     { machine: 'this', path: '', name: '', initials: '·', icon: null, color: null, sessions: ['d'], current: false },
-    { machine: 'this', path: 'E:\\DEV\\AUTOMATIZAR VIDEO', name: 'AUTOMATIZAR VIDEO', initials: 'AV', icon: null, color: null, sessions: ['g', 'h'], current: false },
+    { machine: 'this', path: 'E:\\Work\\ANIMATRONIC VIDEO', name: 'ANIMATRONIC VIDEO', initials: 'AV', icon: null, color: null, sessions: ['g', 'h'], current: false },
   ]);
   // Case where the machine's file system tells it apart.
   const linux = [{ id: 'this', name: 'box', os: 'linux', sessions: [{ id: 'x', cwd: '/Code/app', state: 'idle' }] }];
@@ -1081,7 +1081,7 @@ test('projectGroups with the desktop’s workspaces groups that machine’s sess
   for (const fallback of [null, { machine: 'this', workspaces: [] }, { machine: 'elsewhere', workspaces: desktop.workspaces }]) {
     assert.deepEqual(shape(projectGroups(machines, null, fallback)), byFolder, JSON.stringify(fallback));
   }
-  assert.deepEqual(byFolder.map((g) => g.name), ['site', 'egdev-dashboard', 'crates', 'tmp', '', 'gentle-shell-gpui', 'AUTOMATIZAR VIDEO']);
+  assert.deepEqual(byFolder.map((g) => g.name), ['site', 'event-dashboard', 'crates', 'tmp', '', 'gentle-shell-gpui', 'ANIMATRONIC VIDEO']);
 });
 
 test('drawerTools lists the tools of the tool drawer in the desktop rail’s order, the plan and History always in their places', () => {

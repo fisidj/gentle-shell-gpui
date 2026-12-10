@@ -128,9 +128,9 @@ test('a scrim tap, Escape and the system Back close the drawer one level at a ti
 test('the workspace drawer lists the sessions by project with their state and count, and a tapped session opens and closes the drawer', async () => {
   const p = await conversation();
   p.state.machines = [{ id: 'm', name: 'pc', status: 'connected', sessions: [
-    { id: 's', title: 'T', cwd: 'E:\\DEV\\gentle-shell-gpui', state: 'idle' },
-    { id: 's2', title: 'Release notes', cwd: 'E:\\DEV\\gentle-shell-gpui', state: 'waiting' },
-    { id: 's3', title: 'Pricing page', cwd: 'E:\\DEV\\egdev-dashboard', state: 'working' },
+    { id: 's', title: 'T', cwd: 'E:\\Work\\gentle-shell-gpui', state: 'idle' },
+    { id: 's2', title: 'Release notes', cwd: 'E:\\Work\\gentle-shell-gpui', state: 'waiting' },
+    { id: 's3', title: 'Pricing page', cwd: 'E:\\Work\\event-dashboard', state: 'working' },
   ] }];
   p.view.machines();
   await p.settle();
@@ -155,7 +155,7 @@ test('the workspace drawer lists the sessions by project with their state and co
   }));
   assert.deepEqual(shape, [
     { badge: 'GS', name: 'gentle-shell-gpui', count: '2 sessions', current: true, sessions: [['#/s/m/s', 'TOpen', 'page', false], ['#/s/m/s2', 'Release notesNeeds you', '', true]] },
-    { badge: 'ED', name: 'egdev-dashboard', count: '1 session', current: false, sessions: [['#/s/m/s3', 'Pricing pageWorking', '', false]] },
+    { badge: 'ED', name: 'event-dashboard', count: '1 session', current: false, sessions: [['#/s/m/s3', 'Pricing pageWorking', '', false]] },
   ]);
   // The Inbox's and the Machines screen's entries.
   for (const [text, href] of [['Inbox', '#/'], ['New session', '#/machines'], ['Stats', '#/stats'], ['Settings', '#/settings']]) {
@@ -201,15 +201,15 @@ const projects = (p) => {
 // (one deeper, spelled otherwise), one in a folder no workspace holds, and
 // two in another such folder (one written with a trailing `\`).
 const DESK = [{ id: 'm', name: 'pc', os: 'windows', status: 'connected', sessions: [
-  { id: 's', title: 'T', cwd: 'e:\\dev\\gentle-shell-gpui\\crates', state: 'idle' },
-  { id: 's2', title: 'Release notes', cwd: 'E:\\DEV\\gentle-shell-gpui', state: 'waiting' },
-  { id: 's3', title: 'Pricing page', cwd: 'E:\\DEV\\egdev-dashboard', state: 'working' },
-  { id: 's4', title: 'Short', cwd: 'E:\\DEV\\AUTOMATIZAR VIDEO', state: 'idle' },
-  { id: 's5', title: 'Thumbnails', cwd: 'E:\\DEV\\AUTOMATIZAR VIDEO\\', state: 'idle' },
+  { id: 's', title: 'T', cwd: 'e:\\work\\gentle-shell-gpui\\crates', state: 'idle' },
+  { id: 's2', title: 'Release notes', cwd: 'E:\\Work\\gentle-shell-gpui', state: 'waiting' },
+  { id: 's3', title: 'Pricing page', cwd: 'E:\\Work\\event-dashboard', state: 'working' },
+  { id: 's4', title: 'Short', cwd: 'E:\\Work\\ANIMATRONIC VIDEO', state: 'idle' },
+  { id: 's5', title: 'Thumbnails', cwd: 'E:\\Work\\ANIMATRONIC VIDEO\\', state: 'idle' },
 ] }];
 const SPACES = { machine: 'm', workspaces: [
-  { name: 'gentle-shell-gpui', root: 'E:\\DEV\\gentle-shell-gpui', color: 'info' },
-  { name: 'Site', root: 'E:\\DEV\\site', icon: 'code', color: 'teal' },
+  { name: 'gentle-shell-gpui', root: 'E:\\Work\\gentle-shell-gpui', color: 'info' },
+  { name: 'Site', root: 'E:\\Work\\site', icon: 'code', color: 'teal' },
 ] };
 
 // A conversation on DESK's session `s` with its workspace drawer open.
@@ -225,8 +225,8 @@ async function desk(host) {
 const IN_SPACES = [
   { tile: ['tile', 'hue', 'hue-info', 'cur'], badge: 'GS', icon: null, name: 'gentle-shell-gpui', count: '2 sessions', current: true, sessions: ['#/s/m/s', '#/s/m/s2'] },
   { tile: ['tile', 'hue', 'hue-teal'], badge: '', icon: 'code', name: 'Site', count: '0 sessions', current: false, sessions: [] },
-  { tile: ['tile'], badge: 'ED', icon: null, name: 'egdev-dashboard', count: '1 session', current: false, sessions: ['#/s/m/s3'] },
-  { tile: ['tile'], badge: 'AV', icon: null, name: 'AUTOMATIZAR VIDEO', count: '2 sessions', current: false, sessions: ['#/s/m/s4', '#/s/m/s5'] },
+  { tile: ['tile'], badge: 'ED', icon: null, name: 'event-dashboard', count: '1 session', current: false, sessions: ['#/s/m/s3'] },
+  { tile: ['tile'], badge: 'AV', icon: null, name: 'ANIMATRONIC VIDEO', count: '2 sessions', current: false, sessions: ['#/s/m/s4', '#/s/m/s5'] },
 ];
 
 test('the workspace drawer groups this computer’s sessions by its desktop workspaces, in their order with their names, badges and colors, the rest by their own folder after them', async () => {
@@ -237,15 +237,15 @@ test('the workspace drawer groups this computer’s sessions by its desktop work
   await p.tap(named(drawer(p, 'left'), 'Pricing pageWorking'));
   assert.equal(p.location.hash, '#/s/m/s3');
   const es = await desk({ workspaces: SPACES, language: 'es' });
-  assert.deepEqual(projects(es).map((g) => [g.name, g.count]), [['gentle-shell-gpui', '2 sesiones'], ['Site', '0 sesiones'], ['egdev-dashboard', '1 sesión'], ['AUTOMATIZAR VIDEO', '2 sesiones']]);
+  assert.deepEqual(projects(es).map((g) => [g.name, g.count]), [['gentle-shell-gpui', '2 sesiones'], ['Site', '0 sesiones'], ['event-dashboard', '1 sesión'], ['ANIMATRONIC VIDEO', '2 sesiones']]);
 });
 
 test('when the desktop’s workspaces can’t be read (an older host, a failure, none defined) the drawer groups by folder as before', async () => {
   const byFolder = [
     { tile: ['tile', 'cur'], badge: 'Cr', icon: null, name: 'crates', count: '1 session', current: true, sessions: ['#/s/m/s'] },
     { tile: ['tile'], badge: 'GS', icon: null, name: 'gentle-shell-gpui', count: '1 session', current: false, sessions: ['#/s/m/s2'] },
-    { tile: ['tile'], badge: 'ED', icon: null, name: 'egdev-dashboard', count: '1 session', current: false, sessions: ['#/s/m/s3'] },
-    { tile: ['tile'], badge: 'AV', icon: null, name: 'AUTOMATIZAR VIDEO', count: '2 sessions', current: false, sessions: ['#/s/m/s4', '#/s/m/s5'] },
+    { tile: ['tile'], badge: 'ED', icon: null, name: 'event-dashboard', count: '1 session', current: false, sessions: ['#/s/m/s3'] },
+    { tile: ['tile'], badge: 'AV', icon: null, name: 'ANIMATRONIC VIDEO', count: '2 sessions', current: false, sessions: ['#/s/m/s4', '#/s/m/s5'] },
   ];
   const cases = { older: {}, failed: { workspaces: new Error('host down') }, refused: { workspaces: new ServerRefusal(403, 'not yours') }, none: { workspaces: { machine: 'm', workspaces: [] } } };
   for (const [why, host] of Object.entries(cases)) {
@@ -268,7 +268,7 @@ test('each opening reads the workspaces again, and a read that fails keeps those
   // Reordered on the computer: the next opening shows it.
   answer = { machine: 'm', workspaces: [SPACES.workspaces[1], SPACES.workspaces[0]] };
   await p.tap(toggle(p, 'left'));
-  assert.deepEqual(projects(p).map((g) => g.name), ['Site', 'gentle-shell-gpui', 'egdev-dashboard', 'AUTOMATIZAR VIDEO']);
+  assert.deepEqual(projects(p).map((g) => g.name), ['Site', 'gentle-shell-gpui', 'event-dashboard', 'ANIMATRONIC VIDEO']);
   assert.equal(p.gets.filter((url) => url === 'api/workspaces').length, 3);
 });
 
@@ -287,7 +287,7 @@ test('every tool opens in the tool drawer at full width, with Back to the list a
     Subagents: 'No subagents in this session.',
     'Background processes': 'No background processes in this session.',
     Session: 'Compact the context now',
-    Profiles: 'Clau-Experto',
+    Profiles: 'Expert',
   };
   for (const [tool, text] of Object.entries(content)) {
     await p.tap(named(right, tool));

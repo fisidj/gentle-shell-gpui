@@ -5,13 +5,13 @@ import assert from 'node:assert/strict';
 import { page, FakeElement, MODELS, Refusal, ServerRefusal } from './harness.mjs';
 import { THINKING_CAP } from '../app.js';
 test('the header and the model chip name the model the session runs, not the snapshot’s; the profile chip names the bound profile', async () => {
-  const host = { model: MODELS.mythos, binding: { kind: 'explicit', profile: 'Clau-Experto', origin: 'session' } };
+  const host = { model: MODELS.mythos, binding: { kind: 'explicit', profile: 'Expert', origin: 'session' } };
   const p = page(host);
   p.snapshot({ state: { model: MODELS.opus, thinkingLevel: 'high' }, messages: [] });
   await p.settle();
   assert.equal(p.where(), 'pc · /w · claude-mythos-5-2');
   assert.equal(p.chip('Model'), 'Claude Mythos 5.2');
-  assert.equal(p.chip('Profiles'), 'Clau-Experto');
+  assert.equal(p.chip('Profiles'), 'Expert');
 });
 
 test('a model read that lands after the screen is left gives the page no title back', async () => {
@@ -195,9 +195,9 @@ test('a slow review mode read no longer holds the chips: the profile, subagents 
   assert.equal(p.chip('Changes'), '0');
   // The binding lands while the review mode is still out: the chip names it
   // at once, with nothing else to redraw the bar.
-  bind({ kind: 'explicit', profile: 'Clau-Experto', origin: 'session' });
+  bind({ kind: 'explicit', profile: 'Expert', origin: 'session' });
   await p.settle();
-  assert.equal(p.chip('Profiles'), 'Clau-Experto');
+  assert.equal(p.chip('Profiles'), 'Expert');
   await p.open('Context used');
   assert.equal(p.row('Permission mode'), 'Auto');
   assert.equal(p.row('Review mode'), undefined);
@@ -835,7 +835,7 @@ test('in Spanish the conversation’s own texts are Spanish, and what the reader
   assert.equal(p.screen.find((e) => e.className === 'round more').attrs['aria-label'], 'Añadir: foto, comando o archivo');
   assert.equal(p.chip('Modelo: '), 'Claude Mythos 5.2');
   assert.equal(p.chip('Contexto usado'), '15%');
-  assert.equal(p.chip('Perfiles'), 'Clau-Normal');
+  assert.equal(p.chip('Perfiles'), 'Regular');
   assert.equal(text('usage'), 'salida 3.3k');
   assert.equal(p.document.title, 'T · Gentle Shell');
   await p.open('Contexto usado');
@@ -1280,7 +1280,7 @@ test('a refused mode change says why and keeps the mode shown', async () => {
 
 test('the background-subagents policy is switched after its confirmation, and a profile chosen for the session alone can be cleared', async () => {
   const host = modesHost({
-    binding: { kind: 'explicit', profile: 'Clau-Experto', origin: 'session' },
+    binding: { kind: 'explicit', profile: 'Expert', origin: 'session' },
     background: { effective: 'off', source: 'default', malformed: false, projectFile: 'absent', globalFile: 'absent', capability: 'ready' },
     setBackground: (params) => {
       if (!params.confirmationToken) return { status: 'confirmation_required', confirmation: { title: 'Send helpers to the background?', message: '', token: 'b1' } };
@@ -1288,7 +1288,7 @@ test('the background-subagents policy is switched after its confirmation, and a 
       return { status: 'applied', changed: true };
     },
     cleared: () => {
-      host.binding = { kind: 'inherited', profile: 'Clau-Normal', origin: 'global' };
+      host.binding = { kind: 'inherited', profile: 'Regular', origin: 'global' };
       return { status: 'cleared' };
     },
   });
@@ -1300,11 +1300,11 @@ test('the background-subagents policy is switched after its confirmation, and a 
   await p.tap(p.button(sheet, 'Confirm'));
   assert.deepEqual(sentBy(p, 'set_background_subagents'), [{ policy: 'on' }, { policy: 'on', confirmationToken: 'b1' }]);
   assert.ok(shows(p, 'on · global file'));
-  assert.ok(shows(p, 'Profile chosen for this session: “Clau-Experto”'));
+  assert.ok(shows(p, 'Profile chosen for this session: “Expert”'));
   await p.tap(p.button(sheet, 'Use the default profile again'));
   assert.deepEqual(sentBy(p, 'clear_profile_binding'), [{}]);
   assert.ok(!p.button(sheet, 'Use the default profile again'), 'nothing left to clear');
-  assert.equal(p.chip('Profiles'), 'Clau-Normal');
+  assert.equal(p.chip('Profiles'), 'Regular');
   assert.deepEqual(p.errors(), []);
 });
 

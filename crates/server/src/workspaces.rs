@@ -264,7 +264,7 @@ mod tests {
             ("web", "warning"),
             ("gentle-shell-gpui", "info"),
             ("Configuración local", "accent"),
-            ("AUTOMATIZAR VIDEO", "success"),
+            ("ANIMATRONIC VIDEO", "success"),
         ] {
             assert_eq!(color_for_name(name), color, "{name:?}");
         }
@@ -277,8 +277,8 @@ mod tests {
             "current": 1,
             "sidebar_width": 240.0,
             "workspaces": [
-                {"name": "gentle-shell-gpui", "root": "E:\\DEV\\gentle-shell-gpui",
-                 "tabs": [{"layout": {"leaf": {"kind": "agent", "cwd": "E:\\DEV"}}}],
+                {"name": "gentle-shell-gpui", "root": "E:\\Work\\gentle-shell-gpui",
+                 "tabs": [{"layout": {"leaf": {"kind": "agent", "cwd": "E:\\Work"}}}],
                  "active_tab": 0, "last_active": 1765000000,
                  "badge": {"icon": "rocket", "color": "purple"}, "sidebar_expanded": false},
                 {"name": "web", "root": "/home/me/web"},
@@ -291,7 +291,7 @@ mod tests {
         assert_eq!(
             parse(&text).unwrap(),
             [
-                json!({"name": "gentle-shell-gpui", "root": "E:\\DEV\\gentle-shell-gpui",
+                json!({"name": "gentle-shell-gpui", "root": "E:\\Work\\gentle-shell-gpui",
                        "icon": "rocket", "color": "purple"}),
                 json!({"name": "web", "root": "/home/me/web", "color": "warning"}),
                 json!({"name": "a", "root": "/a", "color": "teal"}),
