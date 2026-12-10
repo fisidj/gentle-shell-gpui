@@ -189,3 +189,19 @@ test('on a PC-wide window the conversation’s column grows, its text keeps a re
   assert.equal(sets, 3);
   assert.match(rule(block(css, LANDSCAPE), '.app'), /--col: 100vw/);
 });
+
+test('a Markdown file in the Files panel is no wider than the panel: long words and inline code wrap, and a long code line or a wide table scrolls in its own box', () => {
+  // The file's box, a grid item of the panel, never grows to its widest line.
+  assert.match(rule(top, '.tbody > .tool-detail'), /min-width: 0/);
+  assert.match(rule(top, '.md'), /min-width: 0/);
+  for (const selector of ['.md p', '.md .md-h', '.md code', '.md-list li']) assert.match(rule(top, selector), /overflow-wrap: anywhere/, selector);
+  assert.match(rule(top, '.md .code pre'), /white-space: pre; overflow-x: auto/);
+  assert.match(rule(top, '.tbl'), /max-width: 100%; overflow-x: auto/);
+});
+
+test('a markdown heading of any level has no browser margin under it: h4 to h6 are past the page’s reset', () => {
+  // The page's reset stops at h3.
+  assert.match(rule(top, 'h3'), /margin: 0/);
+  assert.equal(rule(top, 'h4'), '');
+  assert.match(rule(top, '.md .md-h'), /margin: var\(--gutter\) 0 0;/);
+});

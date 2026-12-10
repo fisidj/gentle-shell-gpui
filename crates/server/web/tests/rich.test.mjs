@@ -88,6 +88,16 @@ test('headings, quotes, rules and code blocks; links open only http(s) and mailt
   assert.deepEqual(tableCells('| a | b \\| c |'), ['a', 'b | c']);
 });
 
+test('in a message, an image on the web stays a link box with its alt text, one in the project its alt text, and a leading --- block stays rules and a paragraph', (t) => {
+  withDom(t);
+  const root = md('---\nSummary\n---\n![Chart](https://example.com/chart.png) and ![Map](docs/map.png)');
+  assert.deepEqual(root.childNodes.map((n) => n.tagName), ['HR', 'P', 'HR', 'P']);
+  const links = byTag(root, 'A');
+  assert.deepEqual(links.map((a) => [a.getAttribute('href'), a.textContent]), [['https://example.com/chart.png', 'Chart']]);
+  assert.equal(root.childNodes[3].textContent, 'Chart and Map');
+  assert.deepEqual(byTag(root, 'IMG'), []);
+});
+
 test('a code block has a copy button that puts its code on the clipboard and says Copied; without the clipboard, the old way through a hidden field', async (t) => {
   withDom(t);
   const saved = Object.getOwnPropertyDescriptor(globalThis, 'navigator');

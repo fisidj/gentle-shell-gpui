@@ -27,7 +27,7 @@ const BIG = { type: 'file', id: 'web-file-2', path: '/w/README.md', size: 300000
 const files = (path) => ({ 'src/main.rs': MAIN, 'README.md': BIG }[path] ?? { error: 'not a text file' });
 
 async function conversation(host = {}) {
-  const p = page({ model: MODELS.mythos, binding: INHERITED, ...host });
+  const p = page({ model: MODELS.mythos, binding: INHERITED, rich: true, ...host });
   p.snapshot({ state: { model: MODELS.opus }, messages: [{ role: 'user', content: 'The question of now' }] });
   await p.settle();
   return p;
@@ -44,11 +44,15 @@ async function openFiles(p, title = 'Files') {
 const entry = (p, name) => drawer(p).find((e) => e.tag === 'button' && e.className.startsWith('opt') && e.find((b) => b.tag === 'b')?.textContent === name);
 // What the panel shows: where it is (the folder listed, or the file open
 // with its size), its rows (a folder's name ends in `/`, a row that waits is
-// marked), the file's text, the notes and the errors.
+// marked), the file's text, or its formatted view and the switch between
+// them (the one pressed marked), the notes and the errors.
 const shown = (p) => {
   const panel = drawer(p);
   const list = panel.find((e) => e.tag === 'ul' && e.className === 'opts');
-  const text = panel.find((e) => e.tag === 'pre');
+  const detail = panel.find((e) => e.className === 'tool-detail');
+  const text = detail?.children.find((e) => e.tag === 'pre');
+  const formatted = detail?.children.find((e) => e.className === 'md');
+  const views = panel.find((e) => e.attrs.role === 'group');
   const up = panel.find((e) => e.attrs['data-key'] === 'files-up');
   const back = panel.find((e) => e.attrs['data-key'] === 'files-back');
   return {
@@ -62,6 +66,8 @@ const shown = (p) => {
       return `${b.find((e) => e.tag === 'b').textContent}${b.attrs['data-key'].startsWith('files-d-') ? '/' : ''}${'disabled' in b.attrs ? ' (waits)' : ''}`;
     }) : null,
     text: text ? { label: text.attrs['aria-label'], text: text.textContent, elements: text.children.filter((c) => c instanceof FakeElement).length } : null,
+    views: views ? [views.attrs['aria-label'], ...views.children.map((b) => `${b.textContent}${b.attrs['aria-pressed'] === 'true' ? ' (on)' : ''}`)] : null,
+    formatted: formatted ? { role: formatted.attrs.role, label: formatted.attrs['aria-label'], text: formatted.textContent } : null,
     hint: panel.find((e) => e.className === 'hint')?.textContent ?? null,
     note: panel.find((e) => e.className === 'note')?.textContent ?? null,
     retry: panel.find((e) => e.tag === 'button' && e.attrs['data-key'] === 'files-retry')?.textContent ?? null,
@@ -72,7 +78,7 @@ const BROWSED = (path) => `api/browse?machine=m&path=${encodeURIComponent(path)}
 const READ = (path) => `api/file?machine=m&session=s&path=${encodeURIComponent(path)}`;
 const LISTING = {
   where: 'w', size: null, up: 'Up (blocked)', back: null, list: 'Files in w',
-  rows: ['Docs/', 'src/', '.env', 'README.md'], text: null, hint: null, note: null, retry: null, errors: [],
+  rows: ['Docs/', 'src/', '.env', 'README.md'], text: null, views: null, formatted: null, hint: null, note: null, retry: null, errors: [],
 };
 
 test('the Files tool sits after Changes and lists the session’s folder: folders first, then files, .git left out, Up no further than the folder', async () => {
@@ -97,7 +103,7 @@ test('a folder tapped is listed, a file tapped is read by its path in the folder
   assert.deepEqual(shown(p), {
     where: 'src/main.rs', size: '2.0 KB', up: null, back: 'Back to src', list: null, rows: null,
     // The file's text as it came, markup included, as one text node.
-    text: { label: 'Contents of main.rs', text: MAIN.text, elements: 0 },
+    text: { label: 'Contents of main.rs', text: MAIN.text, elements: 0 }, views: null, formatted: null,
     hint: null, note: null, retry: null, errors: [],
   });
   await p.tap(drawer(p).find((e) => e.attrs['data-key'] === 'files-back'));
@@ -117,7 +123,7 @@ test('a file cut at the server’s limit says only its beginning is shown, with 
   assert.equal(big.where, 'README.md');
   assert.equal(big.size, '293.0 KB');
   assert.equal(big.back, 'Back to w');
-  assert.deepEqual(big.text, { label: 'Contents of README.md', text: '# Read me\n', elements: 0 });
+  assert.deepEqual(big.formatted, { role: 'region', label: 'Contents of README.md', text: 'Read me' });
   assert.equal(big.note, 'Only the beginning is shown; the whole file is 293.0 KB.');
   await p.tap(drawer(p).find((e) => e.attrs['data-key'] === 'files-back'));
   await p.tap(entry(p, 'Docs'));
@@ -184,7 +190,7 @@ test('the folder that can’t be listed at first says why with Try again, which 
   let first = new ServerRefusal(502, 'pc did not answer');
   const p = await conversation({ browse: (path) => first ?? folders(path) });
   await openFiles(p);
-  assert.deepEqual(shown(p), { where: 'w', size: null, up: 'Up (blocked)', back: null, list: null, rows: null, text: null, hint: null, note: null, retry: 'Try again', errors: ['pc did not answer'] });
+  assert.deepEqual(shown(p), { where: 'w', size: null, up: 'Up (blocked)', back: null, list: null, rows: null, text: null, views: null, formatted: null, hint: null, note: null, retry: 'Try again', errors: ['pc did not answer'] });
   first = null;
   await p.tap(drawer(p).find((e) => e.attrs['data-key'] === 'files-retry'));
   assert.deepEqual(shown(p), LISTING);
@@ -226,7 +232,7 @@ test('in Spanish the Files tool, its listing, the file and its notes read in Spa
   await p.tap(entry(p, 'README.md'));
   const big = shown(p);
   assert.equal(big.back, 'Volver a w');
-  assert.equal(big.text.label, 'Contenido de README.md');
+  assert.equal(big.formatted.label, 'Contenido de README.md');
   assert.equal(big.note, 'Solo se muestra el principio; el archivo completo ocupa 293.0 KB.');
   await p.tap(drawer(p).find((e) => e.attrs['data-key'] === 'files-back'));
   await p.tap(entry(p, 'Docs'));
@@ -273,4 +279,161 @@ test('a read that answers after the reader left the panel (Back to the list, ano
     assert.equal(outline(drawer(q)), closed, how);
     assert.deepEqual(q.errors(), []);
   }
+});
+
+// A project's Markdown files: one that uses what the transcript formats,
+// with front matter, links of each kind, images and raw HTML; one of each
+// other extension; one cut in a table and one in a code fence; and a file
+// that is no Markdown.
+const GUIDE = [
+  '---',
+  'title: Guide',
+  'tags: [a, b]',
+  '---',
+  '# Guide',
+  '',
+  'Some **bold**, `code`, the [manual](https://example.com/manual), [the setup](./setup.md) and [usage](#usage).',
+  '',
+  '- one',
+  '  - nested',
+  '- [x] done',
+  '- [ ] open',
+  '',
+  '| Name | Size |',
+  '|---|--:|',
+  '| a | 1 |',
+  '',
+  '> a quote',
+  '',
+  '```sh',
+  'echo "<b>hi</b>"',
+  '```',
+  '',
+  '![The architecture](docs/arch.png) and ![](images/logo.png), [![CI](https://img.shields.io/ci.svg)](https://example.com/ci)',
+  '',
+  '<script>alert(1)</script>',
+  '<img src="x.png" onerror="alert(1)">',
+].join('\n');
+const MARKDOWN = {
+  'guide.md': { type: 'file', path: '/w/guide.md', size: GUIDE.length, text: GUIDE, truncated: false },
+  'NOTES.MARKDOWN': { type: 'file', path: '/w/NOTES.MARKDOWN', size: 9, text: '## Notes\n', truncated: false },
+  'page.mdx': { type: 'file', path: '/w/page.mdx', size: 22, text: 'import X from "./x"\n\n# Page\n', truncated: false },
+  'cut-table.md': { type: 'file', path: '/w/cut-table.md', size: 300000, text: '# Sizes\n\n| Name | Size |\n|---|---|\n| a | 1 |\n| b', truncated: true },
+  'cut-fence.md': { type: 'file', path: '/w/cut-fence.md', size: 300000, text: 'Run:\n\n```sh\ncargo build\ncargo te', truncated: true },
+  'main.rs': MAIN,
+};
+const markdownFolder = (path) => (path === '/w' ? { type: 'folder', path, entries: Object.keys(MARKDOWN).map((name) => ({ name, dir: false })) } : { error: `${path}: not found` });
+const markdownFile = (path) => MARKDOWN[path] ?? { error: 'not a text file' };
+// The formatted view, every element in it, and a tap on the switch's side.
+const formattedView = (p) => drawer(p).find((e) => e.className === 'md');
+const everything = (el) => el.children.filter((c) => c instanceof FakeElement).flatMap((c) => [c, ...everything(c)]);
+const view = (p, key) => p.tap(drawer(p).find((e) => e.attrs['data-key'] === `files-${key}`));
+
+test('a Markdown file opens formatted as the agent’s messages are, with Formatted and Text in its head; Text shows the file as it came and Formatted again reads nothing', async () => {
+  const p = await conversation({ browse: markdownFolder, file: markdownFile });
+  await openFiles(p);
+  await p.tap(entry(p, 'guide.md'));
+  assert.deepEqual(p.gets, [BROWSED('/w'), READ('guide.md')]);
+  const formatted = shown(p);
+  assert.deepEqual({ ...formatted, formatted: null }, {
+    where: 'guide.md', size: `${GUIDE.length} B`, up: null, back: 'Back to w', list: null, rows: null,
+    text: null, views: ['Show as', 'Formatted (on)', 'Text'], formatted: null, hint: null, note: null, retry: null, errors: [],
+  });
+  assert.equal(formatted.formatted.role, 'region');
+  assert.equal(formatted.formatted.label, 'Contents of guide.md');
+  // The front matter as YAML code, then the blocks as the transcript draws
+  // them: no rule and paragraph for the front matter.
+  const md = formattedView(p);
+  assert.deepEqual(md.children.map((e) => `${e.tag}.${e.className}`), [
+    'div.code', 'h3.md-h', 'p.', 'ul.md-list', 'div.tbl', 'blockquote.', 'div.code', 'p.', 'p.',
+  ]);
+  const [front, , words, list, table, quote, code] = md.children;
+  assert.equal(front.find((e) => e.className === 'lang').textContent, 'yaml');
+  assert.equal(front.find((e) => e.tag === 'code').textContent, 'title: Guide\ntags: [a, b]');
+  assert.equal(md.children[1].textContent, 'Guide');
+  assert.deepEqual(list.children.map((li) => li.className), ['', 'task done', 'task']);
+  assert.deepEqual(everything(table).filter((e) => e.tag === 'td' || e.tag === 'th').map((e) => e.textContent), ['Name', 'Size', 'a', '1']);
+  assert.equal(quote.textContent, 'a quote');
+  assert.equal(code.find((e) => e.tag === 'code').textContent, 'echo "<b>hi</b>"');
+  // A link on the web opens elsewhere as a box with its copy button; a link
+  // into the project, or within the file, is its text and nothing more.
+  assert.equal(words.textContent, 'Some bold, code, the manual, the setup and usage.');
+  const links = everything(md).filter((e) => e.tag === 'a');
+  assert.deepEqual(links.map((a) => [a.attrs.href, a.attrs.target, a.attrs.rel, a.textContent, a.parent.className, a.parent.find((e) => e.tag === 'button').attrs['aria-label']]), [
+    ['https://example.com/manual', '_blank', 'noopener noreferrer', 'manual', 'link', 'Copy link'],
+    ['https://example.com/ci', '_blank', 'noopener noreferrer', 'CI', 'link', 'Copy link'],
+  ]);
+  // Images are never fetched: their alt text, or one that has none named by
+  // its file (a badge in a link, the link's text). Raw HTML is text.
+  assert.equal(md.children[7].textContent, 'The architecture and Image: logo.png, CI');
+  assert.equal(md.children[8].textContent, '<script>alert(1)</script><img src="x.png" onerror="alert(1)">');
+  assert.deepEqual(everything(md).filter((e) => ['img', 'script', 'b', 'iframe'].includes(e.tag)), []);
+  // Text: the file as it came, as one text node; Formatted again.
+  await view(p, 'text');
+  assert.deepEqual(shown(p), {
+    ...formatted, views: ['Show as', 'Formatted', 'Text (on)'], formatted: null,
+    text: { label: 'Contents of guide.md', text: GUIDE, elements: 0 },
+  });
+  await view(p, 'formatted');
+  assert.deepEqual(shown(p), formatted);
+  assert.deepEqual(p.gets, [BROWSED('/w'), READ('guide.md')], 'switching reads nothing');
+});
+
+test('the choice holds while the panel is open and applies to the next Markdown file (.md, .markdown, .mdx, any case); a file that is no Markdown shows as text without it; the panel opened again starts formatted', async () => {
+  const p = await conversation({ browse: markdownFolder, file: markdownFile });
+  await openFiles(p);
+  const read = async (name) => {
+    await p.tap(drawer(p).find((e) => e.attrs['data-key'] === 'files-back'));
+    await p.tap(entry(p, name));
+  };
+  await p.tap(entry(p, 'guide.md'));
+  await view(p, 'text');
+  await read('page.mdx');
+  assert.deepEqual([shown(p).views, shown(p).text?.text, shown(p).formatted], [['Show as', 'Formatted', 'Text (on)'], MARKDOWN['page.mdx'].text, null]);
+  await view(p, 'formatted');
+  // An .mdx file as plain Markdown: its import line is text.
+  assert.equal(shown(p).formatted.text, 'import X from "./x"Page');
+  await read('main.rs');
+  assert.deepEqual([shown(p).views, shown(p).text, shown(p).formatted], [null, { label: 'Contents of main.rs', text: MAIN.text, elements: 0 }, null]);
+  await read('NOTES.MARKDOWN');
+  assert.deepEqual([shown(p).views, shown(p).formatted?.text, shown(p).text], [['Show as', 'Formatted (on)', 'Text'], 'Notes', null]);
+  await view(p, 'text');
+  await p.back();
+  await p.back();
+  await openFiles(p);
+  await p.tap(entry(p, 'guide.md'));
+  assert.deepEqual(shown(p).views, ['Show as', 'Formatted (on)', 'Text']);
+});
+
+test('a Markdown file the server cut says so in both views, and its formatted view keeps what came: a table cut in a row, a code block cut in its fence', async () => {
+  const p = await conversation({ browse: markdownFolder, file: markdownFile });
+  await openFiles(p);
+  const NOTE = 'Only the beginning is shown; the whole file is 293.0 KB.';
+  await p.tap(entry(p, 'cut-table.md'));
+  const md = formattedView(p);
+  assert.deepEqual(md.children.map((e) => `${e.tag}.${e.className}`), ['h3.md-h', 'div.tbl']);
+  assert.deepEqual(everything(md).filter((e) => e.tag === 'tr').map((tr) => tr.children.map((c) => c.textContent)), [['Name', 'Size'], ['a', '1'], ['b', '']]);
+  assert.equal(shown(p).note, NOTE);
+  await view(p, 'text');
+  assert.deepEqual([shown(p).text.text, shown(p).note], [MARKDOWN['cut-table.md'].text, NOTE]);
+  await view(p, 'formatted');
+  await p.tap(drawer(p).find((e) => e.attrs['data-key'] === 'files-back'));
+  await p.tap(entry(p, 'cut-fence.md'));
+  const cut = formattedView(p);
+  assert.deepEqual(cut.children.map((e) => `${e.tag}.${e.className}`), ['p.', 'div.code']);
+  assert.equal(cut.children[1].find((e) => e.tag === 'code').textContent, 'cargo build\ncargo te');
+  assert.equal(shown(p).note, NOTE);
+  await view(p, 'text');
+  assert.deepEqual([shown(p).text.text, shown(p).note], [MARKDOWN['cut-fence.md'].text, NOTE]);
+  assert.deepEqual(p.errors(), []);
+});
+
+test('in Spanish the switch reads Con formato and Texto, and an image without alt text names its file in Spanish', async () => {
+  const p = await conversation({ language: 'es', browse: markdownFolder, file: markdownFile });
+  await openFiles(p, 'Archivos');
+  await p.tap(entry(p, 'guide.md'));
+  assert.deepEqual(shown(p).views, ['Mostrar como', 'Con formato (on)', 'Texto']);
+  assert.equal(formattedView(p).children[7].textContent, 'The architecture and Imagen: logo.png, CI');
+  await view(p, 'text');
+  assert.deepEqual(shown(p).views, ['Mostrar como', 'Con formato', 'Texto (on)']);
 });

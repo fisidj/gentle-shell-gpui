@@ -1517,6 +1517,10 @@ export function fileView(answer) {
   return { path: typeof answer.path === 'string' ? answer.path : '', size: fileSize(answer.size), text: answer.text, truncated: answer.truncated === true };
 }
 
+// A file's name the Files panel can show formatted: Markdown (MDX read as
+// plain Markdown).
+const MARKDOWN_FILE = /\.(md|markdown|mdx)$/i;
+
 // Whose profiles the Profiles sheet shows: always those of the session's
 // own machine, whose Gentle Shell answers, named when it isn't the host the
 // phone talks to (`host: false`); and why it can't show them, naming that
@@ -3995,7 +3999,8 @@ function conversation(machineId, sessionId) {
 
   // The files of the session's folder (`folderBrowser`); a file tapped is
   // read by its path in that folder and shown as text, with Back to the
-  // listing.
+  // listing. A Markdown file shows formatted, as the agent's messages are,
+  // or as its text: the reader's choice holds while the panel is open.
   function showFiles() {
     const sheet = toolPanel(t('tools.files'), h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('files.loading')));
     const root = meta().session?.cwd;
@@ -4004,12 +4009,22 @@ function conversation(machineId, sessionId) {
       return;
     }
     let open = null; // the file shown: fileView's answer and its path in the folder
+    let formatted = true; // how a Markdown file shows
     const draw = () => {
       if (open) {
+        const name = basename(open.path);
+        const markdownFile = MARKDOWN_FILE.test(name);
+        const label = t('files.text', { name });
         refill(sheet.body, [
           h('button', { class: 'btn sec small', type: 'button', 'data-key': 'files-back', onclick: () => { open = null; draw(); } }, icon('back'), t('files.back', { name: browser.folderName() })),
           h('div', { class: 'where-row' }, h('span', { class: 'path', title: open.file.path }, open.path), h('span', { class: 'meta' }, open.file.size)),
-          h('div', { class: 'tool-detail' }, h('pre', { 'aria-label': t('files.text', { name: basename(open.path) }) }, open.file.text)),
+          markdownFile ? h('div', { class: 'acts', role: 'group', 'aria-label': t('files.show_as') }, [true, false].map((on) => h('button', {
+            class: `btn small ${formatted === on ? 'primary' : 'sec'}`, type: 'button', 'aria-pressed': String(formatted === on),
+            'data-key': on ? 'files-formatted' : 'files-text', onclick: () => { formatted = on; draw(); },
+          }, on ? t('files.formatted') : t('files.raw')))) : null,
+          h('div', { class: 'tool-detail' }, markdownFile && formatted
+            ? h('div', { class: 'md', role: 'region', 'aria-label': label }, markdown(open.file.text, { frontMatter: true }))
+            : h('pre', { 'aria-label': label }, open.file.text)),
           open.file.truncated ? h('p', { class: 'note' }, t('files.cut', { size: open.file.size })) : null,
         ]);
         return;
