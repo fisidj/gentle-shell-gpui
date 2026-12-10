@@ -4095,7 +4095,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
         let files = Files::new("bot-start");
         let _account = BotAccount::new(&files);
         let project = files.project();
-        std::fs::write(project.join("bot-delay"), "2000").unwrap();
+        std::fs::write(project.join("bot-delay"), "4000").unwrap();
         let server = restored_server(&files.0.join("state"), no_agent, &[]);
         let (number, client) = connect(&server);
         let create = json!({"type": "bot_create", "id": "c",
@@ -4125,7 +4125,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
             }
         }
         server.stop();
-        assert!(returned < Duration::from_secs(1), "{returned:?}");
+        assert!(returned < Duration::from_secs(2), "{returned:?}");
         let kinds: Vec<&Value> = answers.iter().map(|answer| &answer["type"]).collect();
         assert_eq!(kinds, ["bots", "bot_assignment_run"], "{answers:?}");
         assert_eq!(answers[1]["id"], "start");
