@@ -5466,7 +5466,7 @@ export function botsScreen(root, texts, target) {
         if (now) expanded.add(item.id);
         text.className = now ? 'ct' : 'ct clamp';
         text.setAttribute('aria-expanded', String(now));
-      } }, item.text);
+      } }, h('span', {}, item.text));
     const starting = startingBots.get(JSON.stringify([machineId, botId, item.id]));
     if (starting) follow(item.id, starting);
     const note = notes.get(item.id);

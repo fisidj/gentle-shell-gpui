@@ -192,8 +192,15 @@ html.keyboard .app { padding-bottom: 0 }
 .iconbtn svg { width: 1.25rem; height: 1.25rem }
 .back { display: inline-flex; align-items: center; gap: 2px; min-height: 44px; padding: 0 var(--gap) 0 4px; color: var(--petal); border-radius: var(--row-radius); font-weight: 550; flex: none }
 .topbar { flex: none; display: flex; align-items: center; gap: var(--gutter); padding: var(--gutter) var(--gap) var(--gutter) var(--section) }
-.topbar h1 { flex: 1; font-size: calc(var(--title-size) * 1.5); font-weight: 700; letter-spacing: -.02em }
+.topbar h1 { flex: 1; min-width: 0; font-size: calc(var(--title-size) * 1.5); font-weight: 700; letter-spacing: -.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .topbar nav { display: flex; gap: var(--gutter) }
+/* Every section in reach on a 320-360 px phone (five with Bots): the icons
+   close up and the title yields, smaller and then cut. */
+@media (max-width: 22.5rem) {
+  .topbar { padding-left: var(--inset) }
+  .topbar nav { gap: 0 }
+  .topbar h1 { font-size: 1.25rem }
+}
 .dotbadge { position: absolute; top: 6px; right: 6px; min-width: 16px; height: 16px; border-radius: 999px; background: var(--warning); color: var(--bg); font: 700 var(--group-size)/16px var(--mono); text-align: center; padding: 0 3px }
 .navbar { flex: none; display: flex; align-items: center; gap: var(--gutter); padding: var(--gutter) var(--gap) }
 .navbar h1 { flex: 1; min-width: 0; font-size: var(--title-size); font-weight: 650; text-align: center }
@@ -272,9 +279,11 @@ h1:focus { outline: none }
 /* A bot's card: its state at the left of the last row, its action at the right. */
 .bot-list .card .chips .stag { margin-left: 0 }
 .bot-list .card .chips .btn { margin-left: auto }
-.card .ct.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden }
-/* Its hit area reaches into the card's padding without moving the text. */
+.card .ct.clamp, .card button.ct.clamp > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden }
+/* Its hit area reaches into the card's padding without moving the text; its
+   text is what is clamped, so no third line shows in that padding. */
 .card button.ct { padding: var(--inset) 0; margin: calc(var(--inset) * -1) 0 }
+.card button.ct.clamp { display: block; overflow: visible }
 @media (hover: hover) { .card:not(a):hover { background: var(--surface) } }
 .shead > .i { width: .875rem; height: .875rem; color: var(--muted) }
 .shead.need > .i { color: var(--warning) }
@@ -296,6 +305,9 @@ h1:focus { outline: none }
 .composer.bot { padding: var(--gutter) var(--gutter) var(--gutter) var(--inset) }
 .composer.bot .brow { display: flex; align-items: flex-end; gap: var(--gutter) }
 .composer.bot textarea { flex: 1; min-width: 0; align-self: center }
+/* Empty, its hint (with the bot's name) keeps to one line, cut when long,
+   and no scrollbar shows for it. */
+.composer.bot textarea:placeholder-shown { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .composer.bot .err { padding: var(--gutter) 0 0 }
 /* Its settings, one scroll: what it is, then its scheduled work, then delete. */
 .bot-scroll { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--section); padding-top: var(--gap) }
