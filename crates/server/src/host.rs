@@ -3216,6 +3216,7 @@ mod tests {
             connection: Arc::new(served),
             attached: Vec::new(),
             via: Via::Local,
+            exec_turn: Arc::default(),
         });
         (number, client)
     }
