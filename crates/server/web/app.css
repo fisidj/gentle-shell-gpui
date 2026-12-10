@@ -301,9 +301,10 @@ h1:focus { outline: none }
 .bothead .tw { flex: 1; min-width: 0; display: grid; justify-items: center; gap: 2px }
 .bothead h1 { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .bothead .chips { display: flex; min-width: 0; max-width: 100% }
-/* The bot's composer: the field and Send in one row. */
+/* The bot's composer: the field and Send in one row, the composer's whole
+   width also where it lays out as a row (a phone on its side). */
 .composer.bot { padding: var(--gutter) var(--gutter) var(--gutter) var(--inset) }
-.composer.bot .brow { display: flex; align-items: flex-end; gap: var(--gutter) }
+.composer.bot .brow { display: flex; flex: 1 1 100%; align-items: flex-end; gap: var(--gutter) }
 .composer.bot textarea { flex: 1; min-width: 0; align-self: center }
 /* Empty, its hint (with the bot's name) keeps to one line, cut when long,
    and no scrollbar shows for it. */
