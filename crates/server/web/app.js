@@ -70,8 +70,15 @@ function elapsed(ms) {
   return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
+// "last seen 10:02", or nothing for a machine that never answered.
 function lastSeen(machine) {
-  return machine.lastSeen ? t('machine.last_seen', { time: clock(machine.lastSeen) }) : t('machine.not_reachable');
+  return machine.lastSeen ? t('machine.last_seen', { time: clock(machine.lastSeen) }) : '';
+}
+
+// Said once: "Not reachable · last seen 10:02", or just "Not reachable".
+function unreachableText(machine) {
+  const seen = lastSeen(machine);
+  return seen ? t('machine.unreachable_since', { seen }) : t('machine.unreachable');
 }
 
 const OS = { macos: 'macOS', darwin: 'macOS', linux: 'Linux', windows: 'Windows' };
@@ -530,7 +537,7 @@ function inbox() {
 
     refill(notices, state.machines
       .filter((m) => m.status === 'unreachable')
-      .map((m) => h('p', { class: 'notice' }, icon('off'), h('span', {}, h('b', {}, m.name), ' ', t('inbox.unreachable', { seen: lastSeen(m) })))));
+      .map((m) => h('p', { class: 'notice' }, icon('off'), h('span', {}, h('b', {}, m.name), ' ', lastSeen(m) ? t('inbox.unreachable', { seen: lastSeen(m) }) : t('machine.not_reachable')))));
 
     if (state.machines.length === 0) {
       refill(list, h('div', { class: 'empty' },
@@ -587,7 +594,7 @@ function card({ machine, session }) {
       session.cwd ? h('span', { class: 'chip', title: session.cwd }, icon('folder'), basename(session.cwd)) : null,
       h('span', { class: 'chip' }, icon(osIcon(machine.os)), machine.name),
       off
-        ? h('span', { class: 'time' }, lastSeen(machine))
+        ? h('span', { class: 'time' }, lastSeen(machine) || t('machine.not_reachable'))
         : !session.since ? null
           : validTime(session.since) ? h('time', { class: 'time', datetime: new Date(session.since).toISOString() }, ago(session.since))
             : h('span', { class: 'time' }, t('time.unknown'))));
@@ -1155,6 +1162,12 @@ export function unifiedRows(text) {
   return (first < 0 ? lines : lines.slice(first)).map((l) => (l.startsWith('@@')
     ? { kind: 'gap', text: l }
     : { kind: l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : 'ctx', text: l.slice(1) }));
+}
+
+// A changed file's diff as the panel shows it: the diff, and a note when the
+// computer cut it short. Never an empty node: `replaceChildren` would print it.
+export function diffNodes(data) {
+  return [unifiedDiff(data?.diff || ''), data?.truncated ? h('p', { class: 'line' }, t('changes.cut')) : null].filter(Boolean);
 }
 
 function unifiedDiff(text) {
@@ -2805,7 +2818,9 @@ function conversation(machineId, sessionId) {
     ended.hidden = !c.ended && !off;
     ended.textContent = c.ended
       ? (c.ended === true ? t('conv.ended') : t('conv.ended_why', { reason: c.ended }))
-      : off ? t('conv.machine_off', { machine: machine.name, seen: lastSeen(machine) }) : '';
+      : !off ? ''
+        : lastSeen(machine) ? t('conv.machine_off', { machine: machine.name, seen: lastSeen(machine) })
+          : t('conv.machine_off_never', { machine: machine.name });
 
     // Redraw the questions only when one changed, so typing an answer keeps
     // its field while records stream in.
@@ -3746,7 +3761,7 @@ function conversation(machineId, sessionId) {
               diff.append(h('p', { class: 'loading' }, icon('spin', 'spin'), t('changes.diff_loading')));
               try {
                 const data = await ask('get_change_diff', { root: f.root, path: f.path });
-                diff.replaceChildren(unifiedDiff(data?.diff || ''), data?.truncated ? h('p', { class: 'line' }, t('changes.cut')) : null);
+                diff.replaceChildren(...diffNodes(data));
               } catch (error) {
                 diff.replaceChildren(h('p', { class: 'err' }, error.message));
               }
@@ -4536,7 +4551,7 @@ function saveFolders(machine, memory) {
 function machineStatus(machine) {
   if (machine.status === 'connected') return { text: t('machine.online'), tone: 'on', icon: 'check' };
   if (machine.status === 'connecting') return { text: t('machine.connecting'), tone: 'wait', icon: 'spin' };
-  return { text: t('machine.unreachable_since', { seen: lastSeen(machine) }), tone: 'off', icon: 'off' };
+  return { text: unreachableText(machine), tone: 'off', icon: 'off' };
 }
 
 function sessionCounts(machine) {
@@ -4985,7 +5000,7 @@ function statsScreen() {
       const entry = asked.get(machine.id);
       const sessions = machine.sessions || [];
       let content;
-      if (machine.status !== 'connected') content = h('p', { class: 'hint' }, t('machine.unreachable_since', { seen: lastSeen(machine) }));
+      if (machine.status !== 'connected') content = h('p', { class: 'hint' }, unreachableText(machine));
       else if (!sessions.length) content = h('p', { class: 'hint' }, t('usage.open_session'));
       else if (!entry || (entry.loading && !entry.usage)) content = h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('usage.reading'));
       else if (entry.error && !entry.usage) content = [h('p', { class: 'err' }, entry.error), h('button', { class: 'btn sec small', type: 'button', onclick: () => load(machine) }, t('common.try_again'))];

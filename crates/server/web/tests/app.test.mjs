@@ -63,6 +63,7 @@ import {
   usageRows,
 } from '../app.js';
 import { setLanguage } from '../i18n.js';
+import { page as fakePage } from './harness.mjs';
 
 test('appBox follows the visible area, fills a layout shrunk for the keyboard, and gives up while pinch-zoomed', () => {
   assert.deepEqual(appBox({ offsetTop: 0, height: 844, scale: 1 }), { top: 0, height: 844, pinned: false });
@@ -2065,87 +2066,12 @@ test('images in user messages and tool results are kept, live and from a snapsho
 });
 
 // ---------------------------------------------------------------------------
-// The polished client: bugs the audit found, and the motion that must be able to turn off.
+// Fixes upstream's client made beside its redesign, on our screens.
 
-// A DOM with what the screens use beyond FakeElement: a tree with parents, classes, data attributes, queries.
-class Dom extends FakeElement {
-  constructor(tag) { super(tag); this.dataset = {}; this.parent = null; this.value = ''; }
-  get isConnected() { let n = this; while (n) { if (n.isRoot) return true; n = n.parent; } return false; }
-  get children() { return this.childNodes.filter((n) => n instanceof FakeElement); }
-  get classList() {
-    const el = this;
-    const names = () => String(el.className || '').split(' ').filter(Boolean);
-    return {
-      contains: (name) => names().includes(name),
-      toggle(name, force) { const on = force ?? !names().includes(name); el.className = (on ? [...new Set([...names(), name])] : names().filter((x) => x !== name)).join(' '); return on; },
-    };
-  }
-  append(...nodes) { super.append(...nodes); for (const n of nodes) if (n instanceof Dom) n.parent = this; }
-  replaceChildren(...nodes) { for (const n of this.childNodes) if (n instanceof Dom) n.parent = null; super.replaceChildren(...nodes); for (const n of nodes) if (n instanceof Dom) n.parent = this; }
-  remove() { if (this.parent) this.parent.childNodes = this.parent.childNodes.filter((n) => n !== this); this.parent = null; }
-  before(...nodes) { const at = this.parent.childNodes.indexOf(this); this.parent.childNodes.splice(at, 0, ...nodes); for (const n of nodes) n.parent = this.parent; }
-  replaceWith(node) { const at = this.parent.childNodes.indexOf(this); this.parent.childNodes[at] = node; node.parent = this.parent; this.parent = null; }
-  closest() { return null; }
-  querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; }
-  querySelectorAll(sel) {
-    if (sel.startsWith('button')) { // the sheet's focusable elements
-      return all(this).filter((n) => n !== this && (['BUTTON', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName) || n.hasAttribute?.('href') || (n.hasAttribute?.('tabindex') && n.getAttribute('tabindex') !== '-1')));
-    }
-    const classes = sel.replace(':scope > ', '').split('.').filter(Boolean);
-    const pool = sel.startsWith(':scope > ') ? this.children : all(this).filter((n) => n !== this);
-    return pool.filter((n) => classes.every((c) => String(n.className || '').split(' ').includes(c)));
-  }
-}
 const hasClass = (n, cls) => String(n.className || n.getAttribute?.('class') || '').split(' ').includes(cls);
-const textOf = (el) => el.textContent.replace(/\s+/g, ' ').trim();
-
-// Mounts a screen in a page of its own; `t` undoes the globals.
-function page(t, machines = []) {
-  const root = new Dom('div');
-  root.isRoot = true;
-  const appEl = new Dom('div');
-  appEl.className = 'app';
-  appEl.isRoot = true;
-  const sources = [];
-  const leaves = []; // the screens to leave before the page goes
-  globalThis.Node = FakeNode;
-  globalThis.document = {
-    createElement: (tag) => new Dom(tag),
-    createElementNS: (_, tag) => new Dom(tag),
-    querySelector: () => appEl,
-    addEventListener() {},
-    removeEventListener() {},
-    activeElement: null,
-    visibilityState: 'visible',
-  };
-  globalThis.location = { hash: '' };
-  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
-  globalThis.requestAnimationFrame = (fn) => setImmediate(fn);
-  globalThis.cancelAnimationFrame = () => {};
-  globalThis.EventSource = class {
-    constructor(url) { this.url = url; this.readyState = 1; this.l = {}; sources.push(this); }
-    addEventListener(name, fn) { (this.l[name] ||= []).push(fn); }
-    close() { this.readyState = 2; }
-    fire(name, data) { for (const fn of this.l[name] || []) fn({ data: JSON.stringify(data) }); }
-  };
-  globalThis.EventSource.CLOSED = 2;
-  const bar = new Dom('p');
-  app.useShell(root, bar);
-  app.useTexts(botCatalog);
-  Object.assign(app.state, { machines, linked: true, tried: true, filter: null, latest: new Map(), openShown: false });
-  t.mock.method(globalThis, 'fetch', async (path, request) => answer({ ok: true, success: true, data: {}, session: 's9', _path: path, _body: request?.body }));
-  t.after(() => {
-    for (const leave of leaves) leave();
-    for (const name of ['document', 'Node', 'location', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'EventSource']) delete globalThis[name];
-    app.useTexts(null);
-    Object.assign(app.state, { machines: null, linked: false, tried: false });
-  });
-  return { root, appEl, bar, sources, leaves };
-}
-const studio = (sessions, extra = {}) => ({ id: 'm', name: 'studio', os: 'macos', host: true, status: 'connected', lastSeen: Date.now(), sessions, ...extra });
 
 // P20 2b
-test.skip('a changed file’s diff never prints «null» and says when it was cut short', () => {
+test('a changed file’s diff never prints «null» and says when it was cut short', () => {
   fakeDom();
   const holder = new FakeElement('div');
   holder.replaceChildren(...app.diffNodes({ diff: '@@ -1 +1 @@\n-a\n+b' }));
@@ -2157,28 +2083,44 @@ test.skip('a changed file’s diff never prints «null» and says when it was cu
   delete globalThis.document; delete globalThis.Node;
 });
 
-// The conversation of session `id` on machine `m`: its stream (fire its events) and its page.
-function conversationOf(t, session, machine = studio([session])) {
-  const env = page(t, [machine]);
-  const view = app.conversation('m', session.id);
-  env.leaves.push(() => view.leave());
-  return { ...env, view, stream: env.sources.find((s) => s.url.startsWith('api/session')) };
-}
-const classed = (root, cls) => all(root).filter((n) => hasClass(n, cls));
-
-// P20 2b
-test.skip('an ended or failed session that sent no conversation stops loading and offers a new session in its folder', async (t) => {
-  const { root, stream } = conversationOf(t, { id: 's4', state: 'error', title: 'Fix relay', cwd: '/work/api-server' });
-  assert.match(root.textContent, /Loading the conversation…/);
-  stream.fire('ended', { reason: 'that session’s agent stopped: the agent exited with code 3' });
-  await settle();
-  assert.doesNotMatch(root.textContent, /Loading the conversation…/);
-  const card = classed(root, 'ended')[0];
+// P20 2b (adapted: our conversation screen, through harness.mjs's page)
+test('an ended or failed session that sent no conversation stops loading and says why, without the empty-conversation line', async () => {
+  const p = fakePage({});
+  p.state.machines[0].sessions[0].state = 'error';
+  await p.settle();
+  assert.match(p.screen.textContent, /Loading the conversation…/);
+  p.ended({ reason: 'that session’s agent stopped: the agent exited with code 3' });
+  await p.settle();
+  assert.doesNotMatch(p.screen.textContent, /Loading the conversation…/);
+  const card = p.screen.find((e) => e.className === 'ended');
   assert.equal(card.hidden, false);
-  assert.ok(card.className.includes('error'), 'a failed session is marked as an error');
-  assert.equal(textOf(card.childNodes[0]), 'This session stopped with an error');
-  assert.match(textOf(card), /That session’s agent stopped: the agent exited with code 3/);
-  assert.ok(buttonNamed(card, 'New session in api-server'), 'the way on');
-  assert.equal(classed(root, 'composer')[0].hidden, true, 'no composer for a session that is over');
-  assert.doesNotMatch(root.textContent, /No messages yet/);
+  assert.equal(card.textContent, 'This session ended: that session’s agent stopped: the agent exited with code 3.');
+  assert.equal(p.seen().send, 'blocked', 'nothing can be sent to a session that is over');
+  assert.equal(p.field().disabled, true);
+  assert.deepEqual(p.seen().transcript, []);
+  assert.doesNotMatch(p.screen.textContent, /No messages yet/);
+});
+
+test('a machine never seen says it is not reachable once, on the Inbox, the Machines screen and in its conversation', async () => {
+  const never = { id: 'm', name: 'pc', os: 'linux', status: 'unreachable', sessions: [{ id: 's', title: 'T', cwd: '/w', state: 'idle' }] };
+  const p = fakePage({});
+  p.state.machines = [never];
+  p.view.machines();
+  await p.settle();
+  assert.equal(p.screen.find((e) => e.className === 'ended').textContent, "pc is not reachable. Messages can't be sent until it is back.");
+  p.view.leave();
+  p.location.hash = '#/';
+  p.context.route();
+  await p.settle();
+  assert.equal(p.screen.find((e) => e.className === 'notice').textContent, 'pc not reachable');
+  p.location.hash = '#/machines';
+  p.context.route();
+  await p.settle();
+  assert.equal(p.screen.find((e) => e.attrs.id === 'm-m-d').textContent, 'Linux · Not reachable');
+  // Seen before: when, once.
+  p.state.machines = [{ ...never, lastSeen: Date.now() }];
+  p.location.hash = '#/';
+  p.context.route();
+  await p.settle();
+  assert.match(p.screen.find((e) => e.className === 'notice').textContent, /^pc not reachable · last seen \d/);
 });
