@@ -2923,6 +2923,198 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Every private bot route, reading or changing, is behind the guard
+    /// browsing is behind, and refuses what a page elsewhere sends; the
+    /// shell carries the bots' texts.
+    #[test]
+    fn every_bot_route_sits_behind_the_same_guard_as_browsing() {
+        let dir = std::env::temp_dir().join(format!("gss-web-bots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // No server answers for this machine here: the hub can't reach it.
+        let hub = Hub::start(
+            crate::paths::Paths::in_dir(&dir.join("state")),
+            "test".into(),
+            &[],
+        );
+        let auth = Auth {
+            local: false,
+            prefix: "secret".into(),
+            machine: Mutex::new(Some((Instant::now(), machine("me@example.com").unwrap()))),
+            push: None,
+            workspaces: None,
+            favourites: None,
+            theme: Default::default(),
+        };
+        let send = |method: &str, target: &str, head: &str, body: &str| {
+            served(
+                &hub,
+                &auth,
+                &format!(
+                    "{method} /secret{target} HTTP/1.1\r\nHost: box.tail1.ts.net\r\n{head}\
+                     Content-Length: {}\r\n\r\n{body}",
+                    body.len()
+                ),
+            )
+        };
+        let reads = [
+            ("/api/bots", vec!["machine"]),
+            ("/api/bot-assignments", vec!["machine", "botId"]),
+            (
+                "/api/bot-assignment-replies",
+                vec!["machine", "botId", "assignmentId"],
+            ),
+            (
+                "/api/bot-assignment-run",
+                vec!["machine", "botId", "assignmentId"],
+            ),
+            ("/api/bot-daily", vec!["machine", "botId"]),
+        ];
+        let query = |fields: &[&str], machine: &str| {
+            fields
+                .iter()
+                .map(|field| match *field {
+                    "machine" => format!("machine={machine}"),
+                    field => format!("{field}=x"),
+                })
+                .collect::<Vec<_>>()
+                .join("&")
+        };
+        let writes = [
+            (
+                "/api/bot-assignments",
+                json!({"machine": "this", "botId": "b", "submissionId": "s", "text": "t"}),
+            ),
+            (
+                "/api/bot-assignment-replies",
+                json!({"machine": "this", "botId": "b", "assignmentId": "a", "replyId": "r",
+                    "text": "t"}),
+            ),
+            (
+                "/api/bot-assignment-run",
+                json!({"machine": "this", "botId": "b", "assignmentId": "a"}),
+            ),
+            (
+                "/api/bot-daily",
+                json!({"machine": "this", "botId": "b", "daily": null}),
+            ),
+            ("/api/bot-delete", json!({"machine": "this", "botId": "b"})),
+        ];
+        let owner = "Tailscale-User-Login: me@example.com\r\n";
+        let json = "Content-Type: application/json\r\n";
+
+        // Refused exactly as browsing is: without tailscale serve's owner,
+        // or as someone else.
+        for login in [None, Some("you@example.com")] {
+            let browse = get_as(&hub, &auth, "/api/browse?machine=this", login);
+            assert_eq!(browse.0, 403, "{login:?}");
+            for (path, fields) in &reads {
+                let target = format!("{path}?{}", query(fields, "this"));
+                assert_eq!(get_as(&hub, &auth, &target, login), browse, "{target}");
+            }
+            let head = login
+                .map(|login| format!("Tailscale-User-Login: {login}\r\n{json}"))
+                .unwrap_or_else(|| json.to_string());
+            for (path, body) in &writes {
+                let posted = send("POST", path, &head, &body.to_string());
+                assert_eq!(posted, browse, "{path} {login:?}");
+            }
+        }
+
+        // The owner: a machine not in the list is not there; this one does
+        // not answer here.
+        let me = Some("me@example.com");
+        let nope = (404, json!({"error": "there is no machine \"nope\""}));
+        for (path, fields) in &reads {
+            let unknown = format!("{path}?{}", query(fields, "nope"));
+            assert_eq!(get_as(&hub, &auth, &unknown, me), nope, "{unknown}");
+            let target = format!("{path}?{}", query(fields, "this"));
+            let (status, unreachable) = get_as(&hub, &auth, &target, me);
+            assert_eq!(status, 502, "{target}");
+            assert!(unreachable["error"].is_string(), "{unreachable}");
+            // Each field it reads is asked for.
+            for missing in fields {
+                let rest: Vec<&str> = fields.iter().copied().filter(|f| f != missing).collect();
+                let target = format!("{path}?{}", query(&rest, "this"));
+                assert_eq!(
+                    get_as(&hub, &auth, &target, me),
+                    (400, json!({"error": format!("{missing} is required")})),
+                    "{target}"
+                );
+            }
+        }
+        for (path, body) in &writes {
+            let as_owner = |head: &str, body: &Value| send("POST", path, head, &body.to_string());
+            let mut unknown = body.clone();
+            unknown["machine"] = json!("nope");
+            assert_eq!(
+                as_owner(&format!("{owner}{json}"), &unknown),
+                nope,
+                "{path}"
+            );
+            assert_eq!(as_owner(&format!("{owner}{json}"), body).0, 502, "{path}");
+            // Only its fields.
+            let mut extra = body.clone();
+            extra["more"] = json!(1);
+            assert_eq!(as_owner(&format!("{owner}{json}"), &extra).0, 400, "{path}");
+            // JSON only, from its own pages only.
+            let text = "Content-Type: text/plain\r\n";
+            assert_eq!(as_owner(&format!("{owner}{text}"), body).0, 415, "{path}");
+            for elsewhere in [
+                "Sec-Fetch-Site: cross-site\r\n",
+                "Origin: https://evil.example\r\n",
+            ] {
+                let refused = as_owner(&format!("{owner}{json}{elsewhere}"), body);
+                assert_eq!(refused.0, 403, "{path} {elsewhere}");
+            }
+            // A body past the limit is refused before it is read.
+            let large = served(
+                &hub,
+                &auth,
+                &format!(
+                    "POST /secret{path} HTTP/1.1\r\nHost: box.tail1.ts.net\r\n{owner}{json}\
+                     Content-Length: {}\r\n\r\n",
+                    BODY_LIMIT + 1
+                ),
+            );
+            assert_eq!(large.0, 413, "{path}");
+        }
+
+        // Any other method is not served, there or on the other routes.
+        for path in [
+            "/api/bots",
+            "/api/bot-assignments",
+            "/api/bot-assignment-replies",
+            "/api/bot-assignment-run",
+            "/api/bot-daily",
+            "/api/bot-delete",
+            "/api/file",
+            "/api/git",
+            "/api/workspaces",
+            "/api/favourites",
+            "/api/theme",
+        ] {
+            assert_eq!(send("PUT", path, owner, "").0, 405, "PUT {path}");
+        }
+        assert_eq!(get_as(&hub, &auth, "/api/bot-delete", me).0, 405);
+        for path in ["/api/bots", "/api/file", "/api/git", "/api/theme"] {
+            let posted = send("POST", path, &format!("{owner}{json}"), "{}");
+            assert_eq!(posted.0, 405, "POST {path}");
+        }
+
+        // A machine whose server has no bots says so.
+        assert_eq!(
+            failed(Failure::Unsupported("no bots here".into())),
+            Err((501, "no bots here".into()))
+        );
+        // The shell carries the bots' texts where its placeholder was.
+        let index = std::str::from_utf8(localized_index(FILES[0].2)).unwrap();
+        assert!(!index.contains("<!--BOT_TEXT-->"));
+        assert!(index.contains("\"phone.bots."), "no bot texts");
+        hub.stop();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn the_phone_makes_only_the_desktop_requests_offered_to_it() {
         for method in [

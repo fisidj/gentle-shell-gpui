@@ -4385,6 +4385,79 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     }
 
     #[test]
+    fn every_bot_request_is_refused_to_a_paired_device_and_a_tailnet_non_owner() {
+        let files = Files::new("bot-gate");
+        let server = restored_server(&files.0.join("state"), no_agent, &[]);
+        let (b, a) = ("1234567890abcdef", "abcdef1234567890");
+        let requests = [
+            (
+                json!({"type":"bot_create","id":"1","bot":{"name":"N","instructions":"I","cwd":files.project()}}),
+                "create a private bot",
+            ),
+            (json!({"type":"bot_list","id":"2"}), "list private bots"),
+            (
+                json!({"type":"bot_delete","id":"3","botId":b}),
+                "delete a private bot",
+            ),
+            (
+                json!({"type":"bot_activation_daily_set","id":"4","botId":b,"daily":null}),
+                "configure private bot activations",
+            ),
+            (
+                json!({"type":"bot_activation_daily_get","id":"5","botId":b}),
+                "read private bot activations",
+            ),
+            (
+                json!({"type":"bot_activation_event","id":"6","botId":b,"workKey":"k","occurrenceId":"o","text":"t"}),
+                "admit a private bot activation event",
+            ),
+            (
+                json!({"type":"bot_assignment_submit","id":"7","botId":b,"submissionId":"s","text":"t"}),
+                "submit a private bot assignment",
+            ),
+            (
+                json!({"type":"bot_assignment_list","id":"8","botId":b}),
+                "list private bot assignments",
+            ),
+            (
+                json!({"type":"bot_assignment_start","id":"9","botId":b,"assignmentId":a}),
+                "start a private bot assignment",
+            ),
+            (
+                json!({"type":"bot_assignment_status","id":"10","botId":b,"assignmentId":a}),
+                "read a private bot assignment run",
+            ),
+            (
+                json!({"type":"bot_assignment_reply_append","id":"11","botId":b,"assignmentId":a,"replyId":"r","text":"t"}),
+                "append a private bot assignment reply",
+            ),
+            (
+                json!({"type":"bot_assignment_reply_list","id":"12","botId":b,"assignmentId":a}),
+                "list private bot assignment replies",
+            ),
+        ];
+        for (via, refusal) in [
+            (Via::Paired, "a paired device may not"),
+            (
+                Via::Tailnet { owner: false },
+                "only this machine's owner may",
+            ),
+        ] {
+            let (number, client) = connect(&server);
+            server.state.lock().unwrap().client(number).unwrap().via = via;
+            for (request, action) in &requests {
+                assert!(server.handle(number, request));
+                assert_eq!(
+                    received(&client),
+                    json!({"type":"error","id":request["id"],"message":format!("{refusal} {action}")}),
+                    "{via:?}"
+                );
+            }
+        }
+        assert!(!server.paths.bots().exists());
+    }
+
+    #[test]
     fn a_never_started_session_closes_at_once_or_when_its_undo_ends() {
         let files = Files::new("lazy-close");
         let project = files.project();
