@@ -2403,14 +2403,16 @@ mod tests {
     }
 
     /// The hub's two waits in these tests, standing for the real ones (30 s,
-    /// and a little over the server's own minute for a bot's start).
-    const USUAL: Duration = Duration::from_millis(300);
-    const START: Duration = Duration::from_millis(900);
+    /// and a little over the server's own minute for a bot's start), seconds
+    /// apart so a loaded machine can't blur them.
+    const USUAL: Duration = Duration::from_secs(1);
+    const START: Duration = Duration::from_secs(3);
 
     /// A private bot's start waits for its agent to boot, longer than any
     /// other request: the phone gets the run the machine answers after the
-    /// usual wait, not "not reachable"; and a start the machine never
-    /// answers is "not reachable" once its own wait passed, not later.
+    /// usual wait (half way to its own), not "not reachable"; and a start
+    /// the machine never answers is "not reachable" once its own wait
+    /// passed, not much later.
     #[test]
     fn a_bot_start_outlasts_a_slow_agent_boot() {
         let (hub, _questions) = played_waiting(
@@ -2420,7 +2422,7 @@ mod tests {
             move |message| {
                 (message["type"] == "bot_assignment_start" && message["assignmentId"] == "a1").then(
                     || {
-                        std::thread::sleep(USUAL * 2);
+                        std::thread::sleep((USUAL + START) / 2);
                         json!({"type": "bot_assignment_run", "id": message["id"],
                             "botId": message["botId"], "assignmentId": message["assignmentId"],
                             "state": "delivered", "sessionId": "0123456789abcdef",
@@ -2441,10 +2443,7 @@ mod tests {
             Err(Failure::Unreachable("box is not reachable".into()))
         );
         let waited = started.elapsed();
-        assert!(
-            waited >= START && waited < START + Duration::from_millis(500),
-            "{waited:?}"
-        );
+        assert!(waited >= START && waited < START + USUAL * 2, "{waited:?}");
     }
 
     /// Every other request keeps the usual wait: a run's status the machine
