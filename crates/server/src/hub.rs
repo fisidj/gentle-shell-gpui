@@ -1188,55 +1188,120 @@ impl Rules {
     }
 }
 
-/// Whether the folder `cwd` is absolute as `rules` read it, so a name
-/// joined to it stays in it: `/…` on Unix; on Windows `C:\…` or a path
-/// starting with two separators (a UNC, `\\?\` or `\\.\` path), never a
-/// drive-relative one (`C:`, `C:x`) or one rooted without a drive; either
-/// kind on a system not said.
-fn absolute_folder(rules: Rules, cwd: &str) -> bool {
-    let separator = |c: char| c == '/' || c == '\\';
-    let windows = (cwd.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-        && cwd.as_bytes().get(1) == Some(&b':')
-        && cwd[2..].starts_with(separator))
-        || (cwd.starts_with(separator) && cwd[1..].starts_with(separator));
-    match rules {
-        Rules::Windows => windows,
-        Rules::Unix => cwd.starts_with('/'),
-        Rules::Unknown => windows || cwd.starts_with('/'),
+/// Where an absolute path starts, as its machine reads it ([`rooted`]).
+#[derive(Debug)]
+enum Root<'a> {
+    /// `/`, on Unix.
+    Slash,
+    /// A drive (`C:`): `C:\`, or verbatim, `\\?\C:\`.
+    Drive(&'a str),
+    /// A share (server, share): `\\server\share\`, or verbatim,
+    /// `\\?\UNC\server\share\`.
+    Share(&'a str, &'a str),
+    /// Any other start with two separators (`\\.\…`, `\\?\Volume{…}\…`):
+    /// the same as nothing else, so only a path relative to a folder there
+    /// is read.
+    Device,
+}
+
+/// The absolute path `path` as `rules` read it: where it starts, and the
+/// rest of it; none when it isn't absolute there (relative, rooted without
+/// a drive, or relative to a drive's current folder: `C:`, `C:x`). On
+/// Windows either separator may be written anywhere, the browse answer's
+/// `/` included (`//?/UNC/server/share/…`); on a system not said, a Windows
+/// path or one from `/`.
+fn rooted(rules: Rules, path: &str) -> Option<(Root<'_>, &str)> {
+    fn separator(c: char) -> bool {
+        c == '/' || c == '\\'
     }
+    /// `C:\…`: that drive, and what follows its root.
+    fn drive(path: &str) -> Option<(Root<'_>, &str)> {
+        let bytes = path.as_bytes();
+        (bytes.first().is_some_and(u8::is_ascii_alphabetic)
+            && bytes.get(1) == Some(&b':')
+            && path[2..].starts_with(separator))
+        .then(|| (Root::Drive(&path[..2]), &path[3..]))
+    }
+    /// `server\share\…`: that share, and what follows its root.
+    fn share(path: &str) -> Option<(Root<'_>, &str)> {
+        let (server, rest) = path.split_once(separator)?;
+        let (share, rest) = rest.split_once(separator).unwrap_or((rest, ""));
+        let named = |name: &str| !matches!(name, "" | "." | "..");
+        (named(server) && named(share)).then_some((Root::Share(server, share), rest))
+    }
+    if rules == Rules::Unix {
+        return path.strip_prefix('/').map(|rest| (Root::Slash, rest));
+    }
+    if let Some(found) = drive(path) {
+        return Some(found);
+    }
+    let Some(after) = path
+        .strip_prefix(separator)
+        .and_then(|rest| rest.strip_prefix(separator))
+    else {
+        return path
+            .strip_prefix('/')
+            .filter(|_| rules == Rules::Unknown)
+            .map(|rest| (Root::Slash, rest));
+    };
+    Some(match after.split_once(separator) {
+        Some(("?", verbatim)) => drive(verbatim)
+            .or_else(|| {
+                let (unc, rest) = verbatim.split_once(separator)?;
+                share(rest).filter(|_| unc.eq_ignore_ascii_case("UNC"))
+            })
+            .unwrap_or((Root::Device, verbatim)),
+        Some((".", device)) => (Root::Device, device),
+        _ => share(after).unwrap_or((Root::Device, after)),
+    })
 }
 
 /// The file `path` names in the session folder `cwd`, written as `cwd`'s
 /// machine writes paths, or why it is refused: `path` relative to the
-/// folder, or absolute inside it, judged by its text alone before any
-/// machine is asked, by the machine's [`Rules`]; a folder that isn't
-/// absolute there ([`absolute_folder`]) has no file. `.` and `..` are
-/// resolved, and nothing may leave the folder. On Windows, and on a system
-/// not said, both `\` and `/` separate; an absolute path must start with a
-/// drive (`C:\`), so another drive, a UNC, `\\?\` or `\\.\` path, a path
-/// rooted without a drive and a drive-relative one (`C:x`) are refused, and
-/// so is a name Windows reads as another file ([`windows_name`]).
+/// folder, or absolute inside it in any spelling of it the machine reads as
+/// it ([`rooted`]: on Windows any letter case, `\` or `/`, and a drive or
+/// share written verbatim as the same), judged by its text alone before
+/// any machine is asked, by the machine's [`Rules`]; a folder that isn't
+/// absolute there has no file. `.` and `..` are resolved, and nothing may
+/// leave the folder; what is named is always `cwd` as listed with the
+/// names inside it. On Windows, and on a system not said, both `\` and `/`
+/// separate, another drive or share, a `\\.\` path, a path rooted without a
+/// drive and a drive-relative one (`C:x`) are refused, and so is a name
+/// Windows reads as another file ([`windows_name`]).
 fn session_file(rules: Rules, cwd: &str, path: &str) -> Result<String, &'static str> {
-    if !absolute_folder(rules, cwd) {
-        return Err(NO_FOLDER);
-    }
+    let (root, inside) = rooted(rules, cwd).ok_or(NO_FOLDER)?;
     let windows = rules != Rules::Unix;
     let separator = move |c: char| c == '/' || (windows && c == '\\');
-    let folder = resolved(cwd.split(separator));
-    let (start, asked) = if windows && path.starts_with(separator) {
-        return Err(OUTSIDE);
-    } else if path.starts_with(separator) {
-        (Vec::new(), path)
-    } else if windows
-        && path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-        && path.as_bytes().get(1) == Some(&b':')
-    {
-        if !path[2..].starts_with(separator) {
+    let same = |a: &str, b: &str| {
+        if rules == Rules::Windows {
+            a.to_lowercase() == b.to_lowercase()
+        } else {
+            a == b
+        }
+    };
+    let folder = resolved(inside.split(separator));
+    let (start, asked) = match rooted(rules, path) {
+        Some((from, asked)) => {
+            let within = match (from, &root) {
+                (Root::Slash, Root::Slash) => true,
+                (Root::Drive(a), Root::Drive(b)) => same(a, b),
+                (Root::Share(a, x), Root::Share(b, y)) => same(a, b) && same(x, y),
+                _ => false,
+            };
+            if !within {
+                return Err(OUTSIDE);
+            }
+            (Vec::new(), asked)
+        }
+        // Rooted without a drive, or relative to a drive's current folder.
+        None if windows
+            && (path.starts_with(separator)
+                || (path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                    && path.as_bytes().get(1) == Some(&b':'))) =>
+        {
             return Err(OUTSIDE);
         }
-        (vec![&path[..2]], &path[3..])
-    } else {
-        (folder.clone(), path)
+        None => (folder.clone(), path),
     };
     let parts: Vec<&str> = asked.split(separator).collect();
     if windows
@@ -1247,13 +1312,6 @@ fn session_file(rules: Rules, cwd: &str, path: &str) -> Result<String, &'static 
         return Err(NOT_A_NAME);
     }
     let whole = resolved(start.into_iter().chain(parts));
-    let same = |a: &&str, b: &&str| {
-        if rules == Rules::Windows {
-            a.to_lowercase() == b.to_lowercase()
-        } else {
-            a == b
-        }
-    };
     if whole.len() < folder.len() || !folder.iter().zip(&whole).all(|(a, b)| same(a, b)) {
         return Err(OUTSIDE);
     }
@@ -1749,7 +1807,7 @@ mod tests {
             r"..\outside.txt",
             r"D:\Users\me\web\a.md",
             r"\\server\share\a.md",
-            r"\\?\C:\Users\me\web\a.md",
+            r"\\?\C:\Users\me\web-2\a.md",
             r"\\.\pipe\x",
             "C:x",
         ] {
@@ -1927,13 +1985,143 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// R3-001: a file inside the folder is read in every form the phone may
+    /// send: its path in the folder (what Files sends: the listed names
+    /// joined with `/`), or an absolute path inside it in any spelling its
+    /// machine reads as that folder, the browse answer's (`/` between
+    /// names, a UNC or verbatim folder as `//?/UNC/…` or `//?/C:/…`)
+    /// included. On Windows letters compare in any case, `\` is `/`, and a
+    /// drive or share written verbatim (`\\?\C:\`, `\\?\UNC\server\share\`)
+    /// is that drive or share; on Unix a path compares as written. What is
+    /// read is always the folder as listed with the names inside it; nothing
+    /// outside it is let through.
+    #[test]
+    fn a_file_inside_is_read_in_every_spelling_of_its_folder() {
+        let drive = [
+            r"C:\Users\me\web",
+            "C:/Users/me/web",
+            r"c:\USERS\me\WEB",
+            r"\\?\C:\Users\me\web",
+            "//?/C:/Users/me/web",
+            r"\\?\c:\users\me\web",
+        ];
+        let drive_outside = [
+            "C:/Users/me/web-2/a.md",
+            "C:/Users/me/a.md",
+            "//?/C:/Users/me/web/../web-2/a.md",
+            r"\\?\D:\Users\me\web\a.md",
+            r"\\.\C:\Users\me\web\a.md",
+            "//./C:/Users/me/web/a.md",
+            "//server/share/web/a.md",
+            "//?/UNC/server/share/web/a.md",
+            "/Users/me/web/a.md",
+        ];
+        let share = [
+            r"\\server\share\web",
+            "//server/share/web",
+            r"\\SERVER\Share\WEB",
+            r"\\?\UNC\server\share\web",
+            "//?/UNC/server/share/web",
+            "//?/unc/Server/share/web",
+        ];
+        let share_outside = [
+            "//server/other/web/a.md",
+            "//other/share/web/a.md",
+            "//server/share/a.md",
+            "//?/UNC/server/share/web-2/a.md",
+            r"\\.\UNC\server\share\web\a.md",
+            "C:/Users/me/web/a.md",
+            "/server/share/web/a.md",
+        ];
+        // On Windows: the folder as its machine lists it, and the spellings
+        // of that folder a path may start with.
+        for (cwd, spellings, outside) in [
+            (r"C:\Users\me\web", &drive, &drive_outside[..]),
+            (r"\\?\C:\Users\me\web", &drive, &drive_outside),
+            ("//?/C:/Users/me/web", &drive, &drive_outside),
+            (r"\\?\UNC\server\share\web", &share, &share_outside),
+            (r"\\server\share\web", &share, &share_outside),
+        ] {
+            let (hub, questions) = file_server(cwd, b"x", 1, false);
+            runs(&hub, Some("windows"));
+            let named = format!(r"{cwd}\notes\a.md");
+            let shown = named.replace('\\', "/");
+            let mut asked = vec!["notes/a.md".to_string()];
+            for root in spellings {
+                asked.push(format!("{root}/notes/a.md"));
+                asked.push(format!(r"{root}\notes\a.md"));
+                asked.push(format!("{root}/../web/notes/./a.md"));
+            }
+            for path in &asked {
+                let read = hub.read_file("m", "s1", path);
+                assert_eq!(
+                    read.as_ref().map(|file| &file["path"]),
+                    Ok(&json!(shown)),
+                    "{cwd} {path}"
+                );
+                assert_eq!(questions.recv().unwrap()["path"], named, "{cwd} {path}");
+            }
+            for path in outside {
+                assert_eq!(
+                    hub.read_file("m", "s1", path),
+                    Err(Failure::Refused(OUTSIDE.into())),
+                    "{cwd} {path}"
+                );
+            }
+        }
+        // A device folder (`\\.\`): only a path relative to it.
+        let (hub, questions) = file_server("//./C:/Users/me/web", b"x", 1, false);
+        runs(&hub, Some("windows"));
+        for path in ["//./C:/Users/me/web/a.md", "C:/Users/me/web/a.md"] {
+            assert_eq!(
+                hub.read_file("m", "s1", path),
+                Err(Failure::Refused(OUTSIDE.into())),
+                "{path}"
+            );
+        }
+        assert!(hub.read_file("m", "s1", "a.md").is_ok());
+        assert_eq!(
+            questions.recv().unwrap()["path"],
+            r"//./C:/Users/me/web\a.md"
+        );
+
+        // On Unix: as written, the browse answer's spelling being the
+        // folder's own.
+        let (hub, questions) = file_server("/home/me/web", b"x", 1, false);
+        runs(&hub, Some("linux"));
+        for path in [
+            "notes/a.md",
+            "/home/me/web/notes/a.md",
+            "//home/me/web/notes/a.md",
+            "/home/me/./web/../web/notes/a.md",
+        ] {
+            assert!(hub.read_file("m", "s1", path).is_ok(), "{path}");
+            assert_eq!(
+                questions.recv().unwrap()["path"],
+                "/home/me/web/notes/a.md",
+                "{path}"
+            );
+        }
+        for path in [
+            "/home/me/Web/notes/a.md",
+            "/HOME/me/web/notes/a.md",
+            "/home/me/web-2/notes/a.md",
+        ] {
+            assert_eq!(
+                hub.read_file("m", "s1", path),
+                Err(Failure::Refused(OUTSIDE.into())),
+                "{path}"
+            );
+        }
+    }
+
     /// Where a path names a file, by its text alone and as the session's
     /// machine writes paths: relative to the folder or absolute inside it,
     /// `.` and `..` resolved; on Windows (as its machine says) either
-    /// separator, any letter case, and never a drive change, a UNC,
-    /// `\\?\` or `\\.\` path, a path rooted without a drive, a drive-relative
-    /// one, a stream (`name:stream`), a name ending in a dot or a space, or
-    /// a device name.
+    /// separator, any letter case, a drive written verbatim (`\\?\C:\`) as
+    /// that drive, and never another drive or share, a `\\.\` path, a path
+    /// rooted without a drive, a drive-relative one, a stream
+    /// (`name:stream`), a name ending in a dot or a space, or a device name.
     #[test]
     fn a_path_names_a_file_of_the_session_folder_by_its_text_alone() {
         let unix = "/home/me/web";
@@ -1994,6 +2182,8 @@ mod tests {
             ("C:/Users/me/web/notes/a.md", a),
             (r"c:\users\ME\web\notes\a.md", a),
             (r"C:\Users\me\web\..\web\notes\a.md", a),
+            (r"\\?\C:\Users\me\web\notes\a.md", a),
+            ("//?/c:/users/me/web/notes/a.md", a),
             (".", windows),
         ] {
             assert_eq!(
@@ -2025,7 +2215,8 @@ mod tests {
             "//server/share/a.md",
             r"\/server/share/a.md",
             r"/\server\share\a.md",
-            r"\\?\C:\Users\me\web\a.md",
+            r"\\?\C:\Users\me\web-2\a.md",
+            r"\\?\D:\Users\me\web\a.md",
             r"\\?\UNC\server\share\a.md",
             r"\\.\pipe\x",
             r"\\.\C:\Users\me\web\a.md",
@@ -2077,7 +2268,8 @@ mod tests {
             );
         }
 
-        // A UNC or verbatim folder: what is inside it, relative to it.
+        // A UNC or verbatim folder: what is inside it, relative to it or
+        // absolute in its own spelling.
         for cwd in [r"\\server\share\web", r"\\?\C:\Users\me\web"] {
             assert_eq!(
                 session_file(Rules::Windows, cwd, "notes/a.md"),
@@ -2091,7 +2283,7 @@ mod tests {
             );
             assert_eq!(
                 session_file(Rules::Windows, cwd, &format!(r"{cwd}\a.md")),
-                Err(OUTSIDE)
+                Ok(format!(r"{cwd}\a.md"))
             );
         }
         // A session at a drive's root covers that drive.
