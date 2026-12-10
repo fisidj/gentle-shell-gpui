@@ -361,6 +361,21 @@ function openSheet(title, content, { full = false } = {}) {
   return { close, body };
 }
 
+// A text field as tall as its text (the CSS caps it), `fitted` the length of
+// the text it was last fitted to; answers the length it is fitted to now.
+// Text that only grew grows it, when it needs more: folding it to one line
+// to measure would shift what is above it on every key. Text taken out
+// measures it anew.
+function fitField(input, fitted) {
+  if (input.value.length >= fitted) {
+    if (input.scrollHeight > (parseFloat(input.style.height) || 0)) input.style.height = `${input.scrollHeight}px`;
+  } else {
+    input.style.height = 'auto';
+    input.style.height = `${input.scrollHeight}px`;
+  }
+  return input.value.length;
+}
+
 // A computer's pointer (a mouse or a trackpad, which hovers): there, as in
 // the desktop app, Enter sends and the composer takes the focus.
 const hasMouse = () => Boolean(globalThis.matchMedia?.('(hover: hover) and (pointer: fine)').matches);
@@ -2691,21 +2706,16 @@ function conversation(machineId, sessionId) {
   const resized = new ResizeObserver(follow);
   resized.observe(tx);
 
-  // The field as tall as its text (the CSS caps it). Text that only grew
-  // grows it, when it needs more: folding it to one line to measure would
-  // shift the transcript above on every key. Text taken out measures it
+  // The field as tall as its text (`fitField`); text taken out measures it
   // anew, and the transcript keeps the place it had meanwhile.
   let fitted = 0; // the length of the text the field was last fitted to
   function grow() {
-    const shorter = input.value.length < fitted;
-    fitted = input.value.length;
-    if (!shorter) {
-      if (input.scrollHeight > (parseFloat(input.style.height) || 0)) input.style.height = `${input.scrollHeight}px`;
+    if (input.value.length >= fitted) {
+      fitted = fitField(input, fitted);
       return;
     }
     const top = tx.scrollTop;
-    input.style.height = 'auto';
-    input.style.height = `${input.scrollHeight}px`;
+    fitted = fitField(input, fitted);
     if (tx.scrollTop !== top) tx.scrollTop = top;
   }
 
