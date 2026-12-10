@@ -172,6 +172,13 @@ const NOT_OWNER_LOGIN: &str = "only this machine's owner may sign in to its prov
 /// How long an agent has to say which conversation file it writes.
 const FILE_DEADLINE: Duration = Duration::from_secs(5);
 
+/// How long a bot's agent has to say which conversation it writes when it
+/// starts ([`Server::spawn_bot`]) before its start counts as failed: as long
+/// as a slow boot takes. On a slow PC Gentle Shell answers in about 5 s
+/// alone and 20-30 s when several start together; an ordinary session's
+/// agent is never waited for, its clients see it starting.
+const BOT_START_DEADLINE: Duration = Duration::from_secs(60);
+
 /// Serve at the endpoint in `paths`, and on the tailnet when `options` say
 /// so, until a client asks the server to stop.
 pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
@@ -250,6 +257,7 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
             retry: None,
         }),
         spawn: Server::spawn_agent,
+        bot_start: BOT_START_DEADLINE,
         started: std::sync::Condvar::new(),
     });
     server.restore();
@@ -402,6 +410,9 @@ struct Server {
     web: Mutex<Web>,
     /// How it starts an agent: [`Server::spawn_agent`], a stand-in in tests.
     spawn: Spawn,
+    /// How long a bot's agent has to answer when it starts:
+    /// [`BOT_START_DEADLINE`], shorter in tests.
+    bot_start: Duration,
     /// Woken, with `state`, each time a start of a session's agent ends
     /// ([`Session::starting`]).
     started: std::sync::Condvar,
@@ -1830,13 +1841,28 @@ impl Server {
                 } else {
                     "read a private bot assignment run"
                 })?;
-                let run = self.assignment_run(&bot_id, &assignment_id, start)?;
-                let (mut reply, _) = run_summary(&self.state.lock().unwrap(), run.as_ref());
-                reply["type"] = json!("bot_assignment_run");
-                reply["id"] = json!(id);
-                reply["botId"] = json!(bot_id);
-                reply["assignmentId"] = json!(assignment_id);
-                Ok(Some(reply))
+                // What a refused start is answered to, as `handle` would.
+                let asked = json!({"type": "bot_assignment_start", "id": id});
+                let server = self.clone();
+                let answer = move || {
+                    let run = server.assignment_run(&bot_id, &assignment_id, start)?;
+                    let (mut reply, _) = run_summary(&server.state.lock().unwrap(), run.as_ref());
+                    reply["type"] = json!("bot_assignment_run");
+                    reply["id"] = json!(id);
+                    reply["botId"] = json!(bot_id);
+                    reply["assignmentId"] = json!(assignment_id);
+                    Ok::<_, String>(reply)
+                };
+                if !start {
+                    return answer().map(Some);
+                }
+                // Its agent may take a while to boot ([`BOT_START_DEADLINE`]):
+                // the client's other requests go on meanwhile.
+                self.answer_apart(number, "bot-start", move |_| {
+                    answer().unwrap_or_else(|reason| wire::error(&asked, &reason))
+                })
+                .map(|()| None)
+                .map_err(|error| format!("could not start it: {error}"))
             }
             DeviceMessage::BotAssignmentReplyAppend { id, reply } => {
                 owner("append a private bot assignment reply")?;
@@ -2424,7 +2450,8 @@ impl Server {
 
     /// Start the agent from `spec`, the account's ordinary launch, in the
     /// permission mode any session of the account starts in, and check its
-    /// conversation file before exposing it or sending any assignment text.
+    /// conversation file, which it has [`Server::bot_start`] to name,
+    /// before exposing it or sending any assignment text.
     fn spawn_bot(
         &self,
         spec: &LaunchSpec,
@@ -2446,7 +2473,7 @@ impl Server {
         let file_error =
             "the bot session did not report a conversation in this account's sessions folder";
         let state = process
-            .request_blocking(json!({"type":"get_state"}), FILE_DEADLINE)
+            .request_blocking(json!({"type":"get_state"}), self.bot_start)
             .map_err(|_| file_error)?;
         let file = state.data["sessionFile"]
             .as_str()
@@ -3541,7 +3568,15 @@ mod tests {
 
     impl Drop for Files {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            // An agent the test let go of may still be exiting there, which
+            // keeps the folder on Windows.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while std::fs::remove_dir_all(&self.0).is_err()
+                && self.0.exists()
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
     }
 
@@ -3843,13 +3878,19 @@ mod tests {
     /// A server whose state is in `dir`, starting agents with `spawn`, that
     /// has just brought back `saved` from its previous run.
     fn restored_server(dir: &std::path::Path, spawn: Spawn, saved: &[Saved]) -> Arc<Server> {
-        let server = unrestored_server(dir, spawn, saved);
+        let server = unrestored_server(dir, spawn, saved, BOT_START_DEADLINE);
         server.restore();
         server
     }
 
-    /// [`restored_server`] before it brings `saved` back.
-    fn unrestored_server(dir: &std::path::Path, spawn: Spawn, saved: &[Saved]) -> Arc<Server> {
+    /// [`restored_server`] before it brings `saved` back, giving a bot's
+    /// agent `bot_start` to answer.
+    fn unrestored_server(
+        dir: &std::path::Path,
+        spawn: Spawn,
+        saved: &[Saved],
+        bot_start: Duration,
+    ) -> Arc<Server> {
         let paths = Paths::in_dir(dir);
         std::fs::create_dir_all(dir).unwrap();
         saved::write(&dir.join("sessions.json"), saved).unwrap();
@@ -3882,6 +3923,7 @@ mod tests {
                 retry: None,
             }),
             spawn,
+            bot_start,
             started: std::sync::Condvar::new(),
             paths,
         })
@@ -4081,6 +4123,15 @@ createInterface({ input: process.stdin }).on('line', (line) => {
         }
     }
 
+    /// What a bot's session saved in `cwd`, resuming `file`, is brought back
+    /// from.
+    fn saved_bot(id: &str, cwd: &std::path::Path, file: &str) -> Saved {
+        Saved {
+            bot_id: Some("1234567890abcdef".into()),
+            ..saved_session(id, "Notes", cwd, Some(file))
+        }
+    }
+
     /// What a session saved in `cwd` with `file` is brought back from.
     fn saved_session(id: &str, title: &str, cwd: &std::path::Path, file: Option<&str>) -> Saved {
         Saved {
@@ -4180,15 +4231,12 @@ createInterface({ input: process.stdin }).on('line', (line) => {
         std::fs::write(project.join("bot-delay"), "2000").unwrap();
         let saved = vec![
             saved_session("a1", "one", &project, None),
-            Saved {
-                bot_id: Some("1234567890abcdef".into()),
-                ..saved_session("b2", "Notes", &project, Some(&conversation))
-            },
+            saved_bot("b2", &project, &conversation),
             saved_session("c3", "three", &project, None),
         ];
         let state = files.0.join("state");
         let path = state.join("sessions.json");
-        let server = unrestored_server(&state, no_agent, &saved);
+        let server = unrestored_server(&state, no_agent, &saved, BOT_START_DEADLINE);
         let during = std::thread::scope(|scope| {
             let restoring = scope.spawn(|| server.restore());
             // Its agent runs, and answers two seconds from now.
@@ -4221,6 +4269,119 @@ createInterface({ input: process.stdin }).on('line', (line) => {
             .map(|s| &s["id"])
             .collect();
         assert_eq!(ids, ["a1", "b2", "c3"]);
+    }
+
+    /// A bot whose agent takes longer than a lone boot to say which
+    /// conversation it resumes, as when several agents start together on a
+    /// slow PC, is waited for: listed, not parked.
+    #[test]
+    fn a_bot_whose_agent_answers_late_resumes_instead_of_being_parked() {
+        let files = Files::new("bot-late");
+        let account = BotAccount::new(&files);
+        let project = files.project();
+        // Past the 5 s it was given before.
+        std::fs::write(project.join("bot-delay"), "6000").unwrap();
+        let bot = saved_bot("b1", &project, &account.conversation("late.jsonl"));
+        let state = files.0.join("state");
+        let server = restored_server(&state, no_agent, std::slice::from_ref(&bot));
+        let parked = server.state.lock().unwrap().parked_bots.clone();
+        let saved = saved::read(&state.join("sessions.json")).unwrap();
+        let (number, client) = connect(&server);
+        let listed = listed(&server, number, &client);
+        server.stop();
+        assert!(parked.is_empty(), "{parked:?}");
+        assert_eq!(saved, [bot]);
+        let cwd = project.display().to_string();
+        assert_eq!(
+            listed,
+            json!([{"id": "b1", "title": "Notes", "cwd": cwd, "state": "idle", "restored": true}])
+        );
+    }
+
+    /// One whose agent never says is parked once its deadline passes, with
+    /// why, and stays saved for a later run.
+    #[test]
+    fn a_bot_whose_agent_never_answers_is_parked_with_why_once_its_deadline_passes() {
+        let files = Files::new("bot-silent");
+        let account = BotAccount::new(&files);
+        let project = files.project();
+        std::fs::write(project.join("bot-silent"), "").unwrap();
+        let bot = saved_bot("b1", &project, &account.conversation("silent.jsonl"));
+        let state = files.0.join("state");
+        let deadline = Duration::from_secs(1);
+        let server = unrestored_server(&state, no_agent, std::slice::from_ref(&bot), deadline);
+        let asked = Instant::now();
+        server.restore();
+        let waited = asked.elapsed();
+        assert!(
+            waited >= deadline && waited < deadline + Duration::from_secs(3),
+            "{waited:?}"
+        );
+        let state_now = server.state.lock().unwrap();
+        assert!(state_now.sessions.is_empty());
+        assert_eq!(
+            state_now.parked_bots,
+            [(
+                bot.clone(),
+                Some("could not restore the bot session; its saved conversation was retained")
+            )]
+        );
+        drop(state_now);
+        assert_eq!(saved::read(&state.join("sessions.json")).unwrap(), [bot]);
+        assert_eq!(
+            std::fs::read_to_string(project.join("bot-launches")).unwrap(),
+            "resume\n"
+        );
+    }
+
+    /// A device starting a bot's work while its agent boots has its other
+    /// requests answered meanwhile, and the start once the work is
+    /// delivered.
+    #[test]
+    fn a_bot_start_is_answered_once_delivered_while_the_devices_other_requests_go_on() {
+        let files = Files::new("bot-start");
+        let _account = BotAccount::new(&files);
+        let project = files.project();
+        std::fs::write(project.join("bot-delay"), "2000").unwrap();
+        let server = restored_server(&files.0.join("state"), no_agent, &[]);
+        let (number, client) = connect(&server);
+        let create = json!({"type": "bot_create", "id": "c",
+            "bot": {"name": "Notes", "instructions": "Sum up.", "cwd": project}});
+        assert!(server.handle(number, &create));
+        let bot = received_of(&client, "bot_created")["bot"]["id"].clone();
+        let submit = json!({"type": "bot_assignment_submit", "id": "s", "botId": bot,
+            "submissionId": "one", "text": "Do it."});
+        assert!(server.handle(number, &submit));
+        let assignment =
+            received_of(&client, "bot_assignment_submitted")["assignment"]["id"].clone();
+        let start = json!({"type": "bot_assignment_start", "id": "start", "botId": bot,
+            "assignmentId": assignment});
+        let asked = Instant::now();
+        assert!(server.handle(number, &start));
+        let returned = asked.elapsed();
+        assert!(server.handle(number, &json!({"type": "bot_list", "id": "list"})));
+        // Both answers as they come, the sessions list left out.
+        let incoming = client.incoming();
+        let mut answers = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while answers.len() < 2 && Instant::now() < deadline {
+            match incoming.try_recv() {
+                Ok(message) if message["type"] != "sessions" => answers.push(message),
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        server.stop();
+        assert!(returned < Duration::from_secs(1), "{returned:?}");
+        let kinds: Vec<&Value> = answers.iter().map(|answer| &answer["type"]).collect();
+        assert_eq!(kinds, ["bots", "bot_assignment_run"], "{answers:?}");
+        assert_eq!(answers[1]["id"], "start");
+        assert_eq!(answers[1]["state"], "delivered", "{answers:?}");
+        assert_eq!(answers[1]["sessionAvailable"], true, "{answers:?}");
+        assert_eq!(
+            std::fs::read_to_string(project.join("bot-launches")).unwrap(),
+            "launch\n"
+        );
     }
 
     #[test]
@@ -4591,6 +4752,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
                 retry: None,
             }),
             spawn: Server::spawn_agent,
+            bot_start: BOT_START_DEADLINE,
             started: std::sync::Condvar::new(),
             paths,
         })
