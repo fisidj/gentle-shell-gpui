@@ -321,7 +321,7 @@ function openSheet(title, content, { full = false } = {}) {
   const body = h('div', { class: 'sheet-body' });
   append(body, content);
   const shell = document.querySelector('.app');
-  const covered = [...shell.children].filter((el) => !el.hasAttribute('inert'));
+  const covered = Array.from(shell?.children ?? []).filter((el) => !el.hasAttribute('inert'));
   let open = true;
   const close = () => {
     if (!open) return;
