@@ -1388,7 +1388,7 @@ const reads = (calls) => calls.filter(([path, method]) => path.startsWith('api/b
 const posts = (calls) => calls.filter(([, method]) => method === 'POST').map(([path, , body]) => [path, body]);
 
 // P20 2b
-test.skip('the bot screen groups its assignments as Inbox cards by state, newest first, and a card with a session opens it', async (t) => {
+test('the bot screen groups its assignments as Inbox cards by state, newest first, and a card with a session opens it', async (t) => {
   const runs = {
     [work(1).id]: { state: 'delivered', sessionId: session(1), sessionAvailable: true, activity: 'idle' },
     [work(2).id]: { state: 'notDelivered', sessionId: null, sessionAvailable: false, reason: 'the bot workspace is unavailable' },
@@ -1422,11 +1422,11 @@ test.skip('the bot screen groups its assignments as Inbox cards by state, newest
     'Session unavailable · Saved conversation could not be resumed', 'Unconfirmed', 'Idle', 'Recorded',
   ]);
   // Queued work is one info tag, clock and word, instead of a line saying it.
-  const queuedTag = ofClass(cards[3], 'st')[0];
-  assert.equal(queuedTag.className, 'st info');
+  const queuedTag = ofClass(cards[3], 'stag')[0];
+  assert.equal(queuedTag.className, 'stag info');
   assert.equal(queuedTag.textContent, 'Queued');
   assert.equal(ofClass(queuedTag, 'i').length, 1, 'with its clock');
-  // Every section carries its mark, as the Inbox's do.
+  // Every section carries its mark.
   const markOf = (h2) => ofClass(ofClass(h2, 'shead')[0], 'i')[0].childNodes[0].getAttribute('href');
   assert.deepEqual(byTag(root, 'H2').filter((h2) => ofClass(h2, 'shead').length).map(markOf),
     ['#i-error', '#i-mark', '#i-clock', '#i-check']);
@@ -1435,7 +1435,7 @@ test.skip('the bot screen groups its assignments as Inbox cards by state, newest
   assert.ok(reply, 'the card that needs you shows Reply');
   assert.equal(reply.tagName, 'SPAN', 'a mark inside the link, not a second control');
   assert.equal(reply.textContent, 'Reply');
-  assert.equal(ofClass(cards[0], 'st')[0].className.includes('need'), true);
+  assert.equal(ofClass(cards[0], 'stag')[0].className.includes('need'), true);
   // Done work is one folded row, as the Inbox folds Open, and its cards show when asked.
   const doneCards = () => ofClass(root, 'cards').at(-1);
   const doneRow = () => ofClass(root, 'shead').find((el) => hasClass(el, 'rest'));
@@ -1469,7 +1469,7 @@ test.skip('the bot screen groups its assignments as Inbox cards by state, newest
 });
 
 // P20 2b
-test.skip('Start on a not-delivered card posts once, then the list reloads', async (t) => {
+test('Start on a not-delivered card posts once, then the list reloads', async (t) => {
   const failed = { state: 'notDelivered', sessionId: null, sessionAvailable: false, reason: 'busy' };
   let run = failed;
   let finish;
@@ -1505,7 +1505,7 @@ test.skip('Start on a not-delivered card posts once, then the list reloads', asy
 });
 
 // P20 2b
-test.skip('a start the server does not confirm says so on its card and never retries by itself', async (t) => {
+test('a start the server does not confirm says so on its card and never retries by itself', async (t) => {
   const { root, calls } = openBot(t, {
     list: ({ machine, botId }) => answer({ machine, botId, assignments: [work(3)], runs: { [work(3).id]: { state: 'queued', sessionId: null, sessionAvailable: false } } }),
     other: () => Promise.reject(new Error('lost')),
@@ -1519,7 +1519,7 @@ test.skip('a start the server does not confirm says so on its card and never ret
 });
 
 // P20 2b
-test.skip('the composer queues the work and starts it, keeping the text and the submission when it is not confirmed', async (t) => {
+test('the composer queues the work and starts it, keeping the text and the submission when it is not confirmed', async (t) => {
   // A non-loopback HTTP origin has getRandomValues, but not randomUUID.
   const httpCrypto = { getRandomValues: crypto.getRandomValues.bind(crypto) };
   t.mock.getter(globalThis, 'crypto', () => httpCrypto);
@@ -1577,7 +1577,7 @@ test.skip('the composer queues the work and starts it, keeping the text and the 
 });
 
 // P20 2b
-test.skip('the bot list reloads once per change of its machine’s sessions or a return to the app, never twice at once', async (t) => {
+test('the bot list reloads once per change of its machine’s sessions or a return to the app, never twice at once', async (t) => {
   let pending = [];
   const { view, calls } = openBot(t, {
     list: ({ machine, botId }) => new Promise((resolve) => pending.push(() => resolve(answer({ machine, botId, assignments: [] })))),
@@ -1615,7 +1615,7 @@ test.skip('the bot list reloads once per change of its machine’s sessions or a
 });
 
 // P20 2b
-test.skip('the bot screen says clearly when its machine is out of reach, without private bots, or without the bot', async (t) => {
+test('the bot screen says clearly when its machine is out of reach, without private bots, or without the bot', async (t) => {
   const { root, view, calls } = openBot(t, {
     list: ({ machine, botId }) => answer({ machine, botId, assignments: [work(1)] }),
     machines: machinesForBots.map((m) => m.id === two ? { ...m, status: 'unreachable' } : m),
@@ -1646,7 +1646,7 @@ test.skip('the bot screen says clearly when its machine is out of reach, without
 });
 
 // P20 2b
-test.skip('leaving the bot screen ignores late answers and reads nothing more', async (t) => {
+test('leaving the bot screen ignores late answers and reads nothing more', async (t) => {
   let lateList, lateSubmit;
   const { root, view, calls } = openBot(t, {
     list: ({ machine, botId }) => new Promise((resolve) => { lateList = () => resolve(answer({ machine, botId, assignments: [work(1, 'Late list')] })); }),
@@ -1735,7 +1735,7 @@ test('a Bots button right after Inbox lists every connected machine’s bots as 
 });
 
 // P20 2b
-test.skip('a Bots tab row opens that bot’s screen', async (t) => {
+test('a Bots tab row opens that bot’s screen', async (t) => {
   const href = `#/bots/ssh%3A%2F%2Ftwo/${thatBot}`;
   assert.deepEqual(routeParts(href), ['bots', two, thatBot]);
   const { root } = openBot(t, {
@@ -1805,6 +1805,8 @@ test('Bots comes right after Inbox in the Inbox’s bar and the drawer’s secti
     [['#/', 'Inbox'], ['#/all-bots', 'Bots'], ['#/machines', 'Machines and new session'], ['#/stats', 'Stats and usage'], ['#/settings', 'Settings']]);
   assert.equal(await go(p, '#/all-bots'), 'Bots');
   assert.equal(await go(p, '#/bots'), 'Bots');
+  assert.equal(await go(p, `#/bots/m/${thisBot}`), 'Bots', 'the bot’s screen, titled Bots until its machine names the bot');
+  assert.equal(p.screen.find((e) => e.tag === 'textarea').attrs.id, 'bot-composer');
   // An older page the app kept has no texts for them: no Bots, and their
   // addresses lead to the Inbox.
   for (const botText of [undefined, '<!--BOT_TEXT-->']) {
@@ -1813,6 +1815,7 @@ test('Bots comes right after Inbox in the Inbox’s bar and the drawer’s secti
     assert.deepEqual(old.screen.find((e) => e.className === 'dfoot').children.map((a) => a.attrs.href), ['#/', '#/machines', '#/stats', '#/settings']);
     assert.equal(await go(old, '#/all-bots'), 'Inbox');
     assert.deepEqual(old.screen.find((e) => e.tag === 'nav').children.map((a) => a.attrs.href), ['#/', '#/machines', '#/stats', '#/settings']);
+    assert.equal(await go(old, `#/bots/m/${thisBot}`), 'Inbox');
   }
 });
 
@@ -1847,7 +1850,7 @@ const hiddenSchedule = (root) => {
 };
 
 // P20 2b
-test.skip('the bot’s settings show, set and turn off its scheduled work, ignoring answers after they close', async (t) => {
+test('the bot’s settings show, set and turn off its scheduled work, ignoring answers after they close', async (t) => {
   const sent = [];
   let rule = { workKey: 'nightly-key', text: 'Review the notes.' };
   let lateSave;
@@ -1908,7 +1911,7 @@ test.skip('the bot’s settings show, set and turn off its scheduled work, ignor
 });
 
 // P20 2b
-test.skip('the bot screen keeps its header to its name and machine, and Settings reads its folder and instructions; older servers show nothing', async (t) => {
+test('the bot screen keeps its header to its name and machine, and Settings reads its folder and instructions; older servers show nothing', async (t) => {
   const full = { id: thisBot, name: 'Notes', cwd: '/Users/me/work/notes', instructions: 'Summarize notes.\nKeep the links.' };
   const make = (entry) => openBot(t, {
     list: ({ machine, botId }) => answer({ machine, botId, assignments: [] }),
@@ -1941,7 +1944,7 @@ test.skip('the bot screen keeps its header to its name and machine, and Settings
 });
 
 // P20 2b
-test.skip('the bot’s settings pick a time and weekdays on the machine clock, keeping older rules as they are', async (t) => {
+test('the bot’s settings pick a time and weekdays on the machine clock, keeping older rules as they are', async (t) => {
   const posts = [];
   const clock = { time: '14:05', utcOffsetMinutes: -300 };
   const rules = new Map([
@@ -2017,7 +2020,7 @@ test.skip('the bot’s settings pick a time and weekdays on the machine clock, k
 });
 
 // P20 2b
-test.skip('the bot’s settings delete the bot only after a confirmation, leave for the Bots tab, and say why a refusal happened', async (t) => {
+test('the bot’s settings delete the bot only after a confirmation, leave for the Bots tab, and say why a refusal happened', async (t) => {
   globalThis.location = { hash: '#/bots/x/y' };
   t.after(() => { delete globalThis.location; });
   const posts = [];
@@ -2077,7 +2080,7 @@ test.skip('the bot’s settings delete the bot only after a confirmation, leave 
 });
 
 // P20 2b
-test.skip('a reload failing after a confirmed delete still shows the bot as deleted and offers no second delete', async (t) => {
+test('a reload failing after a confirmed delete still shows the bot as deleted and offers no second delete', async (t) => {
   fakeDom();
   t.after(() => { delete globalThis.document; delete globalThis.Node; });
   t.mock.method(globalThis, 'fetch', async () => answer({ machine: two, botId: thisBot, deleted: true }));

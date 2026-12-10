@@ -250,6 +250,71 @@ h1:focus { outline: none }
 .empty h2 { font-size: var(--title-size); font-weight: 650 }
 .empty p { color: var(--muted); font-size: var(--tab-size); max-width: 30ch }
 .empty .btn { width: auto; margin-top: var(--gap) }
+.empty .tile { width: 56px; height: 56px; border-radius: var(--panel-radius); background: var(--surface); border: 1px solid var(--border); color: var(--muted) }
+.empty .tile svg { width: 1.5rem; height: 1.5rem }
+
+/* Private bots: Bots lists each machine's bots as Inbox cards, and a bot's
+   screen its assignments, grouped as the Inbox groups sessions. A card
+   without a session is no link: its clamped text opens in place and it may
+   offer Start. */
+/* A state as one tag (stateTag): its mark and a word, in its tone. On its
+   own it sits at the card's top right; with a time, in the card's last row. */
+.stag { display: inline-flex; align-items: center; gap: 4px; min-height: 22px; padding: 0 var(--gutter); border-radius: var(--small-radius); border: 1px solid var(--border); background: var(--well); color: var(--muted); font-size: var(--group-size); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap }
+.stag .mk { display: inline-flex; align-items: center }
+.stag svg, .stag .spin { width: .8rem; height: .8rem }
+.stag .dot { width: 8px; height: 8px }
+.stag.need { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 35%, transparent) }
+.stag.working { color: var(--petal); border-color: color-mix(in srgb, var(--petal) 35%, transparent) }
+.stag.error { color: var(--error); border-color: color-mix(in srgb, var(--error) 35%, transparent) }
+.stag.info { color: var(--petal-active); border-color: color-mix(in srgb, var(--info) 45%, transparent) }
+.card > .stag, .card > .tm { align-self: start }
+.card .chips .stag { margin-left: auto }
+/* A bot's card: its state at the left of the last row, its action at the right. */
+.bot-list .card .chips .stag { margin-left: 0 }
+.bot-list .card .chips .btn { margin-left: auto }
+.card .ct.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden }
+/* Its hit area reaches into the card's padding without moving the text. */
+.card button.ct { padding: var(--inset) 0; margin: calc(var(--inset) * -1) 0 }
+@media (hover: hover) { .card:not(a):hover { background: var(--surface) } }
+.shead > .i { width: .875rem; height: .875rem; color: var(--muted) }
+.shead.need > .i { color: var(--warning) }
+.shead.working > .i { color: var(--petal) }
+/* The bot's scheduled work: a summary row that opens its settings, never a
+   switch (a rule needs a time and a text, which only that form has). */
+.daily { display: flex; align-items: center; gap: var(--gap); width: 100%; min-height: 44px; margin-top: var(--gutter); padding: var(--gap) var(--inset); border-radius: var(--panel-radius); background: var(--surface); border: 1px solid var(--border); text-align: left }
+@media (hover: hover) { .daily:hover { background: var(--hover) } }
+.daily .rb { flex: 1; min-width: 0; display: grid }
+.daily .ct { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650 }
+.daily .ca { color: var(--muted); font-size: var(--tab-size); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.daily .ca:empty { display: none }
+.daily .tw { flex: none; color: var(--muted) }
+/* The bot's header: back to Bots, its name over its machine, its settings. */
+.bothead .tw { flex: 1; min-width: 0; display: grid; justify-items: center; gap: 2px }
+.bothead h1 { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.bothead .chips { display: flex; min-width: 0; max-width: 100% }
+/* The bot's composer: the field and Send in one row. */
+.composer.bot { padding: var(--gutter) var(--gutter) var(--gutter) var(--inset) }
+.composer.bot .brow { display: flex; align-items: flex-end; gap: var(--gutter) }
+.composer.bot textarea { flex: 1; min-width: 0; align-self: center }
+.composer.bot .err { padding: var(--gutter) 0 0 }
+/* Its settings, one scroll: what it is, then its scheduled work, then delete. */
+.bot-scroll { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--section); padding-top: var(--gap) }
+.bot-scroll .hint { margin: 0 }
+.bot-scroll .hint:empty { display: none }
+.bot-scroll .btn { white-space: normal; overflow-wrap: anywhere }
+.bot-history { display: grid; gap: var(--gap) }
+.bot-history > .label { padding: var(--inset) 0 0 }
+.bot-history > .label:first-child { padding-top: 0 }
+.bot-history .btn { justify-self: start }
+.bot-history .acts { display: flex; flex-wrap: wrap; gap: var(--gap) }
+.bot-readonly { padding: var(--gap) var(--inset); border-radius: var(--row-radius); background: var(--surface); border: 1px solid var(--border); font-size: var(--tab-size); white-space: pre-wrap; overflow-wrap: anywhere }
+.bot-work { white-space: pre-wrap; overflow-wrap: anywhere }
+.bot-days { display: flex; flex-wrap: wrap; gap: 4px }
+.bot-days .chip-btn { border: 1px solid var(--border); background: var(--well) }
+.bot-days .chip-btn[aria-pressed=true] { border-color: color-mix(in srgb, var(--petal) 45%, transparent); background: var(--raised) }
+.btn.warn { color: var(--error) }
+.btn.danger { background: var(--error); color: var(--bg) }
+@media (hover: hover) { .btn.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--error) 86%, var(--fg)) } }
 
 /* Machines + new session */
 .label { display: block; padding: var(--section) var(--gutter) var(--gutter) }
@@ -847,6 +912,8 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .dbody { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--gutter) var(--gutter) var(--inset) }
 .tbody { display: grid; align-content: start; gap: var(--gap); padding: var(--inset) var(--section) var(--section) }
 .dfoot { flex: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gutter); padding: var(--gap) var(--gutter) var(--gutter); border-top: 1px solid var(--edge) }
+/* An odd section out (with Bots, five) takes the row. */
+.dfoot > :last-child:nth-child(odd) { grid-column: 1 / -1 }
 .fbtn { display: flex; align-items: center; justify-content: center; gap: var(--gap); min-height: 44px; padding: 0 var(--gap); border-radius: var(--row-radius); background: var(--surface); font-size: var(--text-xs); text-align: center }
 @media (hover: hover) { .fbtn:hover { background: var(--hover) } }
 .fbtn svg { color: var(--muted) }
