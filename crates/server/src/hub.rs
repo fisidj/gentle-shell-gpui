@@ -2367,6 +2367,41 @@ mod tests {
         );
     }
 
+    /// R3-001: the real waits, pinned without waiting them out: a machine
+    /// the hub follows (`Hub::spawn`) gives what the phone asks
+    /// [`ANSWER_DEADLINE`] and a bot's start [`BOT_START_ANSWER_DEADLINE`]
+    /// (which request takes which, the two timing tests below prove), and a
+    /// start's outlasts its machine's own waits: for the bot's agent to boot
+    /// (`host::BOT_START_DEADLINE`), then for it to take the prompt (`host`'s
+    /// `FILE_DEADLINE`, 5 s, private there).
+    #[test]
+    fn a_followed_machine_waits_the_real_deadlines() {
+        let hub = Arc::new(Hub {
+            // Nothing there, so no server is reached.
+            paths: Paths::in_dir(
+                &std::env::temp_dir().join(format!("gs-hub-none-{}", std::process::id())),
+            ),
+            instance: "test".into(),
+            name: OnceLock::new(),
+            links: Mutex::default(),
+            watchers: Mutex::default(),
+            viewers: Mutex::default(),
+            counter: AtomicU64::new(0),
+        });
+        hub.spawn(THIS.into(), String::new(), Target::This);
+        let link = hub.links.lock().unwrap()[0].clone();
+        link.stop();
+        assert_eq!(
+            (link.answer_wait, link.bot_start_wait),
+            (ANSWER_DEADLINE, BOT_START_ANSWER_DEADLINE)
+        );
+        let prompt = Duration::from_secs(5);
+        assert!(
+            BOT_START_ANSWER_DEADLINE > crate::host::BOT_START_DEADLINE + prompt,
+            "{BOT_START_ANSWER_DEADLINE:?}"
+        );
+    }
+
     /// The hub's two waits in these tests, standing for the real ones (30 s,
     /// and a little over the server's own minute for a bot's start).
     const USUAL: Duration = Duration::from_millis(300);
