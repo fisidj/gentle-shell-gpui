@@ -1643,7 +1643,8 @@ mod tests {
     use pi_rpc::remote::Stream;
 
     /// A machine's server the test plays, which `hub` reaches as machine
-    /// `m` (`box`): it said `hello`, it lists `sessions`, and it answers
+    /// `m` (`box`): it said `hello` (its system, `os`, read as [`keep`]
+    /// reads another machine's), it lists `sessions`, and it answers
     /// each message with what `answer` gives (nothing for `None`). Every
     /// message it gets comes out of the receiver, in order.
     fn played(
@@ -1701,7 +1702,10 @@ mod tests {
             answer_wait,
             bot_start_wait,
         });
-        link.seen.lock().unwrap().connected(1, None);
+        link.seen
+            .lock()
+            .unwrap()
+            .connected(1, plain::server_os(hello).map(str::to_string));
         link.seen.lock().unwrap().listed(sessions);
         let incoming = relay.incoming();
         *link.connection.lock().unwrap() = Some(Peer::new(relay, hello));
@@ -1920,6 +1924,75 @@ mod tests {
         runs(&hub, Some("linux"));
         assert!(hub.read_file("m", "s1", r"..\x").is_ok());
         assert_eq!(questions.recv().unwrap()["path"], r"/home/me/web/..\x");
+    }
+
+    /// R3-003: the system a machine's `hello` names (`os`, which its server
+    /// fills with `std::env::consts::OS`) is the one whose rules read its
+    /// session's paths. `windows`: a drive folder and a share written with
+    /// `/` read the Windows way (either separator, any letter case, `..\`
+    /// climbing); none: the stricter reading (letters as written); `linux`:
+    /// only `/` separates, a drive folder is no folder.
+    #[test]
+    fn the_system_a_machines_hello_names_reads_its_paths() {
+        // What the machine is asked to read for `path` in the folder `cwd`,
+        // its `hello` naming `os`, or why the hub refuses before asking.
+        let asked = |os: Option<&str>, cwd: &str, path: &str| {
+            let mut hello = json!({"type": "hello", "files": true});
+            if let Some(os) = os {
+                hello["os"] = json!(os);
+            }
+            let session = SessionInfo {
+                cwd: Some(cwd.into()),
+                ..SessionInfo::named("s1", "Notes")
+            };
+            let (hub, questions) = played(&hello, vec![session], |message| {
+                let file = wire::FsFile {
+                    len: 1,
+                    modified: None,
+                    data: b"x".to_vec(),
+                    truncated: false,
+                };
+                Some(wire::fs_read_result(message["id"].as_str()?, &file))
+            });
+            hub.read_file("m", "s1", path)
+                .map(|_| questions.recv().unwrap()["path"].clone())
+        };
+        let outside = Err(Failure::Refused(OUTSIDE.into()));
+        let (drive, share) = (r"C:\Users\me\web", "//server/share/web");
+
+        let windows = Some("windows");
+        let a = Ok(json!(r"C:\Users\me\web\notes\a.md"));
+        assert_eq!(asked(windows, drive, "notes/a.md"), a);
+        assert_eq!(asked(windows, drive, r"c:/users/ME/web/notes\a.md"), a);
+        assert_eq!(asked(windows, drive, r"..\outside.txt"), outside);
+        let a = Ok(json!(r"//server/share/web\notes\a.md"));
+        assert_eq!(asked(windows, share, r"notes\a.md"), a);
+        assert_eq!(asked(windows, share, r"\\SERVER\Share\web\notes\a.md"), a);
+        assert_eq!(asked(windows, share, r"..\outside.txt"), outside);
+
+        let a = Ok(json!(r"C:\Users\me\web\notes\a.md"));
+        assert_eq!(asked(None, drive, "notes/a.md"), a);
+        assert_eq!(asked(None, drive, r"c:/users/ME/web/notes\a.md"), outside);
+        assert_eq!(asked(None, drive, r"..\outside.txt"), outside);
+        let a = Ok(json!("//server/share/web/notes/a.md"));
+        assert_eq!(asked(None, share, r"notes\a.md"), a);
+        assert_eq!(
+            asked(None, share, r"\\SERVER\Share\web\notes\a.md"),
+            outside
+        );
+        assert_eq!(asked(None, share, r"..\outside.txt"), outside);
+
+        let linux = Some("linux");
+        assert_eq!(
+            asked(linux, drive, "notes/a.md"),
+            Err(Failure::Refused(NO_FOLDER.into()))
+        );
+        // `\` is part of a name there: a file in the folder.
+        assert_eq!(
+            asked(linux, share, r"..\outside.txt"),
+            Ok(json!(r"//server/share/web/..\outside.txt"))
+        );
+        assert_eq!(asked(linux, share, "//SERVER/share/web/a.md"), outside);
     }
 
     /// A folder its machine lists that isn't absolute there (`C:`, which is
