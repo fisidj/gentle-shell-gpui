@@ -3,7 +3,7 @@
 // A new version of the list is a new cache: this worker's bytes change, so a
 // phone installs it on its next open, fetches every file anew, and drops the
 // old cache only once the new one holds them all.
-const CACHE = 'gentle-shell-shell-v5';
+const CACHE = 'gentle-shell-shell-v7';
 const SHELL = ['./', 'app.js', 'dom.js', 'rich.js', 'surfaces.js', 'i18n.js', 'app.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'badge.png'];
 const scope = new URL('./', self.location.href);
 const shellUrls = new Set(SHELL.map((path) => new URL(path, scope).href));

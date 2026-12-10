@@ -89,14 +89,20 @@ impl Workspace {
         }
         let elsewhere = self.elsewhere_groups(&detached, cx);
         let machines = self.machines_section(cx);
-        if searching && matches == 0 && elsewhere.is_empty() && machines.is_none() {
+        let bots = self.bots_sidebar(gentle_core::remote_machines::THIS_MACHINE, &query, cx);
+        if searching && matches == 0 && elsewhere.is_empty() && machines.is_none() && bots.is_none()
+        {
             list = list.child(Self::quiet_row(
                 language::text(cx, "workspace.sidebar.no_match"),
                 0.,
             ));
         }
         let places = self.places_section(cx);
-        list = list.children(elsewhere).children(places).children(machines);
+        list = list
+            .children(elsewhere)
+            .children(bots)
+            .children(places)
+            .children(machines);
         v_flex()
             .size_full()
             .pt_2()
