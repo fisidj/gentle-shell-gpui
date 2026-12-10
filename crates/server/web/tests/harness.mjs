@@ -65,7 +65,8 @@ export class FakeElement {
   }
   addEventListener(type, fn) { ((this.listeners ||= {})[type] ||= []).push(fn); }
   removeEventListener(type, fn) { const list = this.listeners?.[type]; if (list?.includes(fn)) list.splice(list.indexOf(fn), 1); }
-  click() { for (const fn of this.listeners?.click || []) fn({ type: 'click', currentTarget: this, target: this, preventDefault() {} }); }
+  // A tap, or with `{ detail: 0 }` a click from the keyboard (Enter or Space).
+  click(init = {}) { for (const fn of this.listeners?.click || []) fn({ type: 'click', currentTarget: this, target: this, preventDefault() {}, ...init }); }
   // The page's focus, as `document.activeElement` reads it.
   focus() { if (this.doc) this.doc.activeElement = this; }
   blur() { if (this.doc?.activeElement === this) this.doc.activeElement = null; }
@@ -452,6 +453,8 @@ export function page(host) {
     app, state: t.state, history, location,
     // A key pressed on the page, and the system's Back.
     key: async (key) => { dispatch('document', 'keydown', { key, preventDefault() {} }); await settle(); },
+    // A finger or the mouse put down on `el`, as the page hears it first.
+    pointer: async (el) => { dispatch('document', 'pointerdown', { target: el }); await settle(); },
     // A key pressed in the composer's field (`mods`: shiftKey, ctrlKey,
     // metaKey, altKey, isComposing, keyCode), and whether the page kept the
     // key from the field (a new line not written).
