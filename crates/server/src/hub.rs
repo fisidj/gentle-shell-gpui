@@ -2027,6 +2027,9 @@ mod tests {
 
     /// Item 1 on every OS: whatever the hub lets through, this system's
     /// `fs_read` reads inside the folder: never the file beside it nor a sibling's.
+    /// R3-004: tested against reads that happened: the folder's own file,
+    /// by its name and by its absolute path in the folder's own and `/`
+    /// spellings, is let through and read.
     #[test]
     fn what_the_hub_lets_through_is_read_inside_the_folder_here() {
         let base = std::env::temp_dir().join(format!("gs-hub-inside-{}", std::process::id()));
@@ -2074,12 +2077,28 @@ mod tests {
             asked.push(format!(r"\\?\{root}\..\outside.txt"));
             asked.push(format!("//?/{root}/../outside.txt"));
         }
+        let inside = [
+            "a.md".to_string(),
+            format!("{cwd}{}a.md", std::path::MAIN_SEPARATOR),
+            format!("{}/a.md", cwd.replace('\\', "/")),
+        ];
+        asked.extend(inside.iter().cloned());
+        let mut read_inside = Vec::new();
         for path in &asked {
             if let Ok(file) = session_file(Rules::of(Some(std::env::consts::OS)), cwd, path)
                 && let Ok(read) = crate::files::read(&file, 64)
             {
                 assert_ne!(read.data, b"ESCAPED", "{path:?} read {file:?}");
+                if read.data == b"inside" {
+                    read_inside.push(path);
+                }
             }
+        }
+        for path in &inside {
+            assert!(
+                read_inside.contains(&path),
+                "{path:?} was not read: {read_inside:?}"
+            );
         }
         let _ = std::fs::remove_dir_all(&base);
     }
