@@ -1038,8 +1038,10 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 /* A phone on its side: little height, room to the sides. The column takes
    the width; the conversation's bars shrink to their 44 px targets so the
    transcript keeps the height: the task pill inline in the title bar, the
-   composer's text and controls in one row, and while the keyboard is up
-   only the panel shows. An opened tool call, thought or thread is no box
+   composer's field kept to three lines and, by touch, its text and
+   controls in one row (a short window with a mouse keeps the stacked
+   composer, where its chips wrap), and while the keyboard is up only the
+   panel shows. An opened tool call, thought or thread is no box
    of its own there: it grows, and the transcript scrolls it (half of a
    phone's height on its side left it a few lines). The workspaces drawer
    scrolls as a whole, so its
@@ -1051,11 +1053,14 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
   .todo-pill { position: static; transform: none; flex: 0 1 auto; width: auto; min-width: 0; max-width: 40%; box-shadow: none }
   .has-todo .tx { margin-top: 0 }
   html.keyboard .convhead { display: none }
-  .composer { display: flex; flex-wrap: wrap; align-items: flex-end; column-gap: var(--gap); padding: 2px var(--gutter) 2px var(--inset) }
-  .composer > .thumbs, .composer > .err { flex: 1 0 100% }
-  .composer textarea { flex: 1 1 0; width: auto; min-width: 8rem; max-height: 4.5em; align-self: center }
-  .ctrls { flex: 0 1 55%; min-width: 0; margin: 0 }
-  .cbar { min-width: 0 }
+  .composer textarea { max-height: 4.5em }
+  @media (pointer: coarse) {
+    .composer { display: flex; flex-wrap: wrap; align-items: flex-end; column-gap: var(--gap); padding: 2px var(--gutter) 2px var(--inset) }
+    .composer > .thumbs, .composer > .err { flex: 1 0 100% }
+    .composer textarea { flex: 1 1 0; width: auto; min-width: 8rem; align-self: center }
+    .ctrls { flex: 0 1 55%; min-width: 0; margin: 0 }
+    .cbar { min-width: 0 }
+  }
   .tool-detail { max-height: none; overflow: visible }
   .dhead { min-height: 44px }
   .drawer.left { overflow-y: auto; overscroll-behavior: contain }

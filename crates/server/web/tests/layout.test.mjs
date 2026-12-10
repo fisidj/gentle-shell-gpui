@@ -42,6 +42,7 @@ const LANDSCAPE = '@media (orientation: landscape) and (min-width: 560px) and (m
 const WIDE_ROW = '@media (min-width: 48rem) and (min-height: 501px), (hover: hover) and (pointer: fine)';
 const MOUSE = '@media (hover: hover) and (pointer: fine)';
 const PC = '@media (min-width: 64rem)';
+const TOUCH = '@media (pointer: coarse)';
 const rem = (name) => Number(new RegExp(`${name}: ([\\d.]+)rem`).exec(css)[1]) * 16;
 
 test('on a phone the chips keep a row that ends at Send, beside the + from 320 px up; too short for the model to read, they would take a line of their own beside Send', () => {
@@ -69,8 +70,8 @@ test('on a phone the chips keep a row that ends at Send, beside the + from 320 p
   // where attach, / and @ left them 104 and 159.
   assert.deepEqual([320, 375].map((width) => row(width) - 2 * 44), [192, 247]);
   // Rotated, the composer stays one row (P17): the chips shrink as before.
-  assert.match(rule(block(css, LANDSCAPE), '.cbar'), /min-width: 0/);
-  assert.match(rule(block(css, LANDSCAPE), '.ctrls'), /flex: 0 1 55%; min-width: 0; margin: 0/);
+  assert.match(rule(block(block(css, LANDSCAPE), TOUCH), '.cbar'), /min-width: 0/);
+  assert.match(rule(block(block(css, LANDSCAPE), TOUCH), '.ctrls'), /flex: 0 1 55%; min-width: 0; margin: 0/);
 });
 
 test('on a tablet or a PC, or with a mouse, every chip shows: the chips wrap to another line instead of scrolling out of reach', () => {
@@ -83,6 +84,30 @@ test('on a tablet or a PC, or with a mouse, every chip shows: the chips wrap to 
   assert.match(WIDE_ROW, /min-height: 501px/);
   // On a phone the row still scrolls by touch, its scrollbar hidden.
   assert.match(rule(top, '.cbar'), /scrollbar-width: none/);
+});
+
+// P37: a computer's browser window under 501 px high is no phone on its side.
+test('the one-row composer is a phone’s on its side, by touch: a short window with a mouse keeps the stacked composer, its + at the field’s left and its chips beside it', () => {
+  const land = block(css, LANDSCAPE);
+  const touch = block(land, TOUCH);
+  // By touch, the text and its controls in one row (P17), as before.
+  assert.match(rule(touch, '.composer'), /display: flex; flex-wrap: wrap; align-items: flex-end;/);
+  assert.match(rule(touch, '.composer > .thumbs'), /flex: 1 0 100%/);
+  assert.match(rule(touch, '.composer textarea'), /flex: 1 1 0; width: auto; min-width: 8rem;/);
+  assert.match(rule(touch, '.ctrls'), /flex: 0 1 55%; min-width: 0; margin: 0/);
+  assert.match(rule(touch, '.cbar'), /min-width: 0/);
+  // Nowhere else in a short window: with a mouse the composer, its row and
+  // its chips are the stacked ones (the field on top, the + under its left
+  // edge), so the mouse's wrapping chips (P30) never meet the one row: one
+  // asks for a fine pointer, the other for a coarse one.
+  const short = topLevel(land);
+  for (const selector of ['.composer', '.composer > .thumbs', '.ctrls', '.cbar']) assert.equal(rule(short, selector), '', selector);
+  assert.match(WIDE_ROW, /\(hover: hover\) and \(pointer: fine\)/);
+  // Any short window keeps the field to three lines, so a long prompt leaves
+  // the transcript its room; the rest of the block holds for both too.
+  assert.match(rule(short, '.composer textarea'), /^ ?max-height: 4\.5em ?$/);
+  assert.match(rule(short, '.app'), /--col: 100vw/);
+  assert.match(rule(short, '.todo-pill'), /position: static/);
 });
 
 // P33: the composer's one + and its menu.
