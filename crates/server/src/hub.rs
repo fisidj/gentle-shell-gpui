@@ -50,6 +50,13 @@ const LAST_RETRY: Duration = Duration::from_secs(60);
 /// How long a machine has to answer what the phone asks.
 const ANSWER_DEADLINE: Duration = Duration::from_secs(30);
 
+/// How long a machine has to answer a private bot's start
+/// (`bot_assignment_start`): a little longer than its server waits for the
+/// bot's agent to boot (`host::BOT_START_DEADLINE`), so a slow boot reaches
+/// the phone as the run it is, not as a machine that doesn't answer.
+const BOT_START_ANSWER_DEADLINE: Duration =
+    Duration::from_secs(crate::host::BOT_START_DEADLINE.as_secs() + 15);
+
 /// The most bytes of a session's file the phone reads (`GET /api/file`):
 /// its first 256 KiB.
 const FILE_LIMIT: u64 = 256 * 1024;
@@ -360,8 +367,13 @@ impl Link {
             }
             None => false,
         };
+        let wait = if message["type"] == "bot_assignment_start" {
+            BOT_START_ANSWER_DEADLINE
+        } else {
+            ANSWER_DEADLINE
+        };
         let reply = if sent {
-            answered.recv_timeout(ANSWER_DEADLINE).ok()
+            answered.recv_timeout(wait).ok()
         } else {
             None
         };
@@ -1874,6 +1886,54 @@ mod tests {
         assert_eq!(
             (answer["text"].as_str().unwrap().len(), &answer["truncated"]),
             (limit, &json!(true))
+        );
+    }
+
+    /// A private bot's start waits for its agent to boot, up to the
+    /// server's own minute: the phone gets the run the machine answers
+    /// after longer than any other request may take, not "not reachable".
+    #[test]
+    fn a_bot_start_outlasts_a_slow_agent_boot() {
+        let boot = ANSWER_DEADLINE + Duration::from_secs(1);
+        let (hub, _questions) = played(
+            &json!({"type": "hello", "botAssignmentRuns": true}),
+            Vec::new(),
+            move |message| {
+                (message["type"] == "bot_assignment_start").then(|| {
+                    std::thread::sleep(boot);
+                    json!({"type": "bot_assignment_run", "id": message["id"],
+                        "botId": message["botId"], "assignmentId": message["assignmentId"],
+                        "state": "delivered", "sessionId": "0123456789abcdef",
+                        "sessionAvailable": true})
+                })
+            },
+        );
+        assert_eq!(
+            hub.bot_assignment_run("m", "b1", "a1", true),
+            Ok(json!({"machine": "m", "botId": "b1", "assignmentId": "a1",
+                "state": "delivered", "sessionId": "0123456789abcdef",
+                "sessionAvailable": true}))
+        );
+    }
+
+    /// Every other request keeps the usual wait: a run's status the machine
+    /// never answers is "not reachable" once that wait passed.
+    #[test]
+    fn other_requests_keep_the_usual_wait() {
+        let (hub, _questions) = played(
+            &json!({"type": "hello", "botAssignmentRuns": true}),
+            Vec::new(),
+            |_| None,
+        );
+        let started = Instant::now();
+        assert_eq!(
+            hub.bot_assignment_run("m", "b1", "a1", false),
+            Err(Failure::Unreachable("box is not reachable".into()))
+        );
+        let waited = started.elapsed();
+        assert!(
+            waited >= ANSWER_DEADLINE && waited < BOT_START_ANSWER_DEADLINE,
+            "{waited:?}"
         );
     }
 

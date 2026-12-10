@@ -175,8 +175,9 @@ const FILE_DEADLINE: Duration = Duration::from_secs(5);
 /// starts ([`Server::spawn_bot`]) before its start counts as failed: as long
 /// as a slow boot takes. On a slow PC Gentle Shell answers in about 5 s
 /// alone and 20-30 s when several start together; an ordinary session's
-/// agent is never waited for, its clients see it starting.
-const BOT_START_DEADLINE: Duration = Duration::from_secs(60);
+/// agent is never waited for, its clients see it starting. The hub waits
+/// a little longer for the answer (`hub::BOT_START_ANSWER_DEADLINE`).
+pub(crate) const BOT_START_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Serve at the endpoint in `paths`, and on the tailnet when `options` say
 /// so, until a client asks the server to stop.
