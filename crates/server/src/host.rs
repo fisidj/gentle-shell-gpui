@@ -856,8 +856,9 @@ impl Server {
     /// conversations: listed at once, each agent started when a client first
     /// opens it ([`Self::ensure_started`]), so they don't all start together.
     /// One whose folder is gone is dropped, and the log says why. A bot
-    /// conversation starts now, and one that fails is retained so a later
-    /// server run can still resume it.
+    /// conversation starts now, after them, so every save made while its
+    /// agent starts holds them; one that fails is retained so a later
+    /// server run can still resume it. Listed and saved in their order.
     fn restore(self: &Arc<Self>) {
         let saved = match saved::read(&self.saved_path()) {
             Ok(saved) => saved,
@@ -875,7 +876,10 @@ impl Server {
                 .cloned()
                 .map(|entry| (entry, None)),
         );
-        for entry in saved {
+        let order: Vec<String> = saved.iter().map(|entry| entry.id.clone()).collect();
+        let (bots, ordinary): (Vec<_>, Vec<_>) =
+            saved.into_iter().partition(|entry| entry.bot_id.is_some());
+        for entry in ordinary.into_iter().chain(bots) {
             let cwd = PathBuf::from(&entry.cwd);
             // Ordinary sessions can start afresh. Bot sessions must resume
             // their own conversation.
@@ -929,7 +933,11 @@ impl Server {
                 }
             }
         }
-        self.state.lock().unwrap().persist(&self.saved_path());
+        let mut state = self.state.lock().unwrap();
+        state
+            .sessions
+            .sort_by_key(|session| order.iter().position(|id| *id == session.id));
+        state.persist(&self.saved_path());
     }
 
     /// Ask session `id`'s agent for its conversation file, on a thread of
@@ -3835,6 +3843,13 @@ mod tests {
     /// A server whose state is in `dir`, starting agents with `spawn`, that
     /// has just brought back `saved` from its previous run.
     fn restored_server(dir: &std::path::Path, spawn: Spawn, saved: &[Saved]) -> Arc<Server> {
+        let server = unrestored_server(dir, spawn, saved);
+        server.restore();
+        server
+    }
+
+    /// [`restored_server`] before it brings `saved` back.
+    fn unrestored_server(dir: &std::path::Path, spawn: Spawn, saved: &[Saved]) -> Arc<Server> {
         let paths = Paths::in_dir(dir);
         std::fs::create_dir_all(dir).unwrap();
         saved::write(&dir.join("sessions.json"), saved).unwrap();
@@ -3842,7 +3857,7 @@ mod tests {
             enabled: false,
             port: web::DEFAULT_PORT,
         };
-        let server = Arc::new(Server {
+        Arc::new(Server {
             state: Mutex::default(),
             assignment_writes: Mutex::default(),
             counter: AtomicU64::new(0),
@@ -3869,9 +3884,7 @@ mod tests {
             spawn,
             started: std::sync::Condvar::new(),
             paths,
-        });
-        server.restore();
-        server
+        })
     }
 
     /// A client of `server` on this machine: its number, and its end.
@@ -3948,6 +3961,124 @@ mod tests {
             bundled: None,
         };
         PiProcess::spawn(&spec).map_err(|err| format!("{err:#}"))
+    }
+
+    /// A stand-in, in Node, for the account's `gentle-shell --mode rpc` as a
+    /// bot starts it ([`bot_backend`]): it notes each start in its folder's
+    /// `bot-launches` (`resume` with `--session`, else `launch`), answers
+    /// `get_state` with that conversation, else a new one in the account's
+    /// sessions, the first time after the milliseconds its folder's
+    /// `bot-delay` holds and never with a `bot-silent` there, and every
+    /// other command with success.
+    const BOT_AGENT: &str = r#"import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
+const args = process.argv.slice(2);
+const at = args.indexOf('--session');
+const home = join(fileURLToPath(new URL('.', import.meta.url)), 'account', 'agent');
+const file = at >= 0 ? args[at + 1] : join(home, 'sessions', 'new', 'fresh.jsonl');
+appendFileSync('bot-launches', at >= 0 ? 'resume\n' : 'launch\n');
+const delay = existsSync('bot-delay') ? Number(readFileSync('bot-delay', 'utf8')) : 0;
+const silent = existsSync('bot-silent');
+let first = true;
+const answer = (id, data) =>
+  process.stdout.write(`${JSON.stringify({ type: 'response', id, command: 'x', success: true, data })}\n`);
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const command = JSON.parse(line);
+  if (command.type === 'get_state') {
+    if (silent) return;
+    const wait = first ? delay : 0;
+    first = false;
+    setTimeout(() => answer(command.id, { isStreaming: false, sessionFile: file }), wait);
+  } else {
+    answer(command.id, command.type === 'get_messages' ? { messages: [] } : {});
+  }
+});
+"#;
+
+    /// Which account a bot starts in is this process's environment: the
+    /// tests that start one take turns.
+    static BOT_TURN: Mutex<()> = Mutex::new(());
+
+    /// A test's folder as the account bots start in, until dropped:
+    /// [`BOT_AGENT`] as its `gentle-shell` and `account/agent` as its home.
+    struct BotAccount {
+        home: PathBuf,
+        before: Vec<(&'static str, Option<std::ffi::OsString>)>,
+        _turn: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl BotAccount {
+        const VARIABLES: [&str; 3] = [
+            "GENTLE_SHELL_BIN",
+            "GENTLE_SHELL_CONFIG",
+            "GENTLE_SHELL_ARGS",
+        ];
+
+        fn new(files: &Files) -> Self {
+            let turn = BOT_TURN
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let home = files.0.join("account/agent");
+            std::fs::create_dir_all(home.join("sessions")).unwrap();
+            // The launcher's config names the home: its sessions folder is
+            // where a bot's conversation must be.
+            let config = files.0.join("account/config.json");
+            std::fs::write(&config, json!({"home": home}).to_string()).unwrap();
+            std::fs::write(files.0.join("bot-agent.mjs"), BOT_AGENT).unwrap();
+            #[cfg(windows)]
+            let launcher = files.0.join("gentle-shell.cmd");
+            #[cfg(windows)]
+            std::fs::write(&launcher, "@node \"%~dp0bot-agent.mjs\" %*\r\n").unwrap();
+            #[cfg(unix)]
+            let launcher = files.0.join("gentle-shell");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let script = "#!/bin/sh\nexec node \"$(dirname \"$0\")/bot-agent.mjs\" \"$@\"\n";
+                std::fs::write(&launcher, script).unwrap();
+                let executable = std::fs::Permissions::from_mode(0o755);
+                std::fs::set_permissions(&launcher, executable).unwrap();
+            }
+            let before = Self::VARIABLES
+                .map(|key| (key, std::env::var_os(key)))
+                .to_vec();
+            // SAFETY: only the tests that start a bot read these, and they
+            // take turns under `BOT_TURN`.
+            unsafe {
+                std::env::set_var("GENTLE_SHELL_BIN", &launcher);
+                std::env::set_var("GENTLE_SHELL_CONFIG", &config);
+                std::env::remove_var("GENTLE_SHELL_ARGS");
+            }
+            Self {
+                home,
+                before,
+                _turn: turn,
+            }
+        }
+
+        /// An empty conversation `name` in its sessions folder.
+        fn conversation(&self, name: &str) -> String {
+            let file = self.home.join("sessions").join(name);
+            std::fs::write(&file, "").unwrap();
+            file.display().to_string()
+        }
+    }
+
+    impl Drop for BotAccount {
+        fn drop(&mut self) {
+            for (key, value) in &self.before {
+                // SAFETY: as in `new`, under the same turn.
+                unsafe {
+                    match value {
+                        Some(value) => std::env::set_var(key, value),
+                        None => std::env::remove_var(key),
+                    }
+                }
+            }
+        }
     }
 
     /// What a session saved in `cwd` with `file` is brought back from.
@@ -4034,6 +4165,62 @@ mod tests {
         assert_eq!(saved::read(&path).unwrap(), [ordinary, bot.clone()]);
         assert!(server.handle(number, &json!({"type": "close", "session": "a1"})));
         assert_eq!(saved::read(&path).unwrap(), [bot]);
+    }
+
+    /// While a bot's agent resumes at startup, however long it takes to say
+    /// which conversation it writes, the saved file holds every session
+    /// saved: the ordinary ones are listed first. All are listed and saved
+    /// in the order they were saved in.
+    #[test]
+    fn every_saved_session_stays_saved_while_a_bot_resumes_at_startup() {
+        let files = Files::new("bot-restore");
+        let account = BotAccount::new(&files);
+        let project = files.project();
+        let conversation = account.conversation("restore.jsonl");
+        std::fs::write(project.join("bot-delay"), "2000").unwrap();
+        let saved = vec![
+            saved_session("a1", "one", &project, None),
+            Saved {
+                bot_id: Some("1234567890abcdef".into()),
+                ..saved_session("b2", "Notes", &project, Some(&conversation))
+            },
+            saved_session("c3", "three", &project, None),
+        ];
+        let state = files.0.join("state");
+        let path = state.join("sessions.json");
+        let server = unrestored_server(&state, no_agent, &saved);
+        let during = std::thread::scope(|scope| {
+            let restoring = scope.spawn(|| server.restore());
+            // Its agent runs, and answers two seconds from now.
+            wait_until(|| project.join("bot-launches").exists());
+            let mut ids: Vec<String> = saved::read(&path)
+                .unwrap()
+                .into_iter()
+                .map(|entry| entry.id)
+                .collect();
+            ids.sort();
+            restoring.join().unwrap();
+            ids
+        });
+        let parked = server.state.lock().unwrap().parked_bots.clone();
+        let after = saved::read(&path).unwrap();
+        let (number, client) = connect(&server);
+        let listed = listed(&server, number, &client);
+        server.stop();
+        assert_eq!(during, ["a1", "b2", "c3"], "while the bot resumed");
+        assert!(parked.is_empty(), "{parked:?}");
+        assert_eq!(
+            std::fs::read_to_string(project.join("bot-launches")).unwrap(),
+            "resume\n"
+        );
+        assert_eq!(after, saved);
+        let ids: Vec<&Value> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| &s["id"])
+            .collect();
+        assert_eq!(ids, ["a1", "b2", "c3"]);
     }
 
     #[test]
