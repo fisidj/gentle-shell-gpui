@@ -304,6 +304,8 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .shot img { width: 100%; height: 100%; object-fit: cover; display: block }
 .shot .no { position: absolute; left: 3px; bottom: 3px; padding: 0 4px; border-radius: var(--small-radius); background: var(--well); font: 650 0.625rem/1.5 var(--mono); color: var(--info) }
 .shot-full { display: block; max-width: 100%; height: auto; margin: 0 auto; border-radius: var(--row-radius) }
+/* A tool result's images show under its row, while it is folded too. */
+.tool > .shots { margin: 0 0 var(--gap) var(--inset) }
 .unsent, .steer { align-self: flex-end; max-width: min(88%, 35rem); display: grid; justify-items: end; gap: var(--gap) }
 .unsent .prompt, .steer .prompt { max-width: 100% }
 .unsent .fail { color: var(--error); font-size: var(--tab-size); overflow-wrap: anywhere }

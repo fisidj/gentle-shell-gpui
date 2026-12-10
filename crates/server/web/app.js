@@ -1038,6 +1038,14 @@ function thought(text, cut) {
   return { type: 'thinking', text: whole.slice(0, THINKING_CAP), cut: Boolean(cut) || whole.length > THINKING_CAP };
 }
 
+// A tool result's images, as the desktop shows them: a PNG, JPEG, WebP or
+// GIF with its base64 data; any other kind is left out.
+function resultImagesOf(content) {
+  return (Array.isArray(content) ? content : [])
+    .filter((b) => b?.type === 'image' && IMAGE_TYPES.has(b.mimeType) && typeof b.data === 'string' && b.data)
+    .map((b) => ({ mimeType: b.mimeType, data: b.data }));
+}
+
 function blocksOf(content) {
   if (typeof content === 'string') return [{ type: 'text', text: content }];
   return (Array.isArray(content) ? content : []).map((b) => (b?.type === 'thinking' ? thought(b.thinking, b.cut === true) : { type: b?.type, text: b?.text || '' }));
@@ -1420,6 +1428,21 @@ export function fileView(answer) {
   return { path: typeof answer.path === 'string' ? answer.path : '', size: fileSize(answer.size), text: answer.text, truncated: answer.truncated === true };
 }
 
+// Whose profiles the Profiles sheet shows: always those of the session's
+// own machine, whose Gentle Shell answers, named when it isn't the host the
+// phone talks to (`host: false`); and why it can't show them, naming that
+// machine.
+export function profilesOf(machine) {
+  const there = machine?.host === false ? machine.name : null;
+  return {
+    title: there ? t('profiles.title_on', { machine: there }) : t('tools.profiles'),
+    loading: there ? t('profiles.loading_on', { machine: there }) : t('profiles.loading'),
+    using: (name) => (there ? t('profiles.using_on', { name, machine: there }) : t('profiles.using', { name })),
+    failed: (message) => (there ? t('profiles.failed_on', { machine: there, error: message }) : message),
+    empty: there ? t('profiles.none_on', { machine: there }) : t('profiles.none'),
+  };
+}
+
 function diffList(rows, label) {
   return h('ul', { class: 'diff', 'aria-label': label },
     rows.map((r) => h('li', { class: r.kind }, h('span', { class: 'ln' }, r.num), h('span', { class: 'sg' }, r.sign), h('span', {}, r.text))));
@@ -1477,7 +1500,8 @@ function toolRow(item, expanded) {
     detail.hidden = !open;
     detail.replaceChildren(...(open ? toolDetail(item) : []));
   }
-  const row = h('div', { class: `tool ${item.status}` }, button, detail);
+  // The images its result carries show while it is folded, as on the desktop.
+  const row = h('div', { class: `tool ${item.status}` }, button, item.images?.length ? imageStrip(item.images) : null, detail);
   show(expanded.has(key));
   return row;
 }
@@ -2075,6 +2099,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
               status: result ? (result.isError ? 'failed' : 'done') : streaming ? 'running' : 'failed',
               output: result ? textOf(result.content) : '',
               cut: result?.cut === true,
+              images: result ? resultImagesOf(result.content) : [],
               details: result?.details || null,
             });
             c.tools.set(block.id, tool);
@@ -2276,7 +2301,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
           known.status = 'running';
           touch(known);
         } else {
-          c.tools.set(r.toolCallId, push({ kind: 'tool', id: r.toolCallId, name: r.toolName, args: r.args || {}, status: 'running', output: '', details: null }));
+          c.tools.set(r.toolCallId, push({ kind: 'tool', id: r.toolCallId, name: r.toolName, args: r.args || {}, status: 'running', output: '', images: [], details: null }));
         }
         remember(toolLatest(r.toolName, r.args));
         c.phase = phaseOf(r.toolName, r.args) ?? c.phase;
@@ -2295,6 +2320,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
         if (tool) {
           tool.status = r.isError ? 'failed' : 'done';
           tool.output = textOf(r.result?.content);
+          tool.images = resultImagesOf(r.result?.content);
           tool.details = r.result?.details || null;
           if (Number.isFinite(r.durationMs)) tool.ms = r.durationMs;
           touch(tool);
@@ -3486,7 +3512,9 @@ function conversation(machineId, sessionId) {
   }
 
   async function showProfiles() {
-    const sheet = toolPanel(t('tools.profiles'), h('p', { class: 'loading' }, icon('spin', 'spin'), t('profiles.loading')));
+    const of = profilesOf(meta().machine);
+    const sheet = toolPanel(of.title, h('p', { class: 'loading' }, icon('spin', 'spin'), of.loading));
+    const failed = (error) => h('p', { class: 'err' }, of.failed(error.message));
     try {
       const list = profileList(await ask('get_config', { store: 'profiles' }));
       bar.profiles = list;
@@ -3498,7 +3526,7 @@ function conversation(machineId, sessionId) {
             h('p', { class: 'msg' }, h('b', {}, confirm.title || t('profiles.confirm')), h('br', {}), confirm.message || ''),
             h('div', { class: 'acts' },
               h('button', { class: 'btn sec', type: 'button', onclick: () => sheet.close() }, t('common.cancel')),
-              h('button', { class: 'btn primary', type: 'button', onclick: () => apply(name, confirm.token).catch((error) => sheet.body.append(h('p', { class: 'err' }, error.message))) }, t('profiles.apply'))),
+              h('button', { class: 'btn primary', type: 'button', onclick: () => apply(name, confirm.token).catch((error) => sheet.body.append(failed(error))) }, t('profiles.apply'))),
           ]);
           return;
         }
@@ -3507,7 +3535,7 @@ function conversation(machineId, sessionId) {
         if (applied) bar.profile = name;
         const notes = result?.notes || [];
         refill(sheet.body, [
-          h('p', { class: 'msg' }, applied ? t('profiles.using', { name }) : t('profiles.not_applied', { name })),
+          h('p', { class: 'msg' }, applied ? of.using(name) : t('profiles.not_applied', { name })),
           notes.map((n) => h('p', { class: `line ${n.level === 'warning' ? 'warn' : ''}` }, n.text)),
         ]);
         refreshAgent();
@@ -3517,11 +3545,11 @@ function conversation(machineId, sessionId) {
       refill(sheet.body, list.names.length
         ? h('ul', { class: 'opts' }, list.names.map((name) => h('li', {}, h('button', {
           class: `opt compact${name === bar.profile ? ' on' : ''}`, type: 'button',
-          onclick: () => apply(name).catch((error) => sheet.body.append(h('p', { class: 'err' }, error.message))),
+          onclick: () => apply(name).catch((error) => sheet.body.append(failed(error))),
         }, h('span', { class: 'ol' }, h('b', {}, name), h('span', { class: 'd' }, list.summary(name))), name === bar.profile ? icon('check', 'go') : null))))
-        : h('p', { class: 'hint' }, t('profiles.none')));
+        : h('p', { class: 'hint' }, of.empty));
     } catch (error) {
-      refill(sheet.body, h('p', { class: 'err' }, error.message));
+      refill(sheet.body, failed(error));
     }
   }
 
@@ -4094,7 +4122,7 @@ function conversation(machineId, sessionId) {
     session: { title: () => t('tools.session'), icon: 'gauge', show: showStats },
     history: { title: () => t('tools.history'), icon: 'history', show: showHistory },
     stats: { title: () => t('screen.stats'), icon: 'chart', href: '#/stats' },
-    profiles: { title: () => t('tools.profiles'), icon: 'profile', show: showProfiles },
+    profiles: { title: () => profilesOf(meta().machine).title, icon: 'profile', show: showProfiles },
     settings: { title: () => t('screen.settings'), icon: 'gear', href: '#/settings' },
   };
   let toolBody = null; // where the tool open in the drawer draws
