@@ -36,6 +36,18 @@
   --sky-1: #060103;
   --sky-2: #0a0204;
   --sky-3: #13070a;
+  --scene-halo: #b40a1e;
+  --scene-beam: #950e20;
+  --scene-neon: #ff0036;
+  --scene-rombo: #e6001a;
+  --scene-cube-top: #e91b35;
+  --scene-cube-left: #b5142a;
+  --scene-cube-right: #800c1d;
+  --scene-block-top: #2d2e33;
+  --scene-block-left: #232428;
+  --scene-block-right: #1b1c20;
+  --scene-edge: #ffffff;
+  --scene-vignette: #000000;
   --ui: system-ui, sans-serif;
   --mono: ui-monospace, monospace;
   --group-size: 0.625rem;
@@ -95,10 +107,27 @@ code, pre, .mono { font-family: var(--mono) }
 .muted { color: var(--muted) }
 .eyebrow { font-size: var(--group-size); font-weight: 650; letter-spacing: .09em; text-transform: uppercase; color: var(--muted) }
 
-/* The desktop theme's scene behind every screen (index.html), one still frame:
-   painted once on its own layer, so lists scrolling over it don't repaint it. */
+/* EGDEV Pulso's scene behind every screen (index.html), one still frame:
+   painted once on its own layer, so lists scrolling over it don't repaint it.
+   Its colours are the --sky-* and --scene-* tokens (EGDEV Pulso's above),
+   which app.js sets with the rest to the desktop theme's (light in a light
+   theme); the veil calms it toward the theme's background. */
 .backdrop { position: fixed; inset: 0; pointer-events: none; background: linear-gradient(var(--sky-1), var(--sky-2) 55%, var(--sky-3)); contain: strict; transform: translateZ(0) }
 .backdrop svg { display: block; width: 100%; height: 100% }
+.backdrop #bd-halo stop { stop-color: var(--scene-halo) }
+.backdrop #bd-cube stop { stop-color: var(--scene-neon) }
+.backdrop #bd-vig stop { stop-color: var(--scene-vignette) }
+.backdrop .floor, .backdrop .edge { stroke: var(--scene-edge) }
+.backdrop .beam { stroke: var(--scene-beam) }
+.backdrop .neon { stroke: var(--scene-neon) }
+.backdrop .rombo { fill: var(--scene-rombo) }
+.backdrop .cube-t { fill: var(--scene-cube-top) }
+.backdrop .cube-l { fill: var(--scene-cube-left) }
+.backdrop .cube-r { fill: var(--scene-cube-right) }
+.backdrop .block-t { fill: var(--scene-block-top) }
+.backdrop .block-l { fill: var(--scene-block-left) }
+.backdrop .block-r { fill: var(--scene-block-right) }
+.backdrop .veil { fill: var(--bg) }
 
 /* Shell: one screen at a time, full height, inside the safe area. The
    screen is a column `--col` wide at most, centred by the side paddings; a

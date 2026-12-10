@@ -158,6 +158,7 @@ pub fn current(places: &Places) -> Value {
     let vars: Map<String, Value> = theme
         .css_vars()
         .into_iter()
+        .chain(theme.scene_vars())
         .map(|(name, value)| (name.to_string(), value.into()))
         .collect();
     let mut answer = json!({"name": theme.name, "light": theme.light, "vars": vars});
@@ -351,12 +352,24 @@ mod tests {
         assert_eq!(answer["light"], true);
         assert_eq!(answer["vars"]["--bg"], "#f7f6f3");
         assert_eq!(answer["vars"]["--edge"], "rgb(0 0 0 / 0.14)");
-        assert_eq!(answer["vars"].as_object().unwrap().len(), 25);
+        // With its still scene's 15, turned light.
+        assert_eq!(answer["vars"].as_object().unwrap().len(), 25 + 15);
+        assert_eq!(answer["vars"]["--scene-edge"], "#000000");
+        assert_eq!(answer["vars"]["--scene-vignette"], "#ffffff");
         pc.choose(APP, "EGDEV Pulso");
         let answer = current(&pc.places);
         assert_eq!(answer["light"], false);
         assert_eq!(answer["vars"]["--petal"], "#ff7390");
         assert_eq!(answer["vars"]["--raised"], "rgb(53 18 28 / 0.804)");
+        assert_eq!(answer["vars"]["--sky-1"], "#060103");
+        assert_eq!(answer["vars"]["--scene-neon"], "#ff0036");
+        // A theme that names none of its colours sends no scene: the phone
+        // keeps its own.
+        pc.write("app/themes/bare.json", r#"{"name": "Bare"}"#);
+        pc.choose(APP, "Bare");
+        let answer = current(&pc.places);
+        assert_eq!(answer["name"], "Bare");
+        assert_eq!(answer["vars"].as_object().unwrap().len(), 25);
     }
 
     /// The user's themes: Pi's folder (Pi's format only), then the app's

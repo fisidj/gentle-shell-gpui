@@ -64,11 +64,11 @@
 <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.7 9.7 0 0 0-6.7 2.7L3 8"/><path d="M3 3v5h5M12 7.5V12l3.5 2"/></symbol>
 </defs>
 </svg>
-<!-- The desktop theme's scene (EGDEV Pulso), one still frame: design/system.md, Backdrop. -->
+<!-- EGDEV Pulso's scene, one still frame (design/system.md, Backdrop), painted by app.css in the scene's colour tokens, which follow the desktop theme. -->
 <div class="backdrop" aria-hidden="true"><svg viewBox="0 0 440 956" preserveAspectRatio="xMidYMid slice" focusable="false">
-<defs><radialGradient id="bd-halo" cx="50%" cy="46%" r="60%"><stop offset="0" stop-color="#b40a1e" stop-opacity=".1"/><stop offset="1" stop-color="#b40a1e" stop-opacity="0"/></radialGradient><radialGradient id="bd-cube"><stop offset="0" stop-color="#ff0036" stop-opacity=".2"/><stop offset="1" stop-color="#ff0036" stop-opacity="0"/></radialGradient><linearGradient id="bd-vig" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity=".55"/><stop offset=".3" stop-color="#000" stop-opacity="0"/></linearGradient><clipPath id="bd-floor"><rect y="600" width="440" height="356"/></clipPath></defs>
+<defs><radialGradient id="bd-halo" cx="50%" cy="46%" r="60%"><stop offset="0" stop-opacity=".1"/><stop offset="1" stop-opacity="0"/></radialGradient><radialGradient id="bd-cube"><stop offset="0" stop-opacity=".2"/><stop offset="1" stop-opacity="0"/></radialGradient><linearGradient id="bd-vig" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-opacity=".55"/><stop offset=".3" stop-opacity="0"/></linearGradient><clipPath id="bd-floor"><rect y="600" width="440" height="356"/></clipPath></defs>
 <rect width="440" height="956" fill="url(#bd-halo)"/>
-<g clip-path="url(#bd-floor)" stroke="#fff">
+<g class="floor" clip-path="url(#bd-floor)">
 <path d="M0 408L440 662M0 662L440 408" stroke-opacity="0.071"/>
 <path d="M0 472L440 726M0 726L440 472" stroke-opacity="0.030"/>
 <path d="M0 536L440 790M0 790L440 536" stroke-opacity="0.074"/>
@@ -80,33 +80,37 @@
 <path d="M0 920L440 1174M0 1174L440 920" stroke-opacity="0.063"/>
 </g>
 <g fill="none" stroke-linecap="round">
-<path d="M-760 1016l1200-1200" stroke="#950e20" stroke-width="1.2" stroke-opacity="0.3"/>
-<path d="M-610 1016l1200-1200" stroke="#950e20" stroke-width="2.4" stroke-opacity="0.5"/>
-<path d="M-430 1016l1200-1200" stroke="#950e20" stroke-width="1.4" stroke-opacity="0.9"/>
-<path d="M-300 1016l1200-1200" stroke="#950e20" stroke-width="3.2" stroke-opacity="0.35"/>
-<path d="M-120 1016l1200-1200" stroke="#950e20" stroke-width="1.6" stroke-opacity="0.6"/>
-<path d="M60 1016l1200-1200" stroke="#950e20" stroke-width="2" stroke-opacity="0.4"/>
-<path d="M250 1016l1200-1200" stroke="#950e20" stroke-width="1.2" stroke-opacity="0.8"/>
-<path d="M-520 1016l1200-1200" stroke="#ff0036" stroke-width="1.5" stroke-opacity=".75"/>
-<path d="M140 1016l1200-1200" stroke="#ff0036" stroke-width="1.5" stroke-opacity=".75"/>
+<g class="beam">
+<path d="M-760 1016l1200-1200" stroke-width="1.2" stroke-opacity="0.3"/>
+<path d="M-610 1016l1200-1200" stroke-width="2.4" stroke-opacity="0.5"/>
+<path d="M-430 1016l1200-1200" stroke-width="1.4" stroke-opacity="0.9"/>
+<path d="M-300 1016l1200-1200" stroke-width="3.2" stroke-opacity="0.35"/>
+<path d="M-120 1016l1200-1200" stroke-width="1.6" stroke-opacity="0.6"/>
+<path d="M60 1016l1200-1200" stroke-width="2" stroke-opacity="0.4"/>
+<path d="M250 1016l1200-1200" stroke-width="1.2" stroke-opacity="0.8"/>
 </g>
-<polygon points="-54,520 -6,547.7 -6,777.7 -54,750" fill="#232428"/><polygon points="-6,547.7 42,520 42,750 -6,777.7" fill="#1B1C20"/><polygon points="-6,492.3 42,520 -6,547.7 -54,520" fill="#2D2E33"/><path d="M-54 520L-6 492.3L42 520" fill="none" stroke="#fff" stroke-opacity="0.12"/>
-<polygon points="398,470 446,497.7 446,757.7 398,730" fill="#232428"/><polygon points="446,497.7 494,470 494,730 446,757.7" fill="#1B1C20"/><polygon points="446,442.3 494,470 446,497.7 398,470" fill="#2D2E33"/><path d="M398 470L446 442.3L494 470" fill="none" stroke="#fff" stroke-opacity="0.12"/>
-<polygon points="-14,800 34,827.7 34,947.7 -14,920" fill="#232428"/><polygon points="34,827.7 82,800 82,920 34,947.7" fill="#1B1C20"/><polygon points="34,772.3 82,800 34,827.7 -14,800" fill="#2D2E33"/><path d="M-14 800L34 772.3L82 800" fill="none" stroke="#fff" stroke-opacity="0.12"/>
-<polygon points="92,872 140,899.7 140,949.7 92,922" fill="#232428"/><polygon points="140,899.7 188,872 188,922 140,949.7" fill="#1B1C20"/><polygon points="140,844.3 188,872 140,899.7 92,872" fill="#2D2E33"/><path d="M92 872L140 844.3L188 872" fill="none" stroke="#fff" stroke-opacity="0.12"/>
-<polygon points="270,812 318,839.7 318,979.7 270,952" fill="#232428"/><polygon points="318,839.7 366,812 366,952 318,979.7" fill="#1B1C20"/><polygon points="318,784.3 366,812 318,839.7 270,812" fill="#2D2E33"/><path d="M270 812L318 784.3L366 812" fill="none" stroke="#fff" stroke-opacity="0.12"/>
-<polygon points="380,882 428,909.7 428,979.7 380,952" fill="#232428"/><polygon points="428,909.7 476,882 476,952 428,979.7" fill="#1B1C20"/><polygon points="428,854.3 476,882 428,909.7 380,882" fill="#2D2E33"/><path d="M380 882L428 854.3L476 882" fill="none" stroke="#fff" stroke-opacity="0.12"/>
-<polygon points="184,930 232,957.7 232,991.7 184,964" fill="#232428"/><polygon points="232,957.7 280,930 280,964 232,991.7" fill="#1B1C20"/><polygon points="232,902.3 280,930 232,957.7 184,930" fill="#2D2E33"/><path d="M184 930L232 902.3L280 930" fill="none" stroke="#fff" stroke-opacity="0.12"/>
+<g class="neon">
+<path d="M-520 1016l1200-1200" stroke-width="1.5" stroke-opacity=".75"/>
+<path d="M140 1016l1200-1200" stroke-width="1.5" stroke-opacity=".75"/>
+</g>
+</g>
+<polygon class="block-l" points="-54,520 -6,547.7 -6,777.7 -54,750"/><polygon class="block-r" points="-6,547.7 42,520 42,750 -6,777.7"/><polygon class="block-t" points="-6,492.3 42,520 -6,547.7 -54,520"/><path class="edge" d="M-54 520L-6 492.3L42 520" fill="none" stroke-opacity="0.12"/>
+<polygon class="block-l" points="398,470 446,497.7 446,757.7 398,730"/><polygon class="block-r" points="446,497.7 494,470 494,730 446,757.7"/><polygon class="block-t" points="446,442.3 494,470 446,497.7 398,470"/><path class="edge" d="M398 470L446 442.3L494 470" fill="none" stroke-opacity="0.12"/>
+<polygon class="block-l" points="-14,800 34,827.7 34,947.7 -14,920"/><polygon class="block-r" points="34,827.7 82,800 82,920 34,947.7"/><polygon class="block-t" points="34,772.3 82,800 34,827.7 -14,800"/><path class="edge" d="M-14 800L34 772.3L82 800" fill="none" stroke-opacity="0.12"/>
+<polygon class="block-l" points="92,872 140,899.7 140,949.7 92,922"/><polygon class="block-r" points="140,899.7 188,872 188,922 140,949.7"/><polygon class="block-t" points="140,844.3 188,872 140,899.7 92,872"/><path class="edge" d="M92 872L140 844.3L188 872" fill="none" stroke-opacity="0.12"/>
+<polygon class="block-l" points="270,812 318,839.7 318,979.7 270,952"/><polygon class="block-r" points="318,839.7 366,812 366,952 318,979.7"/><polygon class="block-t" points="318,784.3 366,812 318,839.7 270,812"/><path class="edge" d="M270 812L318 784.3L366 812" fill="none" stroke-opacity="0.12"/>
+<polygon class="block-l" points="380,882 428,909.7 428,979.7 380,952"/><polygon class="block-r" points="428,909.7 476,882 476,952 428,979.7"/><polygon class="block-t" points="428,854.3 476,882 428,909.7 380,882"/><path class="edge" d="M380 882L428 854.3L476 882" fill="none" stroke-opacity="0.12"/>
+<polygon class="block-l" points="184,930 232,957.7 232,991.7 184,964"/><polygon class="block-r" points="232,957.7 280,930 280,964 232,991.7"/><polygon class="block-t" points="232,902.3 280,930 232,957.7 184,930"/><path class="edge" d="M184 930L232 902.3L280 930" fill="none" stroke-opacity="0.12"/>
 <circle cx="62" cy="150" r="70" fill="url(#bd-cube)"/>
-<polygon points="46,140 62,149.2 62,165.2 46,156" fill="#B5142A"/><polygon points="62,149.2 78,140 78,156 62,165.2" fill="#800C1D"/><polygon points="62,130.8 78,140 62,149.2 46,140" fill="#E91B35"/><path d="M46 140L62 130.8L78 140" fill="none" stroke="#fff" stroke-opacity="0.55"/>
-<rect x="385" y="203" width="14" height="14" fill="#e6001a" fill-opacity="0.8" transform="rotate(45 392 210)"/>
-<rect x="20" y="356" width="8" height="8" fill="#e6001a" fill-opacity="0.6" transform="rotate(45 24 360)"/>
-<rect x="405" y="415" width="10" height="10" fill="#e6001a" fill-opacity="0.5" transform="rotate(45 410 420)"/>
-<rect x="109" y="681" width="18" height="18" fill="#e6001a" fill-opacity="0.7" transform="rotate(45 118 690)"/>
-<rect x="368" y="636" width="8" height="8" fill="#e6001a" fill-opacity="0.6" transform="rotate(45 372 640)"/>
-<rect x="205" y="755" width="10" height="10" fill="#e6001a" fill-opacity="0.5" transform="rotate(45 210 760)"/>
+<polygon class="cube-l" points="46,140 62,149.2 62,165.2 46,156"/><polygon class="cube-r" points="62,149.2 78,140 78,156 62,165.2"/><polygon class="cube-t" points="62,130.8 78,140 62,149.2 46,140"/><path class="edge" d="M46 140L62 130.8L78 140" fill="none" stroke-opacity="0.55"/>
+<rect class="rombo" x="385" y="203" width="14" height="14" fill-opacity="0.8" transform="rotate(45 392 210)"/>
+<rect class="rombo" x="20" y="356" width="8" height="8" fill-opacity="0.6" transform="rotate(45 24 360)"/>
+<rect class="rombo" x="405" y="415" width="10" height="10" fill-opacity="0.5" transform="rotate(45 410 420)"/>
+<rect class="rombo" x="109" y="681" width="18" height="18" fill-opacity="0.7" transform="rotate(45 118 690)"/>
+<rect class="rombo" x="368" y="636" width="8" height="8" fill-opacity="0.6" transform="rotate(45 372 640)"/>
+<rect class="rombo" x="205" y="755" width="10" height="10" fill-opacity="0.5" transform="rotate(45 210 760)"/>
 <rect width="440" height="956" fill="url(#bd-vig)"/>
-<rect width="440" height="956" fill="#141518" fill-opacity=".2975"/>
+<rect class="veil" width="440" height="956" fill-opacity=".2975"/>
 </svg></div>
 <div class="app">
   <p class="banner" id="banner" role="status" hidden></p>

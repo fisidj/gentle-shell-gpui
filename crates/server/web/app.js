@@ -217,18 +217,27 @@ function openEvents() {
   );
 }
 
+// The tokens the last theme set on each page's root.
+const themed = new WeakMap();
+
 // The colours of the theme chosen in the desktop app on the host computer
 // (`GET api/theme` and the machines stream's `theme` event: `{name, light,
-// vars}`, `vars` app.css's colour tokens by name), on `doc`'s root; a light
-// theme turns the page's colour scheme and the browser bar light, a dark one
-// gives the bar back the backdrop's colour. The backdrop stays. Anything else
-// is no theme and changes nothing (false), so the colours shown stay.
+// vars}`, `vars` app.css's colour tokens by name, the backdrop's scene's
+// among them), on `doc`'s root; a token the last theme set and this one
+// doesn't send goes back to app.css's (a theme that names no colours of its
+// own sends no scene, so the phone's own comes back). A light theme turns
+// the page's colour scheme and the browser bar light, a dark one gives the
+// bar back the backdrop's colour. Anything else is no theme and changes
+// nothing (false), so the colours shown stay.
 export function applyTheme(doc, answer) {
   const vars = answer?.vars;
   if (typeof answer?.light !== 'boolean' || !vars || typeof vars !== 'object') return false;
   const tokens = Object.entries(vars).filter(([name, value]) => name.startsWith('--') && typeof value === 'string');
   if (!tokens.length) return false;
   const root = doc.documentElement;
+  const sent = new Set(tokens.map(([name]) => name));
+  for (const name of themed.get(root) ?? []) if (!sent.has(name)) root.style.removeProperty(name);
+  themed.set(root, sent);
   for (const [name, value] of tokens) root.style.setProperty(name, value);
   const scheme = answer.light ? 'light' : 'dark';
   root.style.setProperty('color-scheme', scheme);
