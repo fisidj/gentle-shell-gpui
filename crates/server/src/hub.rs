@@ -2103,6 +2103,216 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// A small deterministic generator of paths for the probes below.
+    struct Spellings(u64);
+
+    impl Spellings {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+
+        /// Up to six of `names` after one of `starts` (or none), separated
+        /// in every way either system might read.
+        fn path(&mut self, starts: &[&str], names: &[&str]) -> String {
+            const SEPARATORS: [&str; 6] = ["/", "\\", "//", "\\\\", "/\\", "\\/"];
+            let mut path = match self.below(3) {
+                0 => String::new(),
+                _ => starts[self.below(starts.len())].to_string(),
+            };
+            for i in 0..self.below(7) {
+                if i > 0 || !path.is_empty() {
+                    path.push_str(SEPARATORS[self.below(SEPARATORS.len())]);
+                }
+                path.push_str(names[self.below(names.len())]);
+            }
+            path
+        }
+    }
+
+    /// Whether `sent` is `cwd` as listed, or `cwd` and names of `path` that
+    /// `rules`' system reads as names in it: no separator, `.` or `..`, and
+    /// on Windows (or a system not said) no name Windows reads as another
+    /// file.
+    fn folder_and_names(rules: Rules, cwd: &str, path: &str, sent: &str) -> bool {
+        let windows = rules != Rules::Unix;
+        let separator = |c: char| c == '/' || (windows && c == '\\');
+        if sent == cwd {
+            return true;
+        }
+        let joint = if rules.backslashed(cwd) { '\\' } else { '/' };
+        let Some(names) = sent
+            .strip_prefix(cwd.trim_end_matches(separator))
+            .and_then(|rest| rest.strip_prefix(joint))
+        else {
+            return false;
+        };
+        let asked: Vec<&str> = path.split(separator).collect();
+        names.split(joint).all(|name| {
+            !matches!(name, "" | "." | "..")
+                && !name.contains(separator)
+                && (!windows || windows_name(name))
+                && asked.contains(&name)
+        })
+    }
+
+    /// Whatever spelling the phone sends, by every system's rules, the
+    /// machine is asked for the folder as listed and plain names inside it;
+    /// and a machine that doesn't say its system gets no more through than a
+    /// Windows one for a folder Windows reads as absolute. (The P35
+    /// verifier's probe.)
+    #[test]
+    fn what_the_machine_is_asked_for_is_the_folder_and_plain_names() {
+        let folders = [
+            "/home/me/web",
+            "/home/me/web/",
+            "/",
+            "//web",
+            r"C:\Users\me\web",
+            "C:/Users/me/web",
+            r"C:\",
+            r"\\?\C:\Users\me\web",
+            "//?/C:/Users/me/web",
+            r"\\.\C:\Users\me\web",
+            "//./C:/Users/me/web",
+            r"\\server\share\web",
+            "//server/share/web",
+            r"\\?\UNC\server\share\web",
+            "//?/UNC/server/share/web",
+            r"\/?/C:/Users/me/web",
+            r"/\server\share\web",
+        ];
+        let mut starts = folders.to_vec();
+        starts.extend([
+            "/home/me",
+            "/home/me/web-2",
+            "/HOME/me/web",
+            "/web/../web",
+            "C:",
+            "c:",
+            r"D:\",
+            r"C:\Users\me",
+            r"c:\USERS\me\WEB",
+            r"\\?\c:\users\me\web",
+            r"\\?\C:\Users\me\web-2",
+            r"\??\C:\Users\me\web",
+            r"\\?\GLOBALROOT\??\C:\Users\me\web",
+            r"\\localhost\C$\Users\me\web",
+            r"\\?\UNC\localhost\C$\Users\me\web",
+            r"\\server\other\web",
+            r"\\SERVER\Share\WEB",
+            r"\",
+            "//",
+            r"\\?\",
+            r"\\.\",
+        ]);
+        let names = [
+            "",
+            ".",
+            "..",
+            "...",
+            ".. ",
+            "..\t",
+            "a.md",
+            "notes",
+            "web",
+            "WEB",
+            "web.",
+            "web ",
+            "web-2",
+            "me",
+            "outside.txt",
+            "CON",
+            "nul.txt",
+            "COM\u{b9}",
+            "CONIN$",
+            "a.md:x",
+            "a.md::$DATA",
+            "C:",
+            "D:",
+            "?",
+            "UNC",
+            "GLOBALROOT",
+            "C$",
+            "server",
+            "share",
+            "\u{FF0E}\u{FF0E}",
+            "\u{FF23}:",
+            "WEB~1",
+            "\0",
+        ];
+        let mut spellings = Spellings(0x9E37_79B9_7F4A_7C15);
+        for _ in 0..15_000 {
+            let path = spellings.path(&starts, &names);
+            for cwd in folders {
+                let read = |rules| session_file(rules, cwd, &path);
+                for rules in [Rules::Windows, Rules::Unix, Rules::Unknown] {
+                    if let Ok(sent) = read(rules) {
+                        assert!(
+                            folder_and_names(rules, cwd, &path, &sent),
+                            "{rules:?} {cwd:?} {path:?} sent {sent:?}"
+                        );
+                    }
+                }
+                if read(Rules::Unknown).is_ok() && read(Rules::Windows) != Err(NO_FOLDER) {
+                    assert!(read(Rules::Windows).is_ok(), "{cwd:?} {path:?}");
+                }
+            }
+        }
+    }
+
+    /// B1 on this system's own files: a Windows machine's folder written
+    /// verbatim or as a device, with `/` or `\`, lets nothing climb out,
+    /// although Windows itself reads `//?/…/../` above the folder. (The P35
+    /// verifier's probe.)
+    #[cfg(windows)]
+    #[test]
+    fn a_verbatim_or_device_folder_reads_nothing_above_it_here() {
+        let base = std::env::temp_dir().join(format!("gs-hub-verbatim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("web").join("notes")).unwrap();
+        std::fs::write(base.join("web").join("a.md"), "inside").unwrap();
+        std::fs::write(base.join("outside.txt"), "ESCAPED").unwrap();
+        let web = dunce::canonicalize(base.join("web")).unwrap();
+        let web = web.to_str().unwrap();
+        let slashed = web.replace('\\', "/");
+        let above = format!("//?/{slashed}/../outside.txt");
+        assert_eq!(crate::files::read(&above, 64).unwrap().data, b"ESCAPED");
+        let climbs = [
+            r"..\outside.txt".to_string(),
+            "..//outside.txt".to_string(),
+            r"notes\..\..\outside.txt".to_string(),
+            r"notes/..\../outside.txt".to_string(),
+            above,
+            format!(r"\\.\{web}\..\outside.txt"),
+            format!(r"{web}\..\outside.txt"),
+        ];
+        for cwd in [
+            format!("//?/{slashed}"),
+            format!("//./{slashed}"),
+            format!(r"\\?\{web}"),
+            format!(r"\\.\{web}"),
+            format!(r"\/?/{slashed}"),
+        ] {
+            for path in &climbs {
+                assert_eq!(
+                    session_file(Rules::Windows, &cwd, path),
+                    Err(OUTSIDE),
+                    "{cwd} {path}"
+                );
+            }
+            let inside = session_file(Rules::Windows, &cwd, r"notes\..\a.md").unwrap();
+            assert_eq!(
+                crate::files::read(&inside, 64).unwrap().data,
+                b"inside",
+                "{cwd}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// R3-001: a file inside the folder is read in every form the phone may
     /// send: its path in the folder (what Files sends: the listed names
     /// joined with `/`), or an absolute path inside it in any spelling its
